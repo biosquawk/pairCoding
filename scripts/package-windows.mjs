@@ -1,11 +1,11 @@
-// DRAFT source archive only. No build, installation, runner or publication.
+// PREPARATION / NOT_FINAL source archive only. No build, installation, runner or publication.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const help = `DRAFT PairCoach — selektywne archiwum źródeł, NIE gotowy produkt.
+const help = `PREPARATION NOT_FINAL PairCoach — archiwum źródeł, NIE odebrane wydanie.
 Użycie (z repo; Node + Git):
   node scripts/package-windows.mjs --help
   node scripts/package-windows.mjs --commit <pełne40SHA> --list
@@ -53,13 +53,48 @@ function git(cwd, args) {
   return r.stdout;
 }
 const text = b => b.toString('utf8').trim();
-const top = new Set(['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'index.html', 'metadata.json']);
-// Allowlist; test/runtime data and the original AI Studio .env.example are not release inputs.
+const top = new Set(['package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'index.html', 'metadata.json', 'playwright.config.ts']);
+// Allow tracked test sources/support, never raw QA output or local runtime data.
 function allowed(name) {
   const parts = name.toLowerCase().split('/');
-  if (parts.some(p => ['.git', '.paircoach', 'node_modules', 'qa', 'artifacts', 'test-results', 'playwright-report', 'dist', 'coverage', 'credentials', 'secrets'].includes(p) ||
+  if (parts.some(p => ['.git', '.paircoach', 'node_modules', '.runtime', 'runtime', 'tmp', '.tmp', 'artifacts', 'test-results', 'playwright-report', 'dist', 'coverage', 'credentials', 'secrets', 'logs', 'traces', 'screenshots', 'reports'].includes(p) ||
       p.startsWith('.env') || /\.(pem|key|pfx|p12|log)$/i.test(p))) return false;
-  return top.has(name) || name.startsWith('src/') || /^docs\/windows[^/]*\.md$/.test(name) || /^scripts\/package[^/]*\.mjs$/.test(name);
+  return top.has(name) || name.startsWith('src/') || /^docs\/windows[^/]*\.md$/.test(name) || /^scripts\/package[^/]*\.mjs$/.test(name) || name === 'scripts/clean.mjs' ||
+    (name.startsWith('tests/') && (/\.(ts|tsx|js|jsx|mjs|cjs|json|xml|txt|md|py|java|ps1)$/.test(name) || name === 'tests/qa/.gitignore'));
+}
+// Deliberately finite contract, not a shell parser. Unknown/changed scripts require
+// review; never execute package scripts while producing an archive.
+function commandClosure(pkg, paths) {
+  const contracts = {
+    dev: ['vite --port 3000 --host 127.0.0.1', ['index.html', 'vite.config.ts'], ['vite']],
+    build: ['vite build', ['index.html', 'vite.config.ts'], ['vite']],
+    preview: ['vite preview', ['vite.config.ts'], ['vite'], 'Run build first; frontend preview only, not API'],
+    clean: ['node scripts/clean.mjs', ['scripts/clean.mjs'], []],
+    lint: ['tsc --noEmit', ['tsconfig.json'], ['typescript']],
+    server: ['tsx src/server/index.ts', ['src/server/index.ts'], ['tsx']],
+    start: ['tsx src/server/index.ts', ['src/server/index.ts'], ['tsx']],
+    'dev:full': ['concurrently --kill-others "npm run server" "npm run dev"', ['src/server/index.ts', 'vite.config.ts', 'index.html'], ['concurrently', 'tsx', 'vite']],
+    typecheck: ['tsc --noEmit', ['tsconfig.json'], ['typescript']],
+    test: ['tsx --test tests/**/*.test.ts', ['playwright.config.ts'], ['tsx'], 'Test sources included; browser campaigns need browser/environment and separate explicit invocation'],
+  };
+  if (!pkg.scripts || typeof pkg.scripts !== 'object' || Array.isArray(pkg.scripts)) throw new Error('Brak poprawnych npm scripts.');
+  for (const name of ['clean', 'build', 'start', 'typecheck']) {
+    if (!Object.hasOwn(pkg.scripts, name)) throw new Error(`Brak wymaganego npm script: ${name}`);
+  }
+  if (Object.hasOwn(pkg.scripts, 'test') && ![...paths].some(p => /^tests\/.+\.test\.ts$/.test(p))) throw new Error('npm test: brak źródeł *.test.ts w ZIP.');
+  if (Object.hasOwn(pkg.scripts, 'dev:full') && (!Object.hasOwn(pkg.scripts, 'dev') || !Object.hasOwn(pkg.scripts, 'server'))) throw new Error('npm dev:full: brak zależnych scripts dev/server.');
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  const commands = [];
+  for (const [name, command] of Object.entries(pkg.scripts)) {
+    const contract = contracts[name];
+    if (!contract || command !== contract[0]) throw new Error(`Nierozpoznany/zmieniony npm script: ${name}; wymagany review command closure.`);
+    for (const file of contract[1]) if (!paths.has(file)) throw new Error(`npm ${name}: brak pliku w ZIP: ${file}`);
+    for (const dependency of contract[2]) if (typeof deps[dependency] !== 'string' || !deps[dependency]) throw new Error(`npm ${name}: brak dependency: ${dependency}`);
+    commands.push({ name, command, scope: 'ZIP_AFTER_NPM_CI',
+      requiredFiles: contract[1], dependencies: contract[2], prerequisite: contract[3] ?? null,
+      execution: 'NOT_RUN_BY_PACKAGER' });
+  }
+  return commands;
 }
 function main() {
   const args = process.argv.slice(2);
@@ -94,17 +129,19 @@ function main() {
     }
   }
   const paths = new Set(selected.map(e => e.path));
-  for (const name of [...top, 'src/server/index.ts', 'docs/windows-start.md', 'docs/windows-package.md', 'scripts/package-windows.mjs']) {
+  for (const name of [...top, 'src/server/index.ts', 'docs/windows-start.md', 'docs/windows-package.md', 'scripts/package-windows.mjs', 'scripts/clean.mjs']) {
     if (!paths.has(name)) throw new Error(`Brak wymaganego pliku: ${name}`);
   }
-  const packageId = `paircoach-v3-DRAFT-${commit}`;
+  const pkg = JSON.parse(git(root, ['show', `${commit}:package.json`]).toString('utf8'));
+  const commands = commandClosure(pkg, paths);
+  const packageId = `paircoach-v3-PREPARATION-NOT_FINAL-${commit}`;
   if (mode === 'list') { process.stdout.write(selected.map(e => e.path).join('\n') + '\n'); return; }
   const files = selected.map(e => {
     const bytes = git(root, ['cat-file', 'blob', e.oid]);
     return { path: e.path, bytes: bytes.length, sha256: sha256(bytes) };
   });
-  const plan = { status: 'DRAFT_NOT_PRODUCT_ACCEPTANCE', packageId, sourceCommit: commit,
-    format: 'git-archive-zip', prefix: `${packageId}/`, files };
+  const plan = { status: 'PREPARATION_NOT_FINAL_NOT_PRODUCT_ACCEPTANCE', packageId, sourceCommit: commit,
+    format: 'git-archive-zip', prefix: `${packageId}/`, commands, files };
   if (mode === 'dry-run') { process.stdout.write(JSON.stringify(plan, null, 2) + '\n'); return; }
   const destination = path.resolve(output);
   // All inputs come from git blobs, never the working tree or runtime directories.
@@ -119,7 +156,7 @@ function main() {
   const archiveName = `${packageId}.zip`;
   const manifest = { ...plan, archive: { name: archiveName, bytes: archive.length, sha256: sha256(archive) },
     tools: { node: process.version, git: text(git(root, ['--version'])), platform: process.platform, arch: process.arch },
-    exclusions: 'tests/qa/runtime, tests, node_modules, dist, .git, .env*, keys, local workspaces/session data; allowlist only',
+    exclusions: 'raw QA runtime/logs/trace/reports/artifacts, node_modules, dist, .git, .env*, keys, local workspaces/session data; tracked test sources/support included by allowlist',
     limitations: ['No build/install/start/deployment verification', 'No automatic secret-content detection; review tracked source before distribution', 'ZIP reproducibility requires same Git version; verify hashes on final candidate'] };
   const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + '\n');
   fs.mkdirSync(target); // exclusive, no automatic cleanup if a later write fails

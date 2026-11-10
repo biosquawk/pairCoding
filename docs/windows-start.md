@@ -1,22 +1,24 @@
 # PairCoach v3 — Windows, instrukcja DRAFT
 
-**Nie jest to gotowe wydanie.** Instrukcja opisuje kod bazowy
-`15da84219655179efc86e69c77d7d9bc6bf05a54` i przygotowanie dokumentacji P4.
-GATE-003 nie jest jeszcze włączone w tej bazie. Końcowa instalacja produktu
-na Windows, Run/Stop, snapshot/journal recovery i raport całego produktu:
-**NOT_RUN w tej dostawie**. Po integracji K musi ponownie zweryfikować tę
-instrukcję na dokładnym finalnym SHA i dostarczonym ZIP-ie. Nie używaj na
-jedynym egzemplarzu ważnego zadania. Nie publikuj draftu jako produktu.
+**PRZYGOTOWANIE / NOT_FINAL — nie jest to odebrane wydanie.** Baza P4:
+`e7c4a2bb3a45a44dc2e6931fa6d83f6092f3e797`. Finalny zintegrowany SHA: **PENDING**.
+Ta baza nie zawiera finalnego G3 ani `scripts/clean.mjs`. Helper celowo odmówi
+jej spakowania, dopóki zależność clean nie zostanie dostarczona przez K.
+Sekcja6 opisuje docelowy normalny GUI na podstawie obecnego kontraktu integracji,
+nie obserwację z tej bazy. Windows/PowerShell/ZIP start, Run/Snapshot/Report
+całego produktu: **NOT_RUN w tej dostawie**. Po integracji instrukcja i paczka
+muszą być dopasowane do rzeczywistego SHA oraz sprawdzone przez ROOT zgodnie
+z `windows-zip-smoke.md`. Nie publikuj przygotowania jako wydania klienta.
 
 ## 1. Skąd wziąć paczkę
 
 Obecnie nie ma zatwierdzonego finalnego ZIP-u. Kandydaty i ich dokładne
 lokalizacje są wymienione w `delivery.md` dostawy P4:
 
-`\\wsl.localhost\Ubuntu\home\darulec\dev\codex_prjects\projects\software_dev_2\Desks\SharedDesk\deliveries\_drafts\P4\paircoach-v3\windows-delivery-docs\delivery.md`
+`\\wsl.localhost\Ubuntu\home\darulec\dev\codex_prjects\projects\software_dev_2\Desks\SharedDesk\deliveries\_drafts\P4\paircoach-v3\windows-release-prep\delivery.md`
 
 To draft techniczny, nie lokalizacja wydania klienta. Przy odbiorze potrzebujesz
-trzech plików z **jednego katalogu**: `paircoach-v3-DRAFT-<pełnySHA>.zip`,
+trzech plików z **jednego katalogu**: `paircoach-v3-PREPARATION-NOT_FINAL-<pełnySHA>.zip`,
 `manifest.json` i `SHA256SUMS`. Commit w manifest musi być równy SHA wskazanemu
 przez K do konkretnej próby, a nie dowolnemu najnowszemu HEAD. Nie stosuj starego
 modułowego ZIP-u Runner/Report jako kompletnego serwera. Hash potwierdza bajty,
@@ -64,9 +66,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Build FAIL — nie uruchamiaj jako gotowego pr
 Używamy istniejących scripts w `package.json`. `build` tworzy frontend `dist/`,
 **nie** kompiluje backendu do samodzielnego EXE; `start` uruchamia TS przez `tsx`.
 Nie używaj `npm ci --omit=dev`: także start/build wymagają devDependencies.
-Nie używaj `npm run clean` w tej bazie: wskazywany `scripts/clean.mjs` nie istnieje.
-ZIP celowo nie zawiera testów/QA, sekretów ani gotowego `dist/`; nie służy do
-wykonania `npm test` lub kampanii Playwright. Testy wykonuje się z repo kandydata.
+`npm run clean` wymaga `scripts/clean.mjs` w ZIP; helper wymusza jego obecność.
+Zależność jest jeszcze niedostarczona w bazie przygotowania. W finalnej paczce
+należy zweryfikować rzeczywisty zakres clean, uruchamiając go **przed build**,
+a nie przy pracującym serwerze. Nie jest to sposób kasowania sesji lub recovery.
+ZIP zawiera śledzone **źródła** testów i helper/config/fixture, nie raw QA,
+sekrety, node_modules ani gotowe dist. `npm test` uruchamia testy Node (*.test.ts),
+nie kampanię browser Playwright; ta wymaga osobnej komendy, browsera i konfiguracji.
+Smoke ZIP nie uruchamia ponownie historycznych kampanii. Listę wszystkich npm
+scripts, wejść i warunków sprawdź w `manifest.commands` oraz windows-package.md.
 
 ## 3. Własny workspace i trwałe dane
 
@@ -177,21 +185,54 @@ z kluczem i bez kopiowania sekretów. Realny Gemini w tej dostawie NOT_RUN.
 
 ## 6. Run/Test, weto i ograniczenia
 
-Na bazie15da `POST /api/run`, Stop i zakończenie/raport zwracają
-`503 GATE003_NOT_ENABLED`. Snapshot restore zgłasza brak pełnej implementacji.
-Nie obiecujemy działającego G3 na podstawie obecności przycisków w UI.
-Poniższe zasady są kontraktem do ponownego sprawdzenia po integracji:
+### Docelowy przebieg po finalnej integracji — tutaj NOT_RUN
 
-- Nowe zadanie startuje bez `runProfiles`; modal pokazuje ich nazwy, ale nie ma
-  edytora profili. Nie zgaduj polecenia na podstawie rozszerzenia ani nie
-  wykorzystuj DevTools jako zastępczego instalatora. K musi dostarczyć odebrany
-  sposób konfiguracji przed instrukcją pełnego Run/Test dla użytkownika.
-- Profile `RUN_MAIN`/`RUN_TESTS` zawierają osobno `executable`, tablicę `args`,
-  `cwd` wewnątrz workspace, timeout1000..300000ms, format NONE/JUNIT_XML i glob.
-  To zaufany kod lokalny z uprawnieniami Twojego konta, **nie sandbox**.
-  `npm.cmd`, `.bat`, `.cmd`, potoki i `&&` nie są zwykłym EXE przy shell:false;
-  preferuj jawny `node.exe`/`python.exe`/`java.exe` z oddzielnymi argumentami,
-  tylko po zatwierdzeniu konkretnego polecenia. Aplikacja nie instaluje toolchainów.
+Bez DevTools, własnego runnera, kopiowania tokenu czy edytowania package.json:
+
+1. Otwórz **Ustawienia Projektu i Trenera AI → Konfiguracja Run/Test i kontekstu AI**.
+   W **Profile uruchamiania (JSON, [] = brak)** wpisz jawne executable/args/cwd.
+   **Zapisz Ustawienia** jest zatwierdzeniem polecenia dla tego folderu.
+   Poczekaj na potwierdzenie serwera; błędny formularz pozostaje otwarty.
+   Nowy folder nie dziedziczy uprawnień do uruchamiania. `[]` oznacza brak profili.
+2. Dla prostego `solution.js` w nowym workspace użyj poniższego profilu
+   (sprawdź ścieżkę przez `(Get-Command node.exe).Source`; JSON wymaga `\\`
+   lub `/` w ścieżce). W pliku wpisz `console.log('PairCoach ZIP smoke');`.
+
+   ```json
+   [{"kind":"RUN_MAIN","executable":"C:/Program Files/nodejs/node.exe","args":["solution.js"],"cwd":".","timeoutMs":10000,"testReportFormat":"NONE","testReportGlob":null}]
+   ```
+
+3. Po autosave/ACK naciśnij **Run Main**. W konsoli sprawdź tekst, zakończenie
+   i kod wyjścia. Bez raportu testów poprawny wynik testów to **UNKNOWN**, nie PASSED.
+   Polecenie wykonuje się w folderze zadania, nie w instalacji aplikacji.
+4. Aby sprawdzić **Stop**, zmień własny plik na
+   `setInterval(() => console.log('running'), 1000);`, poczekaj na zapis,
+   uruchom ponownie, naciśnij **Stop** i potwierdź koniec własnego procesu.
+   Zwykły smoke nie zastępuje oddzielnych dowodów process-tree/timeout/crash.
+5. **Run Tests** wymaga osobno zatwierdzonego `RUN_TESTS`. Struktura jest taka
+   sama; dla rzeczywistych testów JUnit ustaw `testReportFormat: "JUNIT_XML"`
+   i `testReportGlob` na świeży raport generowany przez Twój program testów.
+   Nie kopiuj starego XML ani nie uznawaj exit0 za zaliczenie testów.
+6. **Ustawienia → Kopie odzyskiwania (Snapshots)** pokazuje kopie wykonane
+   przez cykl życia sesji. Po utworzeniu kopii w finalnym produkcie zmień plik
+   i zachowaj autosave/ACK. Wybierz **Przywróć** przy konkretnej kopii,
+   następnie przeczytaj i jawnie zaakceptuj propozycję przywrócenia. Sprawdź
+   plik na dysku i backup stanu sprzed restore. Nie kopiuj snapshotów ręcznie.
+   Dokładny moment capture i lokalizacje materiałów finalnego G3 wymagają
+   potwierdzenia na finalnym SHA; pustej listy nie uznawaj za test restore.
+7. **🏁 Zakończ** → wybierz powód → potwierdź. Raport w dolnym panelu może
+   przejść przez PENDING. Dopiero **READY** z treścią potwierdza generowanie;
+   przy FAILED użyj **Ponów generowanie raportu**, zachowując materiał próby.
+   Bez realnego Gemini jawnie odnotuj fallback/brak klucza, nie PASS AI.
+   Trwałe fakty i raport lokalny mają pozostać dostępne zgodnie z finalną wersją.
+
+Profile to zaufany kod lokalny z uprawnieniami Twojego konta, **nie sandbox**.
+`cwd` musi być wewnątrz workspace; timeout1000..300000ms. `npm.cmd`, `.bat`,
+`.cmd`, potoki i `&&` nie są zwykłym EXE przy shell:false. Używaj jawnego
+`node.exe`/`python.exe`/`java.exe` i oddzielnej tablicy args, bez powłoki.
+Aplikacja nie instaluje tych toolchainów. Brak profilu/toolchaina nie uprawnia
+trenera do wyboru lub instalacji programu.
+
 - Exit0 bez świeżego raportu testów to UNKNOWN, raport0testów to NO_TESTS,
   a nie PASSED. Wynik Run sprzed edycji nie sprawdza aktualnej wersji zadania.
 - **Stop uruchomienia** dotyczy własnego drzewa procesu, nie weta trenera ani
@@ -207,7 +248,7 @@ Poniższe zasady są kontraktem do ponownego sprawdzenia po integracji:
 ## 7. Zatrzymanie, dane recovery i bezpieczny powrót
 
 Przed zamknięciem: poczekaj na autosave/ACK; zachowaj osobno niezapisany draft.
-Jeśli jest aktywny Run (dopiero po integracji G3), najpierw Stop i potwierdzenie
+Jeśli jest aktywny Run, najpierw Stop i potwierdzenie
 końca własnego drzewa, potem zamknięcie sesji/raport według odebranej wersji.
 W oknie `npm start` naciśnij Ctrl+C; jeśli Windows zapyta o zakończenie zadania
 wsadowego, potwierdź świadomie. Sprawdź w Menedżerze zadań/Resource Monitor,
@@ -226,8 +267,8 @@ Co zabezpieczyć przy przerwaniu/awarii:
 - workspace, w tym ukrytą `.paircoach/rename-recovery` (ochrona przerwanego
   rename na woluminie zadania) i ewentualne pliki `.paircoach-write-*`;
 - cały `PAIRCOACH_DATA_DIR`, szczególnie podkatalog danej ścieżki workspace;
-  minimalne kopie usunięć są w `trash/`; pełny journal/snapshot G3 jest jeszcze
-  niezaimplementowany — nie wymyślamy jego nazwy ani obietnicy auto-restore;
+  minimalne kopie usunięć są w `trash/`; dokładne lokalizacje journal/snapshot finalnego G3 należy potwierdzić po
+  integracji. RECOVERY_REQUIRED wymaga zachowania dowodów, nie kasowania dziennika;
 - draft przeglądarki: `localStorage` klucz
   `paircoach:draft:v3:<baseUrl>:<rootPath>`. Nie czyść danych witryny i nie zmieniaj
   profilu przeglądarki/origin, zanim skopiujesz tekst. To nie backup dyskowy.
