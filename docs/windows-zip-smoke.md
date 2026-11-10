@@ -69,7 +69,8 @@ Nie ma osobnego `/health`; HTTP200 jest tylko jednym z wymaganych dowodów.
    dokładne bajty rzeczywistego pliku w workspace. Zapisz wynik, nie tylko screenshot.
 2. W GUI zatwierdź RUN_MAIN z `windows-start.md` §6, zachowując dokładne
    executable/args/cwd. Kliknij **Run Main**: właściwy output, zakończenie,
-   exit0, testOutcome UNKNOWN dla NONE. Zapisz runId/status/exit/wynik, bez
+   exit0, testOutcome NOT_APPLICABLE dla RUN_MAIN; dla RUN_TESTS
+   z `testReportFormat: "NONE"` lub przy braku świeżego raportu — UNKNOWN. Zapisz runId/status/exit/wynik, bez
    pełnego prywatnego stdout. Potem krótkie własne uruchomienie timer i **Stop**.
 3. Na finalnym G3 potwierdź utworzenie snapshotu przez odebrany cykl sesji;
    w ustawieniach wybierz kopię i **Przywróć**, zaakceptuj propozycję. Porównaj

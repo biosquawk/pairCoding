@@ -206,7 +206,8 @@ Bez DevTools, własnego runnera, kopiowania tokenu czy edytowania package.json:
    ```
 
 3. Po autosave/ACK naciśnij **Run Main**. W konsoli sprawdź tekst, zakończenie
-   i kod wyjścia. Bez raportu testów poprawny wynik testów to **UNKNOWN**, nie PASSED.
+   i kod wyjścia. Dla `RUN_MAIN` wynik testów to **NOT_APPLICABLE**; dla `RUN_TESTS`
+   z `testReportFormat: "NONE"` lub przy braku świeżego raportu — **UNKNOWN**, nie PASSED.
    Polecenie wykonuje się w folderze zadania, nie w instalacji aplikacji.
 4. Aby sprawdzić **Stop**, zmień własny plik na
    `setInterval(() => console.log('running'), 1000);`, poczekaj na zapis,
