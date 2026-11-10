@@ -76,9 +76,11 @@ function main() {
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const root = text(git(scriptDir, ['rev-parse', '--show-toplevel']));
   if (text(git(root, ['rev-parse', `${commit}^{commit}`])) !== commit) throw new Error('Niezgodna rewizja.');
-  // Do not silently use the packaging policy from a different revision.
-  if (!fs.readFileSync(fileURLToPath(import.meta.url)).equals(git(root, ['show', `${commit}:scripts/package-windows.mjs`]))) {
-    throw new Error('Skrypt musi być bajtowo zgodny ze wskazanym commitem.');
+  // Git checkout may convert LF to CRLF. Ignore only CR immediately before LF;
+  // preserve every other byte, including lone CR, when checking packaging policy.
+  const checkoutEol = bytes => bytes.filter((byte, i) => byte !== 0x0d || bytes[i + 1] !== 0x0a);
+  if (!checkoutEol(fs.readFileSync(fileURLToPath(import.meta.url))).equals(checkoutEol(git(root, ['show', `${commit}:scripts/package-windows.mjs`])))) {
+    throw new Error('Skrypt musi być zgodny ze wskazanym commitem (dopuszczalne wyłącznie LF/CRLF).');
   }
   const entries = git(root, ['ls-tree', '-r', '-z', commit]).toString('utf8').split('\0').filter(Boolean).map(row => {
     const match = /^(\d+) (\w+) ([a-f0-9]+)\t([\s\S]+)$/.exec(row);

@@ -34,7 +34,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Pakowanie FAIL — zachowaj niepełny katalog,
 
 Help/list/dry-run nie uruchamiają serwera, testów, Windowskampanii ani AI,
 nie tworzą katalogu wyniku. Pełne40SHA jest obowiązkowe. Skrypt pakujący musi
-być bajtowo zgodny ze wskazanym commitem. Pakowane są **bloby Git**, nie pliki
+być zgodny ze wskazanym commitem; self-check dopuszcza wyłącznie różnicę
+końców linii LF/CRLF (także czysty checkout `core.autocrlf=true`). Inna zmiana
+helpera, w tym polityki pakowania lub pojedynczy CR, jest odrzucana. Nie trzeba
+zmieniać globalnego ustawienia Git. Pakowane są **bloby Git**, nie pliki
 robocze, build czy niezacommitowane poprawki. Brudne drzewo nie zmienia archiwum,
 ale przed odbiorem dostawca ma je wyjaśnić i przygotować czystą rewizję.
 
