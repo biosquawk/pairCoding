@@ -3,7 +3,7 @@
 **PRZYGOTOWANIE / NOT_FINAL — nie jest to odebrane wydanie.** Baza P4:
 `e7c4a2bb3a45a44dc2e6931fa6d83f6092f3e797`. Finalny zintegrowany SHA: **PENDING**.
 Ta baza nie zawiera finalnego G3 ani `scripts/clean.mjs`. Helper celowo odmówi
-jej spakowania, dopóki zależność clean nie zostanie dostarczona przez K.
+jej spakowania, dopóki K nie zintegruje odebranej zależności runtime03fcf6d.
 Sekcja6 opisuje docelowy normalny GUI na podstawie obecnego kontraktu integracji,
 nie obserwację z tej bazy. Windows/PowerShell/ZIP start, Run/Snapshot/Report
 całego produktu: **NOT_RUN w tej dostawie**. Po integracji instrukcja i paczka
@@ -67,8 +67,11 @@ Używamy istniejących scripts w `package.json`. `build` tworzy frontend `dist/`
 **nie** kompiluje backendu do samodzielnego EXE; `start` uruchamia TS przez `tsx`.
 Nie używaj `npm ci --omit=dev`: także start/build wymagają devDependencies.
 `npm run clean` wymaga `scripts/clean.mjs` w ZIP; helper wymusza jego obecność.
-Zależność jest jeszcze niedostarczona w bazie przygotowania. W finalnej paczce
-należy zweryfikować rzeczywisty zakres clean, uruchamiając go **przed build**,
+Helper pochodzi z odebranej zależności runtime
+`03fcf6ddaae55b5b82e28f4cf49465f55e8b09e1`, nie z nowej implementacji. Usuwa
+wyłącznie katalog dist przy instalacji, odmawia symlink/junction/pliku zamiast
+katalogu; nie kasuje dowodów i recovery. W finalnej paczce sprawdź te same bajty,
+uruchamiając clean **przed build**,
 a nie przy pracującym serwerze. Nie jest to sposób kasowania sesji lub recovery.
 ZIP zawiera śledzone **źródła** testów i helper/config/fixture, nie raw QA,
 sekrety, node_modules ani gotowe dist. `npm test` uruchamia testy Node (*.test.ts),

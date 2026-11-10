@@ -80,8 +80,10 @@ Helper odczytuje scripts/dependencies ze wskazanego **bloba package.json**.
 Zna wyłącznie aktualny, jawnie zreviewowany kontrakt komend (nie uruchamia
 powłoki ani scripts). Zmieniona/nowa komenda, lifecycle script lub brak pliku
 w ZIP/deklaracji narzędzia blokują **list/dry-run/output** przed zapisem.
-Brak `scripts/clean.mjs` w bazie e7c4a2b to rzeczywista zależność do K,
-nie powód do atrapy w dostarczanym produkcie. Harness ma oddzielny fixture.
+Brak `scripts/clean.mjs` w bazie e7c4a2b to zależność do integracji K:
+byte-identical helper z odebranego runtime
+`03fcf6ddaae55b5b82e28f4cf49465f55e8b09e1`, nie nowa implementacja. Harness
+ma oddzielny, jawny fixture z tym helperem; nie nazywamy go finalnym G3.
 
 | npm command | Zakres w przygotowaniu |
 |---|---|
