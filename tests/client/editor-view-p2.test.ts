@@ -28,6 +28,7 @@ async function fixture() {
     storage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); }, removeItem: key => { stored.delete(key); } },
     fetch: (async input => {
       const url = new URL(String(input));
+      if (url.pathname === '/api/durable-project') return Response.json({ durableProject: null, locale: 'pl', projectError: null });
       return Response.json(url.pathname === '/api/project' ? b.project : url.pathname === '/api/session' ? b.session
         : url.pathname === '/api/snapshots' ? [] : doc(undefined, undefined, url.searchParams.get('path')!));
     }) as typeof fetch });

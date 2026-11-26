@@ -36,6 +36,7 @@ async function unit() {
     socket: () => { const ws = new UnitSocket(); sockets.push(ws); return ws; },
     fetch: (async (url: string) => {
       const route = new URL(url).pathname;
+      if (route === '/api/durable-project') return Response.json({ durableProject: null, locale: 'pl', projectError: null });
       return route === '/api/file' ? new Response(JSON.stringify({ code: 'FILE_NOT_FOUND', message: 'Brak pliku zadania.' }), { status: 404 })
         : new Response(JSON.stringify(route === '/api/project' ? b.project : route === '/api/session' ? b.session : []), { status: 200 });
     }) as typeof fetch,
