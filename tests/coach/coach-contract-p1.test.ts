@@ -11,7 +11,7 @@ import {buildContext, contextFingerprint} from '../../src/server/coach/context';
 import type {CoachContext} from '../../src/server/coach/context';
 import {CodexCoachProvider, CODEX_COACH_SCHEMA, codexCoachArgs} from '../../src/server/coach/CodexProvider';
 import {parseCoachDecision, COACH_DECISION_SCHEMA} from '../../src/server/coach/schema';
-import {COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES} from '../../src/server/coach/prompt';
+import {COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, coachLocaleInstruction, DURABLE_COACH_RULES} from '../../src/server/coach/prompt';
 import type {ChatEntry, Run} from '../../src/shared/protocol';
 
 const ALLOWED_PROPOSAL_KINDS = ['RETRY_FROM_SNAPSHOT','RESTORE_SNAPSHOT','FINISH_EXERCISE'];
@@ -182,7 +182,10 @@ const fs=require('node:fs');let input='';process.stdin.setEncoding('utf8');proce
   assert.deepEqual(sent.input.allowedEvidenceIds,['current']);
   assert.doesNotMatch(JSON.stringify(sent),/PRIVATE_FUTURE|PRIVATE_ROOT/);
   assert.match(sent.args.join(' '),/allowedEvidenceIds/);
-  assert.deepEqual(sent.args,codexCoachArgs(sent.args[sent.args.indexOf('--output-schema')+1]));
+  const schemaPath=sent.args[sent.args.indexOf('--output-schema')+1];
+  const defaultsArgs=codexCoachArgs(schemaPath,undefined,provider.configuration),key='developer_instructions=';
+  const baseInstruction=JSON.parse(defaultsArgs.find(arg=>arg.startsWith(key))!.slice(key.length));
+  assert.deepEqual(sent.args,codexCoachArgs(schemaPath,baseInstruction+coachLocaleInstruction(context.locale)+DURABLE_COACH_RULES,provider.configuration));
   const {capabilities:_,allowedEvidenceIds:__,allowedProposalKinds:___,...legacy}=context;
   await provider.decide(legacy,new AbortController().signal);
   const defaults=JSON.parse(await readFile(record,'utf8')).input;
