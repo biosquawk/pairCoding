@@ -21,6 +21,7 @@ async function fixture(t:any, stop:Stop, timeoutMs=1000) {
       let raw=''; for await (const c of req) raw+=c;
       const body=raw?JSON.parse(raw):null;
       requests.push({path,body,authorization:req.headers.authorization,at:performance.now()});
+      if(req.method==='GET'&&path==='/api/durable-project') { reply(res,{durableProject:null,locale:'pl',projectError:null},200); return; }
       if(path.endsWith('/stop')) { await stop(req,res,body); return; }
       res.setHeader('Content-Type','application/json');
       res.end(JSON.stringify(path==='/api/project'?b.project:path==='/api/session'?b.session:path==='/api/snapshots'?[]:doc()));
@@ -47,7 +48,12 @@ function oneOriginal(f:Awaited<ReturnType<typeof fixture>>) {
 test('original Stop waits beyond 5s for the sole HTTP202 confirmation, no premature success or duplicate dispatch',async t=>{
   let entered!:()=>void;const dispatched=new Promise<void>(r=>entered=r);
   let responded=false,elapsed=0;
-  const f=await fixture(t,async(_req,res)=>{const start=performance.now();entered();await sleep(5500);elapsed=performance.now()-start;responded=true;reply(res,cancelled());});
+  const f=await fixture(t,async(_req,res)=>{
+    const start=performance.now(),deadline=start+5500;entered();await sleep(5500);
+    // A timer can wake just before its nominal delay; keep the real monotonic lower bound.
+    while(performance.now()<deadline)await sleep(Math.max(1,Math.ceil(deadline-performance.now())));
+    elapsed=performance.now()-start;responded=true;reply(res,cancelled());
+  });
   const start=performance.now(),operation=f.live.stopExecution();await dispatched;
   assert.equal(f.live.getState().runtime?.pending,'STOP');assert.equal(f.live.getState().runtime?.run?.status,'RUNNING');
   await f.live.stopExecution();oneOriginal(f); // singleflight while original HTTP is pending
