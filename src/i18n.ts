@@ -6,6 +6,7 @@ export type UiLocale = 'pl' | 'en';
 export const uiMessages: Readonly<Record<string,string>> = {
   "Otwartych jest już 100 plików. Zamknij zakładkę przed otwarciem kolejnego pliku.": "100 files are already open. Close a tab before opening another file.",
   "Zmień motyw": "Change theme",
+  "Motyw Vampire": "Vampire theme",
   "Zmień język": "Change language",
   "Język interfejsu i trenera": "Interface and coach language",
   "Projekt": "Project",

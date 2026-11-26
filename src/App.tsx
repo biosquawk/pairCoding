@@ -1,3 +1,4 @@
+import { type UiTheme, THEME_STORAGE_KEY, parseUiTheme, nextDayNightTheme } from './shared/uiTheme';
 import { t, problemText, useLocale, setUiLocale } from './i18n';
 /**
  * @license
@@ -36,8 +37,8 @@ import { MOCK_SCENARIOS } from './data/mockScenarios';
 export default function App() {
   const [state, setState] = useState(client.getState());
   const locale=useLocale();
-  const [theme,setTheme]=useState<'darcula'|'dark'|'light'>(()=>{
-    try {const saved=window.localStorage.getItem('paircoach:theme');return saved==='light'||saved==='dark'?saved:'darcula';}
+  const [theme,setTheme]=useState<UiTheme>(()=>{
+    try {return parseUiTheme(window.localStorage.getItem(THEME_STORAGE_KEY));}
     catch {return 'darcula';}
   });
   const [contentFontSize,setContentFontSize]=useState(()=>{
@@ -53,7 +54,7 @@ export default function App() {
   },[contentFontSize]);
   useLayoutEffect(()=>{
     document.documentElement.dataset.theme=theme;
-    try {window.localStorage.setItem('paircoach:theme',theme);} catch { /* Appearance remains usable without storage. */ }
+    try {window.localStorage.setItem(THEME_STORAGE_KEY,theme);} catch { /* Appearance remains usable without storage. */ }
   },[theme]);
   const [openTabs, setOpenTabs] = useState<string[]>(state.activePath?[state.activePath]:[]);
   const [isDevSimulatorOpen, setIsDevSimulatorOpen] = useState(client.transportMode === 'MOCK_SIMULATOR');
@@ -364,7 +365,8 @@ export default function App() {
       <HeaderBar
         emptyWorkspaceLabel={emptyWorkspaceLabel}
         theme={theme}
-        onToggleTheme={()=>setTheme(value=>value==='darcula'?'dark':value==='dark'?'light':'darcula')}
+        onToggleTheme={()=>setTheme(nextDayNightTheme)}
+        onSelectVampire={()=>setTheme('vampire')}
         locale={locale}
         onToggleLocale={()=>void changeLocale()}
         contentFontSize={contentFontSize}

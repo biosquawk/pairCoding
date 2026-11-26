@@ -1,3 +1,5 @@
+import { monacoThemeName } from '../../src/shared/uiTheme';
+import { VAMPIRE_MONACO_THEME } from '../../src/shared/vampireMonacoTheme';
 // Product regressions: real HTTP/WS plus source-isolated lifecycle unit (not GUI acceptance).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +16,7 @@ const panel = fs.readFileSync(new URL('../../src/components/EditorPanel.tsx', im
 const mountStart = panel.indexOf('const handleEditorMount: OnMount = (editor, monaco) => {');
 const mountBody = panel.slice(panel.indexOf('{', mountStart) + 1, panel.indexOf('\n  };', mountStart));
 test('001 lifetime unit: only current instance disposal invalidates refs; stable editor shell across loading', () => {
-  const refs: any = { editorRef: { current: null }, monacoRef: { current: null }, decorationsRef: { current: ['old'] },
+  const refs: any = { theme: 'darcula', monacoThemeName, VAMPIRE_MONACO_THEME, editorRef: { current: null }, monacoRef: { current: null }, decorationsRef: { current: ['old'] },
     setEditorReady() {}, setEditorGeneration() {}, disableNativeCompletionProviders, SAFE_SUGGEST_OPTIONS,
     createBuiltinLanguageRegistry, client:{setBuiltinLanguageProvider() {}} };
   const fake = () => { const callbacks: (() => void)[] = [], locks: any[] = []; return { callbacks, locks, updateOptions(v: any) { locks.push(v); }, onDidDispose(cb: () => void) { callbacks.push(cb); }, dispose() { callbacks.forEach(cb => cb()); } }; };

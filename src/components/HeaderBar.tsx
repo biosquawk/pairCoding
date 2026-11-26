@@ -1,3 +1,4 @@
+import { type UiTheme, uiThemeLabel } from '../shared/uiTheme';
 import { t, problemText, stateText } from '../i18n';
 /**
  * @license
@@ -39,7 +40,7 @@ interface HeaderBarProps {
   /** Presentation only: an empty durable workspace has no source save to confirm. */
   emptyWorkspaceLabel?: string;
   locale?: 'pl'|'en'; onToggleLocale?:()=>void;
-  theme?: 'darcula'|'dark'|'light'; onToggleTheme?:()=>void;
+  theme?: UiTheme; onToggleTheme?:()=>void; onSelectVampire?:()=>void;
   contentFontSize?: number;
   onDecreaseContentFont?: () => void;
   onIncreaseContentFont?: () => void;
@@ -68,7 +69,7 @@ interface HeaderBarProps {
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
   emptyWorkspaceLabel,
-  theme='darcula',onToggleTheme,
+  theme='darcula',onToggleTheme,onSelectVampire,
   locale='pl',onToggleLocale,
   contentFontSize=13,onDecreaseContentFont,onIncreaseContentFont,
   writeOwner,
@@ -290,10 +291,20 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           </button>
         </div>
 
-        {onToggleTheme && <button type="button" aria-label={t('Zmień motyw')} title={t('Zmień motyw')+': '+(theme==='darcula'?'Darcula':theme==='dark'?'Solarized Dark':'Solarized Light')} onClick={onToggleTheme}
-          className="shrink-0 flex items-center gap-1 p-1 rounded-full border border-zinc-700 bg-zinc-900">
+        {onToggleTheme && <button type="button" aria-label={t('Zmień motyw')} title={t('Zmień motyw')+': '+uiThemeLabel(theme)} onClick={onToggleTheme}
+          className="pc-theme-control shrink-0 flex items-center gap-1 p-1 rounded-full border border-zinc-700 bg-zinc-900">
           {theme==='light'?<Sun className="w-5 h-5 p-0.5"/>:<Moon className="w-5 h-5 p-0.5"/>}
-          <span className="text-[10px]">{theme==='darcula'?'Darcula':theme==='dark'?'Solarized Dark':'Solarized Light'}</span>
+          <span className="text-[10px]">{uiThemeLabel(theme)}</span>
+        </button>}
+        {onSelectVampire && <button type="button" aria-label={t('Motyw Vampire')} title={t('Motyw Vampire')}
+          aria-pressed={theme==='vampire'} onClick={onSelectVampire}
+          className={`pc-theme-control shrink-0 flex items-center gap-1 p-1 rounded-full border ${theme==='vampire'?'border-red-400 bg-red-950 text-red-200':'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'}`}>
+          {/* Inline vector: vampire face, pointed collar and fangs, not an external font/image dependency. */}
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M5 9V6a7 7 0 0 1 14 0v3l-3-4-4 3-4-3-3 4Z" fill="currentColor" />
+            <path d="M6 9v3a6 6 0 0 0 12 0V9M8 11h1m6 0h1M9 14h6l-1 3-1-2h-2l-1 2-1-3ZM8 18l-5-3 3 7h12l3-7-5 3" />
+          </svg>
+          <span className="text-[10px]">Vampire</span>
         </button>}
         <div role="group" aria-label={t("Rozmiar czcionki treści")} className="flex shrink-0 gap-1">
           <button type="button" aria-label={t("Zmniejsz czcionkę treści")}

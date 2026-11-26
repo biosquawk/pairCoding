@@ -101,7 +101,14 @@ Codexa plik `.pairCoding/codex/resume.json` zawiera ID i argumenty wznowienia
 z terminala, wymagające tego samego konta/CODEX_HOME. Nie kopiuj danych logowania.
 
 Przycisk motywu przełącza **Darcula** (domyślna dla nowego wyboru),
-**Solarized Dark** i **Solarized Light**. Flaga **PL/EN** za **A−/A+** zmienia
+**Solarized Dark** i **Solarized Light**. Obok niego przycisk z ikoną wampira
+włącza **Vampire**: grafitowe powierzchnie i czerwone odcienie tekstu, obramowań
+oraz składni edytora. Jego stan włączony jest dostępny także dla czytnika ekranu;
+oba przyciski obsługują Tab, Enter i Spację. Kliknięcie day/night w Vampire
+wraca do **Solarized Dark**, a kolejne kliknięcia zachowują dotychczasowy cykl.
+Wybór jest zapamiętywany lokalnie w tej samej przeglądarce dla danego adresu
+aplikacji i odtwarzany po odświeżeniu (jeśli pamięć przeglądarki jest dostępna).
+Flaga **PL/EN** za **A−/A+** zmienia
 język GUI i przyszłych odpowiedzi AI, nie treść ćwiczeń ani stare wiadomości.
 Po lewej są cztery zakładki: **Pliki projektu** (domyślna), **Zadanie**, **Czat**,
 **Środowisko**; na dole wyłącznie **Konsola** i **Raport**.

@@ -1,3 +1,5 @@
+import { type UiTheme, monacoThemeName } from '../shared/uiTheme';
+import { VAMPIRE_MONACO_THEME } from '../shared/vampireMonacoTheme';
 import { t, problemText } from '../i18n';
 import '../shared/monacoSetup';
 /**
@@ -34,7 +36,7 @@ import {
 
 export interface EditorPanelProps {
   emptyWorkspaceLabel?: string;
-  theme?: 'darcula'|'dark'|'light';
+  theme?: UiTheme;
   contentFontSize?: number;
   initialEditorViews?:ProjectWorkspace['editorViews'];
   onEditorViewChange?:(path:string,view:NonNullable<ProjectWorkspace['editorViews']>[string])=>void;
@@ -221,12 +223,13 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         'editorGutter.background':'#fdf6e3',
       },
     });
-    monaco.editor.setTheme(theme==='darcula'?'paircoach-darcula':'paircoach-solarized-'+theme);
+    monaco.editor.defineTheme('paircoach-vampire', VAMPIRE_MONACO_THEME);
+    monaco.editor.setTheme(monacoThemeName(theme));
     setEditorGeneration(generation => generation + 1);
   };
 
   useLayoutEffect(()=>{
-    monacoRef.current?.editor.setTheme(theme==='darcula'?'paircoach-darcula':'paircoach-solarized-'+theme);
+    monacoRef.current?.editor.setTheme(monacoThemeName(theme));
   },[theme,editorGeneration]);
 
   // Switch before paint: never reveal an old project's model in a new workspace.
@@ -689,7 +692,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
             height="100%"
             defaultLanguage={activeFile ? languageForPath(activeFile.path) : 'plaintext'}
             defaultValue={activeFile?.content ?? ''}
-            theme={theme==='darcula'?'paircoach-darcula':'paircoach-solarized-'+theme}
+            theme={monacoThemeName(theme)}
             onMount={handleEditorMount}
             onChange={(newVal) => {
               if (!isApplyingCoachStepRef.current && newVal !== undefined) {

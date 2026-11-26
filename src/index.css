@@ -119,6 +119,67 @@
   --color-amber-400: #ffc66d; --color-cyan-400: #7fb5b5;
   background: #2b2b2b; color: #a9b7c6;
 }
+/* Vampire uses the same utility palette as the existing themes: graphite surfaces,
+   red-family ink/accents. Status labels and icons still convey meaning without hue. */
+:root[data-theme="vampire"] {
+  color-scheme: dark;
+  --pc-menu-background: #24262b; --pc-selection: #402a35;
+  --pc-pointer-background: rgb(233 130 148 / 12%); --pc-pointer-border: #e98294;
+  --color-zinc-950: #1c1d21; --color-zinc-900: #24262b; --color-zinc-800: #2c2e34;
+  --color-zinc-700: #3b3d45; --color-zinc-600: #d28f99; --color-zinc-500: #dc929a;
+  --color-zinc-400: #e69aa5; --color-zinc-300: #f2a1ab; --color-zinc-200: #ffb9c3;
+  --color-zinc-100: #ffd5da; --color-zinc-50: #ffe7ea;
+  --color-blue-100: #ffd5da; --color-blue-200: #ffc4cc; --color-blue-300: #ffadb8;
+  --color-blue-400: #ff99a8; --color-blue-500: #e98294; --color-blue-600: #a95363;
+  --color-blue-700: #bd6979; --color-blue-800: #724450; --color-blue-900: #352830;
+  --color-blue-950: #2b252b;
+  --color-purple-100: #ffd5da; --color-purple-200: #ffc4cc; --color-purple-300: #ffadb8;
+  --color-purple-400: #ff99a8; --color-purple-500: #e98294; --color-purple-600: #a95363;
+  --color-purple-700: #bd6979; --color-purple-800: #724450; --color-purple-900: #352830;
+  --color-purple-950: #2b252b;
+  --color-emerald-100: #ffd5da; --color-emerald-200: #ffc4cc; --color-emerald-300: #ffadb8;
+  --color-emerald-400: #ff99a8; --color-emerald-500: #e98294; --color-emerald-600: #a95363;
+  --color-emerald-700: #bd6979; --color-emerald-800: #724450; --color-emerald-900: #352830;
+  --color-emerald-950: #2b252b;
+  --color-amber-100: #ffd5da; --color-amber-200: #ffc4cc; --color-amber-300: #ffadb8;
+  --color-amber-400: #ff99a8; --color-amber-500: #e98294; --color-amber-600: #a95363;
+  --color-amber-700: #bd6979; --color-amber-800: #724450; --color-amber-900: #352830;
+  --color-amber-950: #2b252b;
+  --color-cyan-100: #ffd5da; --color-cyan-200: #ffc4cc; --color-cyan-300: #ffadb8;
+  --color-cyan-400: #ff99a8; --color-cyan-500: #e98294; --color-cyan-600: #a95363;
+  --color-cyan-700: #bd6979; --color-cyan-800: #724450; --color-cyan-900: #352830;
+  --color-cyan-950: #2b252b;
+  --color-red-100: #ffd5da; --color-red-200: #ffc4cc; --color-red-300: #ffadb8;
+  --color-red-400: #ff99a8; --color-red-500: #e98294; --color-red-600: #a95363;
+  --color-red-700: #bd6979; --color-red-800: #724450; --color-red-900: #352830;
+  --color-red-950: #2b252b;
+  --color-rose-100: #ffd5da; --color-rose-200: #ffc4cc; --color-rose-300: #ffadb8;
+  --color-rose-400: #ff99a8; --color-rose-500: #e98294; --color-rose-600: #a95363;
+  --color-rose-700: #bd6979; --color-rose-800: #724450; --color-rose-900: #352830;
+  --color-rose-950: #2b252b;
+  --color-yellow-100: #ffd5da; --color-yellow-200: #ffc4cc; --color-yellow-300: #ffadb8;
+  --color-yellow-400: #ff99a8; --color-yellow-500: #e98294; --color-yellow-600: #a95363;
+  --color-yellow-700: #bd6979; --color-yellow-800: #724450; --color-yellow-900: #352830;
+  --color-yellow-950: #2b252b;
+  background: #1c1d21; color: #f2a1ab;
+}
+/* Neutral border utilities must not reuse graphite background shades in Vampire. */
+:root[data-theme="vampire"] :where([class*="border-zinc-"]) { border-color: #bd6979; }
+:root[data-theme="vampire"] .text-white { color: #ffd5da; }
+/* Keep red/white action labels legible: saturated accents are ink, not bright fills. */
+:root[data-theme="vampire"] :where(button[class*="bg-blue-"], button[class*="bg-purple-"], button[class*="bg-amber-"], button[class*="bg-red-"], button[class*="bg-rose-"]) {
+  background-color: #402a35;
+}
+:root[data-theme="vampire"] :where(button[class*="bg-blue-"], button[class*="bg-purple-"], button[class*="bg-amber-"], button[class*="bg-red-"], button[class*="bg-rose-"]):hover:not(:disabled) {
+  background-color: #50313e;
+}
+:root[data-theme="vampire"] :where(button:disabled, input:disabled, select:disabled, textarea:disabled) {
+  opacity: 1; color: #d28f99; background-color: #24262b; border-color: #9f6470; cursor: not-allowed;
+}
+.pc-theme-control:focus-visible { outline: 2px solid var(--color-zinc-200); outline-offset: 3px; }
+:root[data-theme="vampire"] :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid #e98294; outline-offset: 2px;
+}
 /* Literal high-contrast accents need semantic ink on reversed Solarized surfaces. */
 :root[data-theme="light"] .text-white { color: #fffdf5; }
 :root[data-theme="light"] .text-amber-200 { color: #715616; }
