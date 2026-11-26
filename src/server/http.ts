@@ -750,8 +750,10 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           if(startup.core) {
             binding!.mutations.assertNoPendingRuns();
             if(controlPreparing || session.state.writeOwner!=='STUDENT')fail(409,'CONTROL_UNAVAILABLE','Przerwij pisanie trenera przed zmianą folderu.');
-            if([...(execution?.runner.list()??[]),...(runtimeExecution?.runner.list()??[])].some(run=>
-              ['QUEUED','RUNNING','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(run.status)))
+            const runs=[...(execution?.runner.list()??[]),...(runtimeExecution?.runner.list()??[])];
+            if(runs.some(run=>run.status==='PROCESS_STOP_UNCONFIRMED'))
+              fail(409,'RUN_RECOVERY_REQUIRED','Previous process stop is unconfirmed; recover retained Runs before changing project.');
+            if(runs.some(run=>['QUEUED','RUNNING','STOPPING'].includes(run.status)))
               fail(409,'RUN_IN_PROGRESS','Zatrzymaj bieżące wykonanie przed zmianą folderu.');
           }
           persistProject();
