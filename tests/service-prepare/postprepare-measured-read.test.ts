@@ -35,6 +35,7 @@ async function fixture(t:TestContext) {
     const path=url.pathname+url.search;
     calls.push({path,body,method:init?.method??'GET',signal,authorization:new Headers(init?.headers).get('Authorization')});
     let value:unknown;
+    if(url.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
     if(url.pathname==='/api/runtime/service-network/prepare') {
       assert.deepEqual(JSON.parse(storage.getItem(storageKey)!).entries[0].request,body,'exact original persisted before POST');
       value=await post(signal);

@@ -19,6 +19,7 @@ export async function fixture(t:{after(fn:()=>void):void},options:{storage?:Memo
   const live=new LiveBackend({token:'same-authenticated',...(!options.autoId?{clientId:options.clientId??'c1'}:{}),storage,socket:()=>socket,fetch:async(input,init)=>{
     const url=new URL(String(input)),body=init?.body?JSON.parse(String(init.body)):null;
     calls.push({path:url.pathname,method:init?.method??'GET',body,headers:init?.headers,raw:String(init?.body??'')});
+    if(url.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
     if(url.pathname==='/api/runtime/service-network/prepare') {
       // Independent positive proof: FULL original already persisted when HTTP is dispatched.
       const record=JSON.parse(storage.data.get(storageKey)!);assert.deepEqual(record.entries.find((e:any)=>e.projectId===b.project.projectId).request,body);
