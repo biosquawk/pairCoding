@@ -36,6 +36,7 @@ async function fixture(t: any) {
       const body = options?.body ? JSON.parse(String(options.body)) : null;
       http.push({ path, method, body });
       assert.equal((options?.headers as Record<string,string>).Authorization, 'Bearer unit-auth-only');
+      if (path === '/api/durable-project') return Response.json({ durableProject: null, locale: 'pl', projectError: null });
       if (path === '/api/project' && projectRead) return Response.json(await projectRead());
       if (path === '/api/file' && fileRead) return Response.json(await fileRead());
       if (path === '/api/project/settings') {
