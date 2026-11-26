@@ -26,6 +26,7 @@ async function unit(){
   const client=new LiveBackend({token:'unit-token',clientId:'unit-tab',socket:()=>{const s=new Socket();sockets.push(s);return s;},fetch:(async(url,opts)=>{
     const u=new URL(String(url)),method=opts?.method??'GET';
     requests.push({path:u.pathname+u.search,method,body:opts?.body?JSON.parse(String(opts.body)):null,auth:new Headers(opts?.headers).get('Authorization')});
+    if(u.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
     if(u.pathname==='/api/session/finish')return new Promise((_resolve,reject)=>opts!.signal!.addEventListener('abort',()=>reject(new Error('aborted')),{once:true}));
     if(u.pathname==='/api/session/report')return new Response(JSON.stringify(getReport??{code:'REPORT_NOT_FOUND',message:'not durable yet'}),{status:getReport?200:404});
     if(u.pathname==='/api/session'&&holdSession)return holdSession();

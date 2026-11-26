@@ -17,6 +17,7 @@ async function fixture(failure:Failure){
       assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-token');
       const path=new URL(String(url)).pathname,method=options?.method??'GET';
       requests.push({method,path,body:options?.body?JSON.parse(String(options.body)):null});
+      if(path==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
       if(path==='/api/session/finish'){
         const response=new Response(JSON.stringify({code:'SERVICE_UNAVAILABLE',message:'Jawne odrzucenie przed efektem.',retryable:true}),{status:failure==='unreadable409'?409:503});
         // fetch resolves with headers/status; only body consumption fails (not a fetch rejection).

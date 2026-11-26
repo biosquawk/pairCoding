@@ -19,6 +19,7 @@ async function fixture(code:string,status:number) {
       assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-token');
       const target=new URL(String(url)),method=options?.method??'GET';
       requests.push({method,path:target.pathname,body:options?.body?JSON.parse(String(options.body)):null});
+      if(target.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
       if(target.pathname==='/api/session/finish')return new Response(JSON.stringify({code,message:status===503?warning:'Jawny konflikt.',retryable:false,requestId:requests.at(-1)!.body.requestId,currentVersion:null}),{status});
       if(target.pathname==='/api/session/report')return new Response(JSON.stringify(durable??{code:'REPORT_NOT_FOUND'}),{status:durable?200:404});
       return new Response(JSON.stringify(target.pathname==='/api/project'?state.project:target.pathname==='/api/session'?state.session:[]));

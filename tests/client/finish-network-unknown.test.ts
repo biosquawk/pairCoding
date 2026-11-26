@@ -30,6 +30,7 @@ async function fixture(post: () => Promise<Response>) {
       const u = new URL(String(url)), method = options?.method ?? 'GET';
       assert.equal(new Headers(options?.headers).get('Authorization'), 'Bearer unit-token');
       requests.push({ method, path: u.pathname, body: options?.body ? JSON.parse(String(options.body)) : null });
+      if (u.pathname === '/api/durable-project') return Response.json({durableProject:null,locale:'pl',projectError:null});
       if (u.pathname === '/api/session/finish') return post();
       if (u.pathname === '/api/session/report') return new Response(JSON.stringify(durable ?? { code: 'REPORT_NOT_FOUND' }), { status: durable ? 200 : 404 });
       return new Response(JSON.stringify(u.pathname === '/api/project' ? bundle.project : u.pathname === '/api/session' ? bundle.session : []));
