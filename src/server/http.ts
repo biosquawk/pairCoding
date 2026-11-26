@@ -620,6 +620,11 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     });
   }
   async function stopRuntimeForTransition(requireNoPendingAdmission=true) {
+    if(!startup) {
+      if(options.enableExecution && !options.executionFactory)
+        fail(409,'RUN_RECOVERY_REQUIRED','Runtime ownership could not be recovered; finish/project replacement cannot forget retained Runs. Editing remains available.');
+      return;
+    }
     if(!startup.core)return;
     if(options.enableExecution && !options.executionFactory && (!runtimeExecution || binding?.runtimeError))
       fail(409,'RUN_RECOVERY_REQUIRED','Runtime ownership could not be recovered; finish/project replacement cannot forget retained Runs. Editing remains available.');
