@@ -15,7 +15,7 @@ function fixture(t: TestContext, overlap=false) {
   const base=overlap?project:root,config=path.join(base,'paircoach.runtime.json');
   fs.writeFileSync(path.join(base,'catalog.json'),JSON.stringify({schemaVersion:1,profiles:[profile]}));fs.writeFileSync(path.join(base,'images.lock.json'),JSON.stringify({schemaVersion:1,images:[image]}));
   fs.writeFileSync(config,JSON.stringify({schemaVersion:1,activeProfile:profile.id,workspaceRoot:project,runtimeCatalog:'catalog.json',imageLock:'images.lock.json',languageFeatures:{completion:true,diagnostics:true},execution:{backend:'docker',pullPolicy:'never'}}));
-  const token='http-test-only-valid-length',a=createPairCoachServer({port:0,token,enableExecution:true,runtimeEnvironment:{},runtimeArguments:['--runtime-config',config],dockerExecutable:path.join(root,'missing-approved-docker')});
+  const token='http-test-only-valid-length',a=createPairCoachServer({rootPath:project,port:0,token,enableExecution:true,runtimeEnvironment:{},runtimeArguments:['--runtime-config',config],dockerExecutable:path.join(root,'missing-approved-docker')});
   t.after(async()=>{
     try {
       // Refused ownership intentionally has no recoverable execution service.

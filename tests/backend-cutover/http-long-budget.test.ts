@@ -19,7 +19,7 @@ test('HTTP authenticated GUI-built 15min/1h save roundtrips exactly; legacy cata
   const config=path.join(root,'runtime.json'), catalog=JSON.stringify({schemaVersion:1,profiles:[profile]});
   fs.writeFileSync(path.join(root,'catalog.json'),catalog);fs.writeFileSync(path.join(root,'images.json'),JSON.stringify({schemaVersion:1,images:[image]}));
   fs.writeFileSync(config,JSON.stringify({schemaVersion:1,activeProfile:profile.id,workspaceRoot:workspace,runtimeCatalog:'catalog.json',imageLock:'images.json',languageFeatures:{completion:true,diagnostics:true},execution:{backend:'docker',pullPolicy:'never'}}));
-  const token='http-long-budget-unit-token', app=createPairCoachServer({port:0,token,enableExecution:false,runtimeEnvironment:{},runtimeArguments:['--runtime-config',config],
+  const token='http-long-budget-unit-token', app=createPairCoachServer({rootPath:workspace,port:0,token,enableExecution:false,runtimeEnvironment:{},runtimeArguments:['--runtime-config',config],
     runtimeReadiness:{execution:{readiness:async()=>{throw Error('UNIT execution intentionally unavailable');}},probe:{probe:async()=>{throw Error('Must not grant execution');}}}});
   let ws:WebSocket|undefined;
   t.after(async()=>{ws?.terminate();await app.close();fs.rmSync(root,{recursive:true,force:true});});
