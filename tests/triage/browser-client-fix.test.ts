@@ -130,8 +130,13 @@ test('003 stale REAL read failure from previous root cannot contaminate new task
 });
 test('003 task diagnostic is additive and labeled at the task UI entry (static, NOT rendering)', () => {
   const app = fs.readFileSync(new URL('../../src/App.tsx', import.meta.url), 'utf8');
-  assert.match(app, /role="alert" aria-label="Błąd pliku zadania"/);
+  // Keep the accessible label, relative path and diagnostic in the same task alert.
+  const taskAlert = app.match(/\{sidebarTab==='task' && state\.taskReadError && (<div\b[^>]*>[\s\S]*?<\/div>)\}/)?.[1] ?? '';
+  assert.match(taskAlert, /role="alert" aria-label=\{t\('Błąd pliku zadania'\)\}/);
   assert.match(app, /state.taskReadError.path/); assert.match(app, /state.taskReadError.message/);
+  assert.match(taskAlert, /\{state\.taskReadError\.path\}/);
+  assert.match(taskAlert, /\{problemText\(state\.taskReadError\.message\)\}/);
+  assert.doesNotMatch(taskAlert, /dangerouslySetInnerHTML/);
 });
 test('001 switch unit: detach during loading retains named model/Undo, restores URI-scoped view; no cross-project view', () => {
   const marker = panel.indexOf('// Switch models cleanly between tabs');
