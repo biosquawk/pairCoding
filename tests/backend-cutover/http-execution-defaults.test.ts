@@ -60,8 +60,10 @@ test('HTTP actual UNBOUND never creates managed runtime state even with executio
   const a=createPairCoachServer({port:0,enableExecution:true,runtimeEnvironment:{},runtimeArguments:['--runtime-config',config]});
   t.after(async()=>{
     try {
-      const closed=a.close();await assert.rejects(closed,{code:'RUN_RECOVERY_REQUIRED'});
-      assert.equal(a.close(),closed,'repeat close retains the same unconfirmed outcome');assert.equal(a.server.listening,false);
+      assert.throws(()=>a.workspace,{code:'PROJECT_OPEN_REQUIRED'});assert.deepEqual(fs.readdirSync(root),[]);
+      const closed=a.close();await closed;
+      assert.equal(a.close(),closed,'repeat close retains the same successful outcome');assert.equal(a.server.listening,false);
+      assert.throws(()=>a.workspace,{code:'SESSION_CLOSED'});assert.deepEqual(fs.readdirSync(root),[]);
     } finally {fs.rmSync(root,{recursive:true,force:true});}
   });await a.listen();
   assert.throws(()=>a.workspace,{code:'PROJECT_OPEN_REQUIRED'});assert.deepEqual(fs.readdirSync(root),[]);
