@@ -18,7 +18,7 @@ async function fixture(t:any,open=false) {
  assert.ok(validateV2WireShape('SessionBundle',b));
  const sent:any[]=[],events:any[]=[],calls:any[]=[];let seq=0;
  const socket:any={readyState:1,send(s:string){sent.push(JSON.parse(s));},close(){this.readyState=3;}};
- const live=new LiveBackend({token:'offline-fixture-token',clientId:'c1',socket:()=>socket,fetch:(async(input:any)=>{const u=new URL(String(input));return Response.json(u.pathname==='/api/project'?b.project:u.pathname==='/api/session'?b.session:u.pathname==='/api/snapshots'?[]:doc(u.searchParams.get('path')??'main.txt','base'));}) as any});
+ const live=new LiveBackend({token:'offline-fixture-token',clientId:'c1',socket:()=>socket,fetch:(async(input:any)=>{const u=new URL(String(input));if(u.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});return Response.json(u.pathname==='/api/project'?b.project:u.pathname==='/api/session'?b.session:u.pathname==='/api/snapshots'?[]:doc(u.searchParams.get('path')??'main.txt','base'));}) as any});
  t.after(()=>live.close());
  const receive=(type:string,payload:any)=>live.receive({protocolVersion:'3.0',messageId:'offline-'+(++seq),sessionId:'s1',seq,type,payload} as any);
  await live.connect();if(open)socket.onopen();receive('SESSION_SNAPSHOT',b);await tick();

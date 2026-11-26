@@ -7,7 +7,7 @@ import {harness} from '../editor-language/harness';import {result} from '../edit
 async function setup(t:any){
  const b=bundle();(b as any).languageBootstrap={connectionGeneration:'local',shadowGeneration:'lifetime',provider:'builtin',features:{completion:true,diagnostics:false}};
  const sent:any[]=[];const socket:any={readyState:1,send(raw:string){sent.push(JSON.parse(raw));},close(){this.readyState=3;}};
- const live=new LiveBackend({token:'unit-only',clientId:'c1',socket:()=>socket,fetch:(async(input)=>{const u=new URL(String(input));return Response.json(u.pathname==='/api/project'?b.project:u.pathname==='/api/session'?b.session:u.pathname==='/api/snapshots'?[]:doc(u.searchParams.get('path')??'main.txt'));}) as typeof fetch});
+ const live=new LiveBackend({token:'unit-only',clientId:'c1',socket:()=>socket,fetch:(async(input)=>{const u=new URL(String(input));if(u.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});return Response.json(u.pathname==='/api/project'?b.project:u.pathname==='/api/session'?b.session:u.pathname==='/api/snapshots'?[]:doc(u.searchParams.get('path')??'main.txt'));}) as typeof fetch});
  let seq=0;const receive=(payload:any,extra:any={})=>live.receive({protocolVersion:'3.0',messageId:'reply'+ ++seq,sessionId:'s1',seq,type:'ACK',payload,...extra} as any);
  await live.connect();live.receive({protocolVersion:'3.0',messageId:'snapshot',sessionId:'s1',seq:++seq,type:'SESSION_SNAPSHOT',payload:b} as any);await setImmediate();assert.equal(live.getState().isOffline,false);
  const h=harness();h.bridge.dispose();h.primary.uri=URI.parse(toModelUri('p1','main.txt'));const requests:any[]=[];

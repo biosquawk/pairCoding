@@ -12,7 +12,7 @@ async function setup(t:any) {
   (b as any).languageBootstrap={connectionGeneration:'server-local',shadowGeneration:'local-lifetime',provider:'builtin'};
   const socket:any={readyState:1,send(){},close(){this.readyState=3;}};
   const live=new LiveBackend({token:'unit-only',clientId:'c1',socket:()=>socket,fetch:(async(input)=>{
-    const url=new URL(String(input));return Response.json(url.pathname==='/api/project'?b.project:url.pathname==='/api/session'?b.session:url.pathname==='/api/snapshots'?[]:doc(url.searchParams.get('path')??'main.txt'));
+    const url=new URL(String(input));if(url.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});return Response.json(url.pathname==='/api/project'?b.project:url.pathname==='/api/session'?b.session:url.pathname==='/api/snapshots'?[]:doc(url.searchParams.get('path')??'main.txt'));
   }) as typeof fetch});t.after(()=>live.close());
   let seq=0;const receive=(type:string,payload:any)=>live.receive({protocolVersion:'3.0',messageId:`s${seq+1}`,sessionId:'s1',seq:++seq,type,payload} as any);
   await live.connect();receive('SESSION_SNAPSHOT',b);await setImmediate();assert.equal(live.getState().isOffline,false);

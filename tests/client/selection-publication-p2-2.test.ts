@@ -33,6 +33,7 @@ async function fixture(t: any) {
   const live = new LiveBackend({ token: 'unit', clientId: 'unit', socket,
     fetch: (async input => {
       const url = new URL(String(input));
+      if(url.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
       if (url.pathname === '/api/file') reads.push(url.searchParams.get('path')!);
       return Response.json(url.pathname === '/api/project' ? b.project : url.pathname === '/api/session' ? b.session
         : url.pathname === '/api/snapshots' ? [] : document(url.searchParams.get('path')!));

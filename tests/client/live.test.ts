@@ -29,6 +29,7 @@ async function fixture(options: { storage?: any } = {}) {
     fetch: (async (url: string, init: any) => {
       requests.push({ url, ...init });
       const path = new URL(url).pathname;
+      if(path==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
       const value = path === '/api/project' ? b.project : path === '/api/session' ? b.session : path === '/api/snapshots' ? [] : path === '/api/file' ? new URL(url).searchParams.get('path') === 'challenge.md' ? { ...document('# Task'), path: 'challenge.md', languageId: 'markdown' } : remote : null;
       return new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }) as typeof fetch

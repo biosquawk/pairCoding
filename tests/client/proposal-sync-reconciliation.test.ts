@@ -12,6 +12,7 @@ async function fixture(){
   const sockets:any[]=[],pending:((r:Response)=>void)[]=[],storage=new Map<string,string>();let defer=false,seq=0;
   const client=new LiveBackend({token:'synthetic',clientId:'tab',storage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>{storage.set(k,v);},removeItem:k=>{storage.delete(k);}},socket:()=>{const s:any={readyState:1,sent:[],send(raw:string){this.sent.push(raw);},close(){this.readyState=3;this.onclose?.({});}};sockets.push(s);return s;},fetch:async(url)=>{
     const route=new URL(String(url)).pathname;
+    if(route==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
     if(route==='/api/file'&&defer)return new Promise<Response>(resolve=>pending.push(resolve));
     return Response.json(route==='/api/project'?bundle.project:route==='/api/session'?bundle.session:[]);
   }});

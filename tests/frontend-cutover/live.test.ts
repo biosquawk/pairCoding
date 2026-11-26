@@ -13,6 +13,7 @@ export async function fixture(t:any,command?:(path:string,body:any)=>unknown|Pro
   const live=new LiveBackend({token:'authenticated',clientId:'c1',socket:()=>socket,fetch:(async(input,options)=>{
     const url=new URL(String(input)),body=options?.body?JSON.parse(String(options.body)):null;
     http.push({path:url.pathname,body,headers:options?.headers});
+    if(url.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
     if(body && command && url.pathname!=='/api/project/open') return Response.json(await command(url.pathname,body));
     return Response.json(url.pathname==='/api/project'?b.project:url.pathname==='/api/session'?b.session:url.pathname==='/api/snapshots'?[]:doc(url.searchParams.get('path')??'main.txt'));
   }) as typeof fetch});t.after(()=>live.close());

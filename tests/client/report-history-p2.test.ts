@@ -25,6 +25,7 @@ async function fixture() {
   const client = new PairCoachClient({ token: 'unit-history-token', socket: () => socket,
     fetch: (async (input, init) => {
       const url = new URL(String(input)); requests.push({ url, init: init! });
+      if(url.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
       if (url.pathname === '/api/project') return Response.json(remoteProject);
       if (url.pathname === '/api/session') return Response.json(remoteSession);
       if (url.pathname === '/api/snapshots') return Response.json([]);
