@@ -59,14 +59,22 @@ test('REST auth, HELLO auth and mapper/task cache follow wire contract', async t
 });
 test('TEST004 throttle sends within 150ms during continuous typing; one flight until ACK then current base', async t => {
   const f = await fixture(); t.after(() => f.client.close());
+  const draftKey = 'paircoach:draft:v3:http://127.0.0.1:54321:legacy:fixture-root';
+  assert.deepEqual(f.stored, new Map([['paircoach:locale', 'pl']]));
   f.client.saveFileContent('solution.ts', 'a'); await pause(60);
   f.client.saveFileContent('solution.ts', 'ab'); await pause(60);
   f.client.saveFileContent('solution.ts', 'abc'); await pause(65);
   assert.equal(f.changes().length, 1); assert.equal(f.changes()[0].payload.content, 'abc');
   f.client.saveFileContent('solution.ts', 'abcd'); await pause(180); assert.equal(f.changes().length, 1);
+  assert.deepEqual([...f.stored.keys()].sort(), [draftKey, 'paircoach:locale'].sort());
+  assert.deepEqual(JSON.parse(f.stored.get(draftKey)!), { 'solution.ts': { content: 'abcd', baseVersion: 1 } });
+  assert.equal(f.stored.get('paircoach:locale'), 'pl');
   f.ack(f.changes()[0], 2); await pause(170);
   assert.equal(f.changes().length, 2); assert.equal(f.changes()[1].payload.baseVersion, 2); assert.equal(f.changes()[1].payload.content, 'abcd');
-  f.ack(f.changes()[1], 3); assert.deepEqual(f.client.getState().pendingPaths, []); assert.equal(f.stored.size, 0);
+  assert.deepEqual(JSON.parse(f.stored.get(draftKey)!), { 'solution.ts': { content: 'abcd', baseVersion: 2 } });
+  f.ack(f.changes()[1], 3); assert.deepEqual(f.client.getState().pendingPaths, []);
+  assert.equal(f.stored.has(draftKey), false);
+  assert.deepEqual(f.stored, new Map([['paircoach:locale', 'pl']]));
 });
 test('CONTROL_READY waits for all flushed ACKs and blocks new local mutation', async t => {
   const f = await fixture(); t.after(() => f.client.close());
