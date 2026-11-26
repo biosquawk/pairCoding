@@ -18,7 +18,7 @@ test('builder rejects hidden fields, prototype key, invalid selector, bounds, ch
 });
 test('SSR status loading/empty/error/unconfirmed same-run retry and mode recovery are explicit, neutral',()=>{
   const props={execution:execution(),language:project().capabilities.language,run:run(),connected:true,canExecute:true,onRun:()=>{},onStop:()=>{},onSettings:()=>{}};
-  const html=renderToStaticMarkup(React.createElement(RuntimeStatusV2,props));assert.match(html,/Włącz program w ustawieniach/);assert.match(html,/Profil zadania/);assert.match(html,/Docs: N\/A/);
+  const html=renderToStaticMarkup(React.createElement(RuntimeStatusV2,props));assert.match(html,/Włącz program w ustawieniach/);assert.match(html,/Profil zadania/);assert.match(html,/Dokumentacja: Nie dotyczy \(N\/A\)/);
   const uncertain=renderToStaticMarkup(React.createElement(RuntimeStatusV2,{...props,run:{...run(),status:'PROCESS_STOP_UNCONFIRMED'}}));assert.match(uncertain,/Ponów Stop/);assert.match(uncertain,/nowe uruchomienie zablokowane/);
   const loading=renderToStaticMarkup(React.createElement(RuntimeStatusV2,{...props,execution:null,run:null}));assert.match(loading,/Ładowanie/);
   const failed=renderToStaticMarkup(React.createElement(RuntimeStatusV2,{...props,connected:false,error:'Błąd połączenia'}));assert.match(failed,/role="alert"/);assert.match(failed,/ręczna edycja i draft/);
