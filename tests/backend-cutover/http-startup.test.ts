@@ -59,6 +59,9 @@ test('HTTP actual UNBOUND preserves auth/CSRF and has no project/session/file/bo
 });
 test('HTTP explicit open awaits real canonical V2 authority and ignores form defaults as SAVE',async t=>{
   const f=fixture(t), a=f.app(), port=await a.listen();
+  assert.equal((await f.http(port,'GET','/api/durable-project')).body.durableProject,null);
+  const created=await f.http(port,'POST','/api/durable-project/create',{requestId:randomUUID(),clientId:'tab',projectId:null,sessionId:null,directory:f.root,name:'HTTP startup',locale:'pl'});
+  assert.equal(created.status,200);assert.equal(created.body.durableProject.locale,'pl');assert.equal(created.body.durableProject.exercisePath,null);
   const body={...openBody(f.project),settings:{...settings,aiConsent:true,taskMode:'CODE_REVIEW'}};
   const r=await f.http(port,'POST','/api/project/open',body);assert.equal(r.status,201);assert.ok(validateV2WireShape('Project',r.body));
   assert.equal(r.body.settings.aiConsent,false);assert.equal(r.body.settings.taskMode,'IMPLEMENTATION');

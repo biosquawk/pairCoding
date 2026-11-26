@@ -19,7 +19,7 @@ function deferred() {
   return { promise, resolve, get settled(){return settled;} };
 }
 type Gate = { path: string; drop: boolean; arrived: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> };
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, withTrainingProject = false) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'finish-cache-'));
   const root = path.join(base, 'first'), other = path.join(base, 'second');
   for (const dir of [root, other]) {
@@ -27,7 +27,7 @@ async function fixture(t: TestContext) {
     fs.writeFileSync(path.join(dir, 'main.py'), `print(${JSON.stringify(path.basename(dir))})\n`);
   }
   const token = 'fixture-' + crypto.randomUUID();
-  const app = createPairCoachServer({ rootPath: root, token,
+  const app = createPairCoachServer({ rootPath: withTrainingProject ? undefined : root, token,
     port: 0, enableCoach: false, enableExecution: true });
   const port = await app.listen(), baseUrl = `http://127.0.0.1:${port}`;
   const gates: Gate[] = [], allGates: Gate[] = [], requests: { path: string; method: string; body: any; status?: number; value?: any; done?: boolean }[] = [];
@@ -86,6 +86,12 @@ async function fixture(t: TestContext) {
   async function cached() { const id = await finished(); await until(() => ids().includes(id), 'same-session durable final snapshot visible without reconnect/restart'); return id; }
   async function finish() { await client.finishSession('COMPLETED'); return cached(); }
   await client.connect();
+  if (withTrainingProject) {
+    assert.equal(client.getState().durableProject, null);
+    assert.equal(await client.createDurableProject(base, 'Snapshot cache'), true, client.getState().projectError ?? undefined);
+    assert.equal(client.getState().durableProject?.locale, 'pl');
+    assert.equal(await client.openProject(root), true, client.getState().connectionError ?? undefined);
+  }
   await until(() => !client.getState().isOffline && lists().some(r => r.done), 'real HELLO snapshot and initial empty list');
   assert.deepEqual(ids(), []);
   assert.ok(frames.some(f => f.direction === 'out' && f.type === 'HELLO'));
@@ -169,7 +175,7 @@ for (const dropOld of [false, true]) {
 
 for (const dropOld of [false, true]) {
   test(`REAL project switch: clear old copies/errors immediately; delayed ${dropOld ? 'error' : 'success'} cannot leak them`, async t => {
-    const f = await fixture(t);
+    const f = await fixture(t, true);
     const durable = await f.app.workspace.createSnapshotAsync('first-project fixture'); await f.client.refreshSnapshots(); assert.deepEqual(f.ids(), [durable.snapshotId]);
     const bad = f.hold('/api/snapshots', true), badRead = f.client.refreshSnapshots(); await bad.arrived.promise; bad.release.resolve(); await badRead;
     assert.ok(f.client.getState().snapshotsError);
