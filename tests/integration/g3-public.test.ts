@@ -7,6 +7,7 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createPairCoachServer, type ServerOptions, type ReportAIFacts} from '../../src/server/http';
 import {REPORT_SYSTEM_PROMPT, type FrozenFacts} from '../../src/server/ReportService';
+import {coachLocaleInstruction} from '../../src/server/coach/prompt';
 import {WorkspaceService} from '../../src/server/WorkspaceService';
 import {SessionController} from '../../src/server/SessionController';
 import {Peer, workspaceFiles, id, settings} from '../qa/helpers';
@@ -191,7 +192,7 @@ test('G3 frozen report facts/consent/AI attribution and allowlisted AI projectio
   assert.equal(ready.snapshotId,finish.body.snapshotId);assert.equal(ready.sourceWorkspaceVersion,finish.body.sourceWorkspaceVersion);
   assert.equal(received.length,2);assert.deepEqual(received[0],received[1]);const wire=JSON.stringify(received);
   for(const forbidden of ['rawBase64',f.token,'EXCLUDED_CONTEXT','EXCLUDED_KEY','EXCLUDED_ENV','LATER LIVE EDIT'])assert(!wire.includes(forbidden),forbidden);
-  assert(wire.includes('FROZEN [REDACTED]'));assert.equal(received[0].systemPrompt,REPORT_SYSTEM_PROMPT);
+  assert(wire.includes('FROZEN [REDACTED]'));assert.equal(received[0].systemPrompt,REPORT_SYSTEM_PROMPT+coachLocaleInstruction('pl'));
 });
 
 test('G3 consent OFF never calls injected report AI; local facts retain real coach-step attribution',async t=>{
