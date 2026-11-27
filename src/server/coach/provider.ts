@@ -6,6 +6,7 @@ import { COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, coachLocaleInstruction, 
 export interface CoachProvider {
   readonly name: string;
   readonly mode?: 'GEMINI' | 'CODEX' | 'LOCAL_FALLBACK' | 'INJECTED';
+  locallyAvailable?(): boolean;
   decide(context: Readonly<CoachContext>, signal: AbortSignal): Promise<unknown>;
 }
 
@@ -46,7 +47,15 @@ export class GeminiCoachProvider implements CoachProvider {
 
 export function defaultCoachProvider(nativeSessions?:NativeCoachSessions): CoachProvider {
   const selected=process.env.PAIRCOACH_COACH_PROVIDER?.trim().toLowerCase();
-  if(selected==='codex')return new CodexCoachProvider(undefined,undefined,undefined,undefined,nativeSessions);
-  if(selected&&selected!=='gemini')throw new Error('COACH_PROVIDER_UNSUPPORTED');
+  if (selected === 'codex') {
+    try { return new CodexCoachProvider(undefined, undefined, undefined, undefined, nativeSessions); }
+    catch { return unavailableProvider('CODEX'); } // Never substitute a different provider.
+  }
+  if (selected && selected !== 'gemini') return unavailableProvider();
   return process.env.GEMINI_API_KEY ? new GeminiCoachProvider(process.env.GEMINI_API_KEY) : new LocalFallbackProvider();
+}
+
+function unavailableProvider(mode?: 'CODEX'): CoachProvider {
+  return { name: 'UNAVAILABLE', mode, locallyAvailable: () => false,
+    async decide() { throw new Error('COACH_PROVIDER_UNAVAILABLE'); } };
 }

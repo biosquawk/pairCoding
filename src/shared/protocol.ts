@@ -94,6 +94,8 @@ export type CoachMode =
   | "MUTED_MANUAL"
   | "UNAVAILABLE";
 
+export type AiStatusReason = "PROVIDER_UNAVAILABLE" | "PROVIDER_FAILURE" | "CONTEXT_UNAVAILABLE" | "ANALYSIS_TIMEOUT";
+
 export interface Session {
   sessionId: Id;
   projectId: Id;
@@ -105,6 +107,8 @@ export interface Session {
   cooldownAfterVeto: boolean;
   presence: "FOCUSED" | "BLURRED" | "HIDDEN";
   aiStatus: "OFF" | "READY" | "THINKING" | "FAILED";
+  /** Fixed diagnostic code only. No provider text, paths, or credentials. */
+  aiStatusReason?: AiStatusReason;
   timer: Timer;
   activeFilePath: Path | null;
   interventionId: Id | null;

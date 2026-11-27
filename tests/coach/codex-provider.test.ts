@@ -83,6 +83,20 @@ test('Codex schema preserves original Ajv oracle and provider selection preserve
   await assert.rejects(new CodexCoachProvider('relative.cmd').decide(context,new AbortController().signal),{message:'COACH_CODEX_ABSOLUTE_EXE_REQUIRED'});
 });
 
+test('Codex projection types all constant discriminators without changing the Ajv decision oracle',()=>{
+  const variants=CODEX_COACH_SCHEMA.properties.decision.anyOf;
+  assert.deepEqual(variants.map((branch:any)=>branch.properties.kind),
+    ['SILENT','HINT','EDIT','PROPOSE','REPLY','MUTE'].map(kind=>({type:'string',const:kind})));
+  assert.deepEqual(variants.find((branch:any)=>branch.properties.kind.const==='PROPOSE').properties.resetTimer,
+    {type:'boolean',const:false});
+  const original=(COACH_DECISION_SCHEMA.oneOf as any[]);
+  assert.deepEqual(original[0].properties.kind,{const:'SILENT'});
+  assert.deepEqual(original[3].properties.resetTimer,{const:false});
+  const proposal={kind:'PROPOSE',proposalKind:'FINISH_EXERCISE',questionText:'Finish?',snapshotId:null,paths:[],resetTimer:false};
+  assert.deepEqual(parseCoachDecision(proposal),proposal);
+  for(const resetTimer of [true,'false',null]) assert.throws(()=>parseCoachDecision({...proposal,resetTimer}));
+});
+
 test('Codex selection reaches real backend/WS consented chat via fakeCLI, not a provider injection',async t=>{
   const {createPairCoachServer}=await import('../../src/server/http');
   const {Peer,id,settings}=await import('../qa/helpers');
@@ -177,4 +191,88 @@ test('native turns carry current explicit locale on fresh and exact-ID resume wi
     assert.ok(r.input.includes('Dlaczego suma jest błędna?'));
     if(locale==='pl')assert.deepEqual(r.argv.slice(-3),['resume','11111111-1111-4111-8111-111111111111','-']);
   }
+});
+
+test('durable live settings path publishes READY before chat and OFF after revoke without restart (synthetic CLI)',async t=>{
+  const {createPairCoachServer}=await import('../../src/server/http');
+  const {LiveBackend}=await import('../../src/services/LiveBackend');
+  const {seedRuntimeSettings,settings}=await import('../qa/helpers');
+  const text='synthetic-coach-response-unique';
+  const f=await fake(t,`emit({type:'thread.started',thread_id:'77c61bfe-2a61-44de-b2e1-2a6304d0d414'});
+    emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:${JSON.stringify(text)}},memoryNote:''})}});
+    emit({type:'turn.completed'});`);
+  const source='def sum_two(a,b):\n    return a+b\n';
+  await fs.writeFile(path.join(f.rootPath,'main.py'),source);
+  await seedRuntimeSettings(f.rootPath,settings);
+  const codexEnv={PAIRCOACH_COACH_PROVIDER:'codex',PAIRCOACH_CODEX_EXE:path.join(f.base,'fake codex.cjs')};
+  for(const [key,value] of Object.entries(codexEnv)) {
+    const previous=process.env[key];process.env[key]=value;
+    t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
+  }
+  const {id}=await import('../qa/helpers');
+  const token='synthetic-'+id(),app=createPairCoachServer({port:0,token,enableCoach:true});
+  const port=await app.listen(),live=new LiveBackend({baseUrl:`http://127.0.0.1:${port}`,token});
+  f.closeBeforeCleanup(async()=>{live.close();await app.close();});
+  const state=()=>live.getState();
+  const wait=async (predicate:()=>boolean)=>until(async()=>assert.ok(predicate()));
+  await live.connect();
+  assert.equal(await live.createDurableProject(f.base,'Consent test'),true,state().projectError??undefined);
+  assert.equal(await live.openProject(f.rootPath),true,state().connectionError??undefined);
+  await wait(()=>!state().isOffline && !!state().projectSettings.runtimeSettings);
+  const sessionId=app.session.getSession().sessionId;
+  assert.equal(state().projectSettings.aiConsent,false);
+  assert.equal(state().aiStatus,'OFF');
+  await live.startTimer();
+  assert.equal(await live.sendChatMessage('synthetic question without consent'),true);
+  await fs.stat(f.record).then(()=>assert.fail('no provider before committed consent'),error=>assert.equal(error.code,'ENOENT'));
+
+  const save=(aiConsent:boolean)=>live.updateProjectSettings({...state().projectSettings,aiConsent});
+  assert.equal(await save(true),true,state().connectionError??undefined);
+  await wait(()=>state().aiStatus==='READY' && state().coachMode==='ACTIVE_WATCHING');
+  assert.equal(state().projectSettings.aiConsent,true);
+  await assert.rejects(fs.stat(f.record),{code:'ENOENT'},'SAVE must not send exercise context on its own');
+  assert.equal(await live.sendChatMessage('unique synthetic consented question'),true);
+  await wait(()=>state().chatEntries.some(e=>e.sender==='COACH'&&e.message===text));
+  const recorded=await fs.readFile(f.record,'utf8');
+  assert.match(JSON.parse(recorded).input,/unique synthetic consented question/);
+
+  assert.equal(await save(false),true,state().connectionError??undefined);
+  await wait(()=>state().aiStatus==='OFF' && state().coachMode==='UNAVAILABLE');
+  assert.equal(state().projectSettings.aiConsent,false);
+  assert.equal(app.session.getSession().sessionId,sessionId);
+  assert.equal(app.session.getSession().lifecycle,'RUNNING');
+  assert.equal(await live.sendChatMessage('question after revocation'),true);
+  assert.equal(await fs.readFile(f.record,'utf8'),recorded);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.dataDir,'settings.json'),'utf8')),{...settings,schemaVersion:2});
+  assert.equal(await fs.readFile(path.join(f.rootPath,'main.py'),'utf8'),source);
+});
+
+test('invalid selected Codex configuration leaves editor open and diagnosis fail-closed', async t => {
+  const {createPairCoachServer}=await import('../../src/server/http');
+  const {settings,seedRuntimeSettings}=await import('../qa/helpers');
+  const f=await fake(t,success);
+  await seedRuntimeSettings(f.rootPath,{...settings,aiConsent:true});
+  const codexEnv={PAIRCOACH_COACH_PROVIDER:'codex',PAIRCOACH_CONFIG:path.join(f.base,'missing-sensitive-config.json')};
+  for(const [key,value] of Object.entries(codexEnv)) {
+    const previous=process.env[key];process.env[key]=value;
+    t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
+  }
+  const app=createPairCoachServer({port:0,rootPath:f.rootPath,enableCoach:true,enableExecution:true});
+  f.closeBeforeCleanup(()=>app.close());
+  await app.listen();
+  const state=app.session.getSession();
+  assert.equal(state.aiStatus,'FAILED');
+  assert.equal(state.aiStatusReason,'PROVIDER_UNAVAILABLE');
+  assert.equal(state.coachMode,'UNAVAILABLE');
+  assert.equal(JSON.stringify(state).includes('missing-sensitive-config'),false);
+  assert.match(app.workspace.getDocument('challenge.md').content,/Independent QA challenge/);
+  await assert.rejects(fs.stat(f.record),{code:'ENOENT'});
+});
+
+test('local Codex readiness rejects absent or non-file executables without a provider call', async t => {
+  const f=await fake(t,success);
+  assert.equal(f.provider.locallyAvailable(),true);
+  assert.equal(new CodexCoachProvider(path.join(f.base,'not-present')).locallyAvailable(),false);
+  assert.equal(new CodexCoachProvider(f.base).locallyAvailable(),false);
+  await assert.rejects(fs.stat(f.record),{code:'ENOENT'});
 });

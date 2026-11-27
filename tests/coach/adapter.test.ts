@@ -648,3 +648,56 @@ for (const showPointer of [false, true]) test(`WARNING with a code range always 
   assert.equal(f.session.getSession().writeOwner,'STUDENT');
   f.studentWrite('changed\n');assert.equal(f.events.filter(e=>e.type==='COACH_POINTER').at(-1)!.payload.clear,true);
 });
+
+test('provider failure remains visible after edits and muted retry; explicit chat can recover', async t => {
+  let calls = 0;
+  const f = fixture(t, { name: 'flaky', async decide() {
+    if (++calls === 1) throw new Error('PRIVATE_PROVIDER_STDERR');
+    return { kind: 'REPLY', text: 'recovered' };
+  }});
+  f.adapter.trigger('CHAT', chat('fail'));
+  await until(() => f.session.state.aiStatus === 'FAILED');
+  assert.equal(f.session.state.aiStatusReason, 'PROVIDER_FAILURE');
+  assert.equal(JSON.stringify(f.events).includes('PRIVATE_PROVIDER_STDERR'), false);
+  f.studentWrite('new content\n');
+  assert.equal(f.session.state.aiStatus, 'FAILED');
+  assert.equal(calls, 1);
+  f.session.setPresence('HIDDEN');
+  f.adapter.trigger('CHAT', chat('cannot-retry-while-hidden'));
+  assert.equal(f.session.state.aiStatus, 'FAILED');
+  assert.equal(calls, 1);
+  f.session.setPresence('FOCUSED');
+  f.adapter.trigger('CHAT', chat('explicit-retry'));
+  await until(() => f.events.some(e => e.type === 'CHAT_REPLY' && e.payload.text === 'recovered'));
+  assert.equal(calls, 2);
+  assert.equal(f.session.state.aiStatus, 'READY');
+  assert.equal(f.session.state.aiStatusReason, undefined);
+});
+
+test('committed consent revocation aborts in-flight work and rejects a late decision', async t => {
+  let signal!: AbortSignal;
+  let resolve!: (decision: CoachDecision) => void;
+  const f = fixture(t, { name: 'late', decide: (_context, s) => {
+    signal = s; return new Promise(done => { resolve = done; });
+  }});
+  f.adapter.trigger('CHAT', chat('consented'));
+  await until(() => !!signal);
+  f.workspace.updateSettings({...f.workspace.settings, aiConsent: false});
+  assert.equal(signal.aborted, true);
+  assert.equal(f.session.getSession().aiStatus, 'OFF');
+  assert.equal(f.session.getSession().coachMode, 'UNAVAILABLE');
+  resolve({kind:'REPLY',text:'do not publish this'});
+  await delay(25);
+  assert.equal(f.events.some(e=>e.type==='CHAT_REPLY'),false);
+});
+
+test('an unavailable configured provider is distinct from consent OFF and never called', async t => {
+  const f = fixture(t, { name:'missing', locallyAvailable:()=>false, decide: async()=>assert.fail('must not invoke') });
+  assert.equal(f.session.state.aiStatus, 'FAILED');
+  assert.equal(f.session.state.aiStatusReason, 'PROVIDER_UNAVAILABLE');
+  f.adapter.trigger('CHAT',chat('not-admitted'));
+  assert.equal(f.session.state.aiStatus, 'FAILED');
+  f.workspace.updateSettings({...f.workspace.settings, aiConsent: false});
+  assert.equal(f.session.state.aiStatus, 'OFF');
+  assert.equal(f.session.state.aiStatusReason, undefined);
+});

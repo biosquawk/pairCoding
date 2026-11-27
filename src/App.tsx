@@ -375,6 +375,10 @@ export default function App() {
         writeOwner={state.writeOwner}
         coachMode={state.coachMode}
         aiStatus={state.aiStatus}
+        coachStatusContext={{ consent: projectSettings.aiConsent, offline: state.isOffline, exerciseOpen: hasExercise,
+          leaseConflict: state.isOffline && state.connectionError?.startsWith('LEASE_CONFLICT:'),
+          reason: state.aiStatusReason, lifecycle: state.coachSessionLifecycle, presence: state.windowPresence }}
+        onOpenCoachSettings={hasExercise ? () => setIsSettingsModalOpen(true) : undefined}
         sessionStatus={state.sessionStatus}
         elapsedMs={state.elapsedMs}
         limitMs={state.limitMs}

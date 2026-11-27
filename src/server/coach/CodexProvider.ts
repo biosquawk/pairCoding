@@ -1,6 +1,7 @@
 import {loadCodexConfig, type CodexConfig} from './codexConfig';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import fs from 'node:fs/promises';
+import {accessSync, constants, statSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {canonicalDirectory,privateDirectory,readRecord,createRecord,replaceRecord} from '../runtime-coordinator/storage';
@@ -16,11 +17,17 @@ import {loadCharacter,copyCharacter,type CharacterPackage} from './character';
 function providerSchema(value: unknown): any {
   if(Array.isArray(value))return value.map(providerSchema);
   if(value===null||typeof value!=='object')return value;
-  return Object.fromEntries(Object.entries(value).flatMap(([key,item])=>{
+  const node = value as Record<string, unknown>;
+  const projected = Object.fromEntries(Object.entries(node).flatMap(([key,item])=>{
     if(key==='pattern'&&typeof item==='string'&&item.includes('(?'))return [];
     if(key==='oneOf')return [['anyOf',providerSchema(item)]];
     return [[key,providerSchema(item)]];
   }));
+  // Codex Structured Outputs requires an explicit type, including constant
+  // discriminators. Preserve the constant and leave the original Ajv schema alone.
+  if (!Object.hasOwn(node, 'type') && (typeof node.const === 'string' || typeof node.const === 'boolean'))
+    projected.type = typeof node.const;
+  return projected;
 }
 export const CODEX_COACH_SCHEMA={type:'object',properties:{decision:providerSchema(COACH_DECISION_SCHEMA)},required:['decision'],additionalProperties:false};
 
@@ -82,6 +89,19 @@ export class CodexCoachProvider implements CoachProvider {
   readonly name='CODEX_CLI';
   readonly mode='CODEX' as const;
   constructor(private readonly executable=process.env.PAIRCOACH_CODEX_EXE||'',private readonly timeoutMs=28000, readonly configuration:Readonly<CodexConfig>=loadCodexConfig(),readonly character:CharacterPackage=loadCharacter(),private readonly nativeSessions?:NativeCoachSessions) {}
+  private validExecutablePath(): boolean {
+    return !!this.executable && path.isAbsolute(this.executable) &&
+      (process.platform !== 'win32' || this.executable.toLowerCase().endsWith('.exe'));
+  }
+  /** Non-invasive local admission; never reads credentials, spawns, or sends data. */
+  locallyAvailable(): boolean {
+    if (!this.validExecutablePath()) return false;
+    try {
+      if (!statSync(this.executable).isFile()) return false;
+      accessSync(this.executable, constants.X_OK);
+      return true;
+    } catch { return false; }
+  }
   async decide(context:Readonly<CoachContext>,signal:AbortSignal):Promise<unknown> {
     const native = this.nativeSessions?.(`${this.character.name}:${this.configuration.model}:${this.configuration.reasoning_effort}`);
     const schema = native ? {...CODEX_COACH_SCHEMA, properties:{...CODEX_COACH_SCHEMA.properties,memoryNote:{type:'string',maxLength:2000}},required:['decision','memoryNote']} : CODEX_COACH_SCHEMA;
@@ -103,7 +123,7 @@ export class CodexCoachProvider implements CoachProvider {
   }
   private async invoke(input: string, schema: unknown, instruction: string, parse: (wrapper:any)=>unknown, signal: AbortSignal, native?:NativeCoachSession): Promise<unknown> {
     signal.throwIfAborted();
-    if(!this.executable||!path.isAbsolute(this.executable)||(process.platform==='win32'&&!this.executable.toLowerCase().endsWith('.exe')))
+    if(!this.validExecutablePath())
       throw new Error('COACH_CODEX_ABSOLUTE_EXE_REQUIRED');
     if(!(await fs.stat(this.executable)).isFile())throw new Error('COACH_CODEX_EXE_REQUIRED');
     if(Buffer.byteLength(input)>1048576)throw new Error('COACH_CODEX_INPUT_LIMIT');

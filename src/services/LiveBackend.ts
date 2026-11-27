@@ -577,6 +577,7 @@ export class LiveBackend {
     if(authorityChanged) this.wiring.authoritativeState(session.controlEpoch);
     this.state.controlEpoch = session.controlEpoch; this.state.workspaceVersion = session.workspaceVersion;
     this.state.coachMode = session.coachMode; this.state.aiStatus = session.aiStatus;
+    this.state.aiStatusReason = session.aiStatusReason; this.state.coachSessionLifecycle = session.lifecycle;
     this.state.sessionStatus = session.timer.status; this.state.pauseOnHidden = session.timer.pauseOnHidden;
     this.state.windowPresence = session.presence; this.state.elapsedMs = session.timer.elapsedMs; this.state.limitMs = session.timer.limitMs ?? 0;
     clearInterval(this.tick);

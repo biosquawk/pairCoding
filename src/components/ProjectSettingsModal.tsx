@@ -135,12 +135,14 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                 id="ai-consent"
                 type="checkbox"
                 checked={aiConsent}
+                aria-describedby="ai-consent-details"
+                disabled={saving || !connected || !canSave}
                 onChange={(e) => setAiConsent(e.target.checked)}
                 className="rounded bg-zinc-900 border-zinc-700 text-blue-600 focus:ring-0"
               />
             </div>
-            <p className="text-[11px] text-zinc-400">
-              {t("Umożliwia trenerowi monitorowanie pisania w czasie rzeczywistym, wyświetlanie dymków wskazówek oraz autonomiczny pokaz w edytorze.")}{' '}</p>
+            <p id="ai-consent-details" className="text-[11px] text-zinc-400">
+              {t("Włączenie pozwala wysyłać do dostawcy AI wiadomości i dozwolony kontekst ćwiczenia. Zmiana działa dopiero po wybraniu „Zapisz Ustawienia”. Odznacz i zapisz, aby cofnąć zgodę.")}</p>
           </div>
 
           {/* Task Mode */}

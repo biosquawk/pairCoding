@@ -533,6 +533,10 @@
             "FAILED"
           ]
         },
+        "aiStatusReason": {
+          "type": "string",
+          "enum": ["PROVIDER_UNAVAILABLE", "PROVIDER_FAILURE", "CONTEXT_UNAVAILABLE", "ANALYSIS_TIMEOUT"]
+        },
         "timer": {
           "$ref": "#/$defs/Timer"
         },

@@ -16,6 +16,8 @@ export type ClientState = import('../shared/durable-project').DurableProjectStat
   pendingPaths: string[];
   storageError: string | null;
   snapshotsError: string | null;
+  aiStatusReason?: Wire.AiStatusReason;
+  coachSessionLifecycle?: Wire.Session['lifecycle'];
   runtime?: RuntimeClientV2State;
   language?: LanguageView | null;
   languageDiagnostics?: 'OFF'|'INDEXING'|'ON'|'FAILED'|'N/A';

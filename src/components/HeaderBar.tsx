@@ -6,6 +6,7 @@ import { t, problemText, stateText } from '../i18n';
  */
 
 import React from 'react';
+import { CoachStatusBadge, coachStatusDetails, type CoachStatusContext } from './CoachStatusBadge';
 import {
   AiStatus,
   Capabilities,
@@ -47,6 +48,8 @@ interface HeaderBarProps {
   writeOwner: WriteOwner;
   coachMode: CoachMode;
   aiStatus: AiStatus;
+  coachStatusContext?: CoachStatusContext;
+  onOpenCoachSettings?: () => void;
   sessionStatus: SessionStatus;
   elapsedMs: number;
   limitMs: number;
@@ -75,6 +78,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   writeOwner,
   coachMode,
   aiStatus,
+  coachStatusContext, onOpenCoachSettings,
   sessionStatus,
   elapsedMs,
   limitMs,
@@ -120,13 +124,15 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       case 'MUTED_MANUAL':
         return { label: t("Wyciszony ręcznie"), color: 'bg-zinc-800 text-zinc-400 border-zinc-700' };
       case 'UNAVAILABLE':
-        if (aiStatus === 'READY' && sessionStatus === 'STOPPED')
+        if (aiStatus === 'READY' && sessionStatus === 'STOPPED' && coachStatusContext?.lifecycle !== 'FINISHED')
           return { label: t("Gotowy"), color: 'bg-emerald-950 text-emerald-400 border-emerald-800' };
         return { label: t("Niedostępny"), color: 'bg-zinc-900 text-zinc-500 border-zinc-800' };
     }
   };
 
-  const coachBadge = getCoachModeBadge();
+  const details = coachStatusContext && coachStatusDetails(coachStatusContext, aiStatus, coachMode, sessionStatus);
+  const visibleAiStatus = details?.off ? 'OFF' : aiStatus;
+  const coachBadge = details?.off ? { label: stateText('OFF'), color: 'bg-zinc-900 text-zinc-400 border-zinc-700' } : getCoachModeBadge();
 
   return (
     <header aria-label={t("Pasek menu")} className="app-menu shrink-0 border-b border-zinc-800 select-none text-zinc-200 overflow-x-auto [scrollbar-width:thin]">
@@ -175,20 +181,17 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               </div>
             )}
 
-            {/* Coach Mode Sub-status */}
-            <span className={`text-[11px] px-2 py-0.5 rounded border ${coachBadge.color} hidden lg:inline-flex items-center gap-1`}>
-              <BrainCircuit className="w-3 h-3" />
+            <CoachStatusBadge description={details?.coach} className={`text-[11px] px-2 py-0.5 rounded border ${coachBadge.color} inline-flex items-center gap-1 focus-visible:outline focus-visible:outline-2`}>
+              <BrainCircuit aria-hidden="true" className="w-3 h-3" />
               <span>{t("Trener:")}{' '}{coachBadge.label}</span>
-            </span>
-
-            {/* AI Status */}
-            <span
-              title={t("Status silnika AI: {0}",{0: stateText(aiStatus)})}
-              className="text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 inline-flex items-center gap-1"
-            >
-              <Sparkles className={`w-3 h-3 ${aiStatus === 'THINKING' ? 'text-amber-400 animate-spin' : 'text-zinc-500'}`} />
-              <span className="font-mono text-[10px]">AI: {stateText(aiStatus)}</span>
-            </span>
+            </CoachStatusBadge>
+            <CoachStatusBadge description={details?.engine}
+              className="text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 inline-flex items-center gap-1 focus-visible:outline focus-visible:outline-2">
+              <Sparkles aria-hidden="true" className={`w-3 h-3 ${visibleAiStatus === 'THINKING' ? 'text-amber-400 animate-spin' : 'text-zinc-500'}`} />
+              <span className="font-mono text-[10px]">AI: {stateText(visibleAiStatus)}</span>
+            </CoachStatusBadge>
+            {onOpenCoachSettings && <button type="button" onClick={onOpenCoachSettings}
+              className="px-2 py-1 text-xs underline rounded focus-visible:outline focus-visible:outline-2">{t("Ustawienia AI")}</button>}
           </div>
 
           {/* Emergency Veto Button */}

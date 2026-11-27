@@ -52,6 +52,8 @@ export class CoachAdapter {
   private owned: { id: string; epoch: number } | null = null;
   private pointer: { id: string; path: string; version: number } | null = null;
   private fallbackAnnounced = false;
+  private locallyAvailable = false;
+  private lastFailure?: Session['aiStatusReason'];
 
   constructor(private readonly options: CoachOptions) {
     this.messages.push(...structuredClone(options.restoredMessages?.slice(-100) ?? []));
@@ -62,17 +64,40 @@ export class CoachAdapter {
     options.session.on('state', this.onState);
     options.workspace.on('changed', this.onChanged);
     options.workspace.on('external', this.onExternal);
-    this.setStatus(options.workspace.settings.aiConsent && this.provider.mode !== 'LOCAL_FALLBACK' ? 'READY' : 'OFF');
+    this.refreshAvailability();
   }
 
-  private setStatus(status: Session['aiStatus']): void {
-    this.options.session.setAiStatus(status);
+  private setStatus(status: Session['aiStatus'], reason?: Session['aiStatusReason']): void {
+    const state = this.options.session.state;
+    if (state.aiStatus !== status || state.aiStatusReason !== reason) this.options.session.setAiStatus(status, reason);
   }
 
-  private allowed(): boolean {
+  private refreshAvailability(): void {
+    if (this.options.workspace.settings.aiConsent && this.provider.mode !== 'LOCAL_FALLBACK')
+      this.locallyAvailable = this.provider.locallyAvailable?.() ?? true;
+    this.setIdleStatus();
+  }
+
+  private setIdleStatus(): void {
+    if (!this.options.workspace.settings.aiConsent || this.provider.mode === 'LOCAL_FALLBACK') this.setStatus('OFF');
+    else if (!this.locallyAvailable) this.setStatus('FAILED', 'PROVIDER_UNAVAILABLE');
+    else if (this.lastFailure) this.setStatus('FAILED', this.lastFailure);
+    else this.setStatus('READY'); // Admits a turn; authentication/service success is known only from a real response.
+  }
+
+  private failStatus(reason: NonNullable<Session['aiStatusReason']>): void {
+    this.lastFailure = reason;
+    this.setStatus('FAILED', reason);
+  }
+
+  private allowed(retryProvider = false): boolean {
     const { session, workspace } = this.options;
-    return !this.closed && this.options.canAnalyze?.() !== false && workspace.settings.aiConsent && session.canCoach() &&
-      session.getSession().lifecycle === 'RUNNING' && session.getSession().presence === 'FOCUSED';
+    return !this.closed && this.options.canAnalyze?.() !== false && workspace.settings.aiConsent && this.locallyAvailable &&
+      session.canCoach(retryProvider);
+  }
+
+  private canPump(): boolean {
+    return this.pending !== null && this.allowed(this.pending.reason === 'CHAT' && this.pending.message?.author === 'STUDENT');
   }
 
   trigger(reason: 'EDIT' | 'CHAT' | 'RUN' | 'START' | 'OVERTIME', message?: ChatEntry): void {
@@ -82,7 +107,8 @@ export class CoachAdapter {
       this.messages.push(structuredClone(message));
       if (this.messages.length > 20) this.messages.shift();
     }
-    if (reason === 'CHAT' && message?.author === 'STUDENT') {
+    const explicitChat = reason === 'CHAT' && message?.author === 'STUDENT';
+    if (explicitChat) {
       // A newer explicit request revokes the old decision even when no file version changed.
       // Advance freshness generation and abort its waits, but keep active single-flight until
       // the actual provider settles; enqueue below retains only this latest message ID.
@@ -100,7 +126,9 @@ export class CoachAdapter {
       }
       return;
     }
-    if (this.options.session.getSession().aiStatus === 'OFF' || this.options.session.getSession().aiStatus === 'FAILED') this.setStatus('READY');
+    if (this.options.session.state.aiStatus === 'OFF' ||
+        this.options.session.state.aiStatus === 'FAILED' && explicitChat) this.refreshAvailability();
+    if (!this.locallyAvailable || this.options.session.state.aiStatus === 'FAILED' && !explicitChat) return;
     const enqueue = () => {
       this.editTimer = null;
       // Explicit chat retains response/mute authorization while newer edits refresh its context.
@@ -122,7 +150,7 @@ export class CoachAdapter {
   }
 
   private async pump(): Promise<void> {
-    if (this.active || !this.pending || !this.allowed()) return;
+    if (this.active || !this.pending || !this.canPump()) return;
     const pending = this.pending;
     this.pending = null;
     const generation = this.generation;
@@ -133,7 +161,7 @@ export class CoachAdapter {
     this.setStatus('THINKING');
     const analysisTimeout = setTimeout(() => {
       controller.abort();
-      this.setStatus('FAILED');
+      this.failStatus('ANALYSIS_TIMEOUT');
       this.error('COACH_ANALYSIS_TIMEOUT', 'Przekroczono limit 30 s analizy trenera. Edytor pozostaje dostępny.');
     }, 30000);
     this.analysisTimer = analysisTimeout;
@@ -155,12 +183,13 @@ export class CoachAdapter {
       clearTimeout(analysisTimeout);
       if (!this.fresh(context, generation, controller.signal)) return;
       const decision = parseCoachDecision(raw);
+      this.lastFailure = undefined;
       this.setStatus('READY');
       await this.applyDecision(decision, context, pending, generation, controller.signal);
     } catch (error) {
       // Never log provider error/message/body: these can include request content or keys.
       if (!controller.signal.aborted && generation === this.generation && !this.closed && this.options.canAnalyze?.() !== false) {
-        this.setStatus('FAILED');
+        this.failStatus(capturing ? 'CONTEXT_UNAVAILABLE' : 'PROVIDER_FAILURE');
         this.error(capturing ? 'COACH_CONTEXT_UNAVAILABLE' : 'COACH_RESPONSE_REJECTED', capturing ?
           'Kontekst trenera jest obecnie niedostępny; zachowano pracę w edytorze.' :
           error instanceof CoachResponseRejected ? error.safeMessage :
@@ -174,8 +203,8 @@ export class CoachAdapter {
       if (this.controller === controller) this.controller = null;
       this.active = false;
       if (this.activeRequest === pending) this.activeRequest = null;
-      if (!this.closed && this.options.session.getSession().aiStatus === 'THINKING') this.setStatus(this.options.workspace.settings.aiConsent ? 'READY' : 'OFF');
-      if (this.pending && this.allowed()) queueMicrotask(() => void this.pump());
+      if (!this.closed && this.options.session.getSession().aiStatus === 'THINKING') this.setIdleStatus();
+      if (this.canPump()) queueMicrotask(() => void this.pump());
     }
   }
 
@@ -392,6 +421,13 @@ export class CoachAdapter {
   private readonly onExternal = () => { this.clearPointer(); this.abort(); };
   private readonly onChanged = (event: { path: string; actor: string }) => {
     if (this.pointer?.path === event.path) this.clearPointer();
+    if (event.actor === 'SETTINGS') {
+      // The durable SAVE updates policy and version before this event. Never
+      // treat opt-in as an edit or automatically send project context.
+      this.abort();
+      this.refreshAvailability();
+      return;
+    }
     if (event.actor !== 'COACH') {
       // Refresh code, not chat authorization. Full invalidation paths still discard both.
       const chat = this.pending?.reason === 'CHAT' ? this.pending :
@@ -412,7 +448,7 @@ export class CoachAdapter {
     this.releaseOwned();
     this.clearPointer();
     // No waiting for AI on veto path. SessionController has already invalidated epoch.
-    if (!this.closed && this.options.session.getSession().aiStatus === 'THINKING') this.setStatus(this.options.workspace.settings.aiConsent ? 'READY' : 'OFF');
+    if (!this.closed && this.options.session.getSession().aiStatus === 'THINKING') this.setIdleStatus();
   }
   close(): void {
     if (this.closed) return;
