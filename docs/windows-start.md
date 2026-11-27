@@ -193,10 +193,9 @@ kod ani surowe logi. Po lewej wybierasz **Pliki projektu** (domyślne), **Zadani
 
 1. Otwórz `src/main/java/demo/StrategyDemo.java` w drzewie prywatnego projektu z §2.
    Poczekaj na LIVE i prawo pisania; szary/offline nie jest gotowością.
-2. **Ustawienia Projektu i Trenera AI → Zgoda na asystę Trenera AI → Zapisz
-   Ustawienia**. To zgoda na wysłanie do dostawcy dozwolonego kontekstu zadania
-   i wiadomości. Nie używaj sekretów ani prywatnego kodu w próbie. Domyślnie
-   zgoda jest wyłączona; bez niej trener nie wysyła kontekstu.
+2. Asysta AI jest domyślnie włączona w nowych ćwiczeniach. W **Ustawieniach
+   AI** możesz wyłączyć wysyłanie do dostawcy wiadomości i dozwolonego
+   kontekstu zadania. Do tej próby użyj przykładowego projektu.
 3. Naciśnij przycisk z tytułem **Start sesji** (trójkąt przy zegarze).
    W przykładzie Java zmień `(a, b) -> a - b` na `(a, b) -> a + b`; poczekaj
    na zapis/ACK. Sprawdź też ten plik w prywatnym folderze zadania — sam widok

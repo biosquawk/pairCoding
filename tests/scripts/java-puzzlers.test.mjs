@@ -8,7 +8,10 @@ test('ten independent puzzles ship sources/settings and preserve local task sett
  for(const task of manifest.exercises){for(const name of ['pom.xml','challenge.md','settings.v2.json','src/main/java/demo/Puzzler.java','src/test/java/demo/PuzzlerTest.java']){assert.ok(fs.existsSync(path.join(root,task.folder,name)));assert.equal(allowedSource('java-puzzlers/'+task.folder+'/'+name),true);}
  assert.equal(allowedSource('java-puzzlers/'+task.folder+'/.paircoach/settings.json'),false);assert.equal(allowedSource('java-puzzlers/'+task.folder+'/target/classes/a.class'),false);}
  const run=(...args)=>spawnSync(process.execPath,[path.join(root,'prepare-tasks.mjs'),...args],{encoding:'utf8'});
- assert.equal(run().status,0);const first=path.join(root,manifest.exercises[0].folder,'.paircoach/settings.json');assert.equal(JSON.parse(fs.readFileSync(first,'utf8')).aiConsent,false);
- const custom=fs.readFileSync(first,'utf8').replace('false','true');fs.writeFileSync(first,custom);assert.equal(run('--ai-consent').status,0);assert.equal(fs.readFileSync(first,'utf8'),custom,'existing settings never overwritten');
+ assert.equal(run().status,0);const first=path.join(root,manifest.exercises[0].folder,'.paircoach/settings.json');assert.equal(JSON.parse(fs.readFileSync(first,'utf8')).aiConsent,true);
+ const custom={...JSON.parse(fs.readFileSync(first,'utf8')),aiConsent:false};
+ fs.writeFileSync(first,JSON.stringify(custom,null,2)+'\n');
+ assert.equal(run('--ai-consent').status,0);
+ assert.deepEqual(JSON.parse(fs.readFileSync(first,'utf8')),custom,'existing opt-out persists');
  assert.notEqual(run('--unknown').status,0);
 });

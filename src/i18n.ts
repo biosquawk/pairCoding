@@ -126,7 +126,7 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "Pasek menu": "Menu bar",
   "Pauza czasu": "Pause timer",
   "Pauzuj przy ukryciu": "Pause when hidden",
-  "Pełna ścieżka na komputerze serwera. Nowy folder: plik challenge.md, zgoda AI wyłączona, bez odziedziczonych poleceń uruchamiania. Najpierw potwierdzimy autosave; konflikt blokuje otwarcie.": "Full path on the server. New folder: challenge.md, AI consent off, no inherited run commands. Autosave is confirmed first; a conflict blocks opening.",
+  "Podaj ścieżkę folderu na komputerze serwera. W nowym ćwiczeniu AI jest domyślnie włączone. Przy zmianie folderu najpierw potwierdzimy zapis.": "Enter the folder path on the server. AI is on by default for new exercises. Before changing folders, we confirm that edits are saved.",
   "Pisanie algorytmu / Code Kata": "Algorithm implementation / Code Kata",
   "Pisanie pozostaje dostępne.": "Typing remains available.",
   "Pisze Trener AI": "AI Coach is writing",

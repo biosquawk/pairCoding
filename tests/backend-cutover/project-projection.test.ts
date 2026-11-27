@@ -60,12 +60,17 @@ for (const kind of ['missing', 'malformed', 'legacy', 'mixed'] as const) test('S
   if (kind === 'legacy' || kind === 'mixed') {
     const { schemaVersion: _version, runProfiles: _profiles, ...fields } = project.settings;
     assert.deepEqual(fields, metadata); assert.equal(c.workspace.settings.taskMode, metadata.taskMode); assert.equal(c.workspace.settings.aiConsent, true);
-  } else { assert.equal(project.settings.aiConsent, false); assert.equal(project.settings.taskFilePath, null); }
+  } else {
+    assert.equal(project.settings.aiConsent, kind === 'missing');
+    assert.equal(c.workspace.settings.aiConsent, kind === 'missing');
+    assert.equal(project.settings.contextPatterns.includes('**/*.js'), kind === 'missing');
+    assert.equal(project.settings.taskFilePath, null);
+  }
   c.gate.write({ ...auth(c), path: 'source.js', baseVersion: 1, content: 'STUDENT\n' });
   if (raw === undefined) assert.equal(fs.existsSync(f.settingsFile), false); else assert.equal(fs.readFileSync(f.settingsFile, 'utf8'), raw);
   assert.equal(fs.existsSync(f.settingsFile + '.v2-state'), false);
   const request = { requestId: 'explicit-human-save', clientId: 'projection-tab', sessionId: c.session.state.sessionId,
-    expectedWorkspaceVersion: c.workspace.workspaceVersion, settings: { ...project.settings, runProfiles } };
+    expectedWorkspaceVersion: c.workspace.workspaceVersion, settings: { ...project.settings, runProfiles, aiConsent: kind !== 'missing' && project.settings.aiConsent } };
   if (kind === 'malformed') {
     // Existing accepted Store deliberately refuses lossy merge/overwrite of malformed bytes.
     await assert.rejects(c.settingsStore.save({ request, humanConfirmed: true, expectedSourceSha256: before.sourceSha256 }), { code: 'UNMERGEABLE_SETTINGS' });

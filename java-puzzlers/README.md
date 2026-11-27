@@ -4,7 +4,7 @@ Dziesięć niezależnych folderów Maven do otwierania przyciskiem **Otwórz fol
 
 ## Uruchomienie
 
-1. Z katalogu aplikacji wykonaj `node java-puzzlers/prepare-tasks.mjs`. Tworzy wyłącznie prywatne ustawienia tych ćwiczeń; nie uruchamia kontenerów, nie rozwiązuje zadań i zachowuje istniejące ustawienia. Jeśli chcesz od razu włączyć zgodę na analizę przez trenera, użyj `node java-puzzlers/prepare-tasks.mjs --ai-consent` przy pierwszym przygotowaniu. Późniejszą zgodę zmieniasz w ustawieniach projektu.
+1. Z katalogu aplikacji wykonaj `node java-puzzlers/prepare-tasks.mjs`. Tworzy wyłącznie prywatne ustawienia tych ćwiczeń; nie uruchamia kontenerów, nie rozwiązuje zadań i zachowuje istniejące ustawienia. Asysta AI jest domyślnie włączona w nowych ćwiczeniach. Możesz ją wyłączyć w **Ustawieniach AI**.
 2. Uruchom PairCoding z profilem `java-maven-21`, otwórz wybrany podfolder i wykonaj zwykłe publiczne `runtime:prepare` według [instrukcji](../docs/windows-polyglot.md), jeśli środowisko nie jest przygotowane. Same źródła nie wymagają JDK/Mavena na hoście.
 3. Przeczytaj `challenge.md`. Zadania 1–8 są zagadkami przewidywania wyniku: uzupełniasz `prediction()`, zachowujesz demonstrator i wyjaśniasz wynik komentarzem. Zadanie 9 wymaga znalezienia deklaracji, a zadanie 10 sprawdza współczesny wariant historycznej zagadki; kompilator w kontenerze bada oba przypisania.
 4. Używaj Run Main oraz Run Tests. Początkowo test przewidywania/deklaracji jest czerwony. Zielony wynik nie ocenia jakości wyjaśnienia — omów je z trenerem. Nie zmieniaj testów.

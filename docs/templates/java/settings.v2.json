@@ -3,7 +3,7 @@
   "taskFilePath": "challenge.md",
   "taskMode": "IMPLEMENTATION",
   "reviewNotesPath": "review.md",
-  "aiConsent": false,
+  "aiConsent": true,
   "contextPatterns": [
     "src/**/*.java",
     "challenge.md"

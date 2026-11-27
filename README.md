@@ -118,7 +118,7 @@ To instrukcja obsługi kandydata, nie deklaracja zakończenia odbioru LIVE.
 
 ## Trener AI i folder zadania
 
-Dostęp do AI wymaga konfiguracji dostawcy oraz zaznaczenia zgody w ustawieniach projektu w interfejsie.
+Po skonfigurowaniu dostawcy AI asysta jest domyślnie włączona w nowych ćwiczeniach. W **Ustawieniach AI** możesz wyłączyć wysyłanie wiadomości i dozwolonego kontekstu ćwiczenia do dostawcy.
 
 Przed rozpoczęciem pracy skonfigurowany trener ma status „Gotowy”. Pierwsza potwierdzona edycja kodu albo pytanie na czacie uruchamia sesję i obserwowanie przez trenera — nie wymaga wcześniejszego kliknięcia Start. Ręczna pauza, wyciszenie i brak zgody AI nadal obowiązują.
 

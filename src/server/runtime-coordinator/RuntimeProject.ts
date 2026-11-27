@@ -3,7 +3,7 @@ import type { SettingsV2Store, SettingsReadResult } from '../settings-v2';
 import type { WorkspaceService } from '../WorkspaceService';
 import type { RuntimeConfiguration, RuntimeReadinessDependencies } from '../runtime-config';
 import { aggregateRuntimeReadiness, runtimeTaskFields } from '../runtime-config';
-import type { ExecutionView, ProjectV2, SettingsV2 } from '../../shared/runtime-v2';
+import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ExecutionView, type ProjectV2, type SettingsV2 } from '../../shared/runtime-v2';
 import type { LanguageView } from '../../shared/language-v2';
 import { validateLanguageView, validateSettingsV2, validateV2WireShape } from '../../shared/validation-v2';
 import { AppError } from '../errors';
@@ -13,7 +13,7 @@ type Core = { workspace: WorkspaceService; settingsStore: SettingsV2Store };
 export interface RuntimeProjectSettings {
   /** SOLE authority, including settings:null and original migration problem/hash. */
   readonly source: SettingsReadResult;
-  /** Required DTO/editor form ONLY; validation does not grant execution/consent/persistence. */
+  /** Editor and coach metadata. Run readiness and persisted settings still come from the source. */
   readonly form: SettingsV2;
 }
 const changed = (): never => { throw new AppError(409, 'PROJECT_STATE_CHANGED', 'Project or settings changed during the read. Preserve drafts and request current state.'); };
@@ -21,8 +21,10 @@ const changed = (): never => { throw new AppError(409, 'PROJECT_STATE_CHANGED', 
 export function readRuntimeProjectSettings(core: Core): RuntimeProjectSettings {
   const source = core.settingsStore.read();
   if (source.settings !== null) return { source, form: structuredClone(source.settings) };
+  // Apply the default only when this exercise has no settings. Legacy or invalid
+  // settings still use their own valid metadata and keep AI off when consent is unreadable.
   const form: SettingsV2 = { schemaVersion: 2, taskFilePath: null, taskMode: 'IMPLEMENTATION', reviewNotesPath: 'review.md',
-    runProfiles: [], aiConsent: false, contextPatterns: [] };
+    runProfiles: [], aiConsent: !source.exists, contextPatterns: source.exists ? [] : [...DEFAULT_EXERCISE_CONTEXT_PATTERNS] };
   if (source.exists) {
     const bytes = readRecord(core.settingsStore.settingsPath, 4 * 1024 * 1024)!;
     if (sha256(bytes) !== source.sourceSha256) return changed();

@@ -1,5 +1,6 @@
 /** Stage09 frozen contracts. Additive foundation, NOT an adapter to legacy host RunProfile. */
 import type { Id, Path, Run, Settings } from './protocol';
+export const DEFAULT_EXERCISE_CONTEXT_PATTERNS = ['**/*.java', '**/*.py', '**/*.js', '**/*.ts', 'challenge.md'] as const;
 export type RunKind = 'RUN_MAIN' | 'RUN_TESTS';
 export type TaskEntry =
   | { kind: 'SCRIPT'; path: Path }

@@ -44,7 +44,7 @@ Java ma target Maven `11`, a Spring Boot target `21`. Wybranie nowszego JDK nie 
 
    Podane ścieżki są przykładami do zastąpienia, nie konfiguracją gotową do uruchomienia. Katalog wyjściowy musi być nowy i znajdować się poza zadaniem. Szczegóły uruchomienia z `--prepared-runtime`, przygotowania Windows i katalogu runtime: [instrukcja Windows](../windows-start.md). Nie uruchamiaj narzędzi zadania na hoście jako obejścia braku przygotowanego środowiska.
 5. Zmiana rodziny języka albo wersji JDK nadal wymaga zmiany `activeProfile` i `workspaceRoot` w głównym `paircoach.runtime.json`, przygotowania właściwego obrazu oraz restartu aplikacji. Ścieżki względne w tej konfiguracji liczone są od jej pliku. `Otwórz folder…` zmienia zadanie w obrębie aktywnego profilu, nie przełącza języka.
-6. Wykonaj cykl opisany w `challenge.md`: test czerwony → własna poprawka → zapis/ACK → test zielony. Nie zmieniaj testów, by dopasować je do błędnego rozwiązania. Zgoda AI w szablonach jest domyślnie wyłączona; włącz ją w ustawieniach i uruchom sesję, jeśli chcesz używać trenera.
+6. Wykonaj cykl opisany w `challenge.md`: test czerwony → własna poprawka → zapis/ACK → test zielony. Nie zmieniaj testów, by dopasować je do błędnego rozwiązania. Szablony mają domyślnie włączoną asystę AI. Ustawienie możesz zmienić w **Ustawieniach AI**.
 
 ## Tworzenie kolejnych ćwiczeń
 

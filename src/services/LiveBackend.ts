@@ -1,6 +1,6 @@
 import {isLocale,validProjectWorkspace,type DurableProjectState,type Locale,type ProjectWorkspace} from '../shared/durable-project';
 import { ServicePreparationV2 } from './ServicePreparationV2';
-import type { RunV2, SettingsV2, RunRequestV2, UpdateSettingsRequestV2 } from '../shared/runtime-v2';
+import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type RunV2, type SettingsV2, type RunRequestV2, type UpdateSettingsRequestV2 } from '../shared/runtime-v2';
 import type { MutationIdentity } from '../shared/runtime-mutation-v2';
 import type { LanguageAuthorityV2, AutosaveAckEnvelope } from './runtimeWiringV2';
 import { validateMutationOutcomeV2, validateReconcileMutationRequestV2, validateLanguageView, validateExecutionView, validateRunV2, validateV2WireShape, validateLanguageServerMessage } from '../shared/validation-v2';
@@ -1219,8 +1219,8 @@ export class LiveBackend {
       if(this.project)await this.flushAll(current);
       if(!current())throw Error('Projekt zmienił się podczas zapisu. Nie otwarto innego folderu.');
       const afterSave=this.folderOpenProblem();if(afterSave)throw Error(afterSave);
-      // New folder means new consent and no inherited executable approval.
-      const settings: SettingsV2 = { schemaVersion:2, taskFilePath: 'challenge.md', taskMode: 'IMPLEMENTATION', reviewNotesPath: 'review.md', aiConsent: false, contextPatterns: ['**/*.java', '**/*.py', '**/*.js', '**/*.ts', '**/*.md'], runProfiles: [] };
+      // The server owns stored settings and defaults for newly opened exercises.
+      const settings: SettingsV2 = { schemaVersion:2, taskFilePath: 'challenge.md', taskMode: 'IMPLEMENTATION', reviewNotesPath: 'review.md', aiConsent: true, contextPatterns: [...DEFAULT_EXERCISE_CONTEXT_PATTERNS], runProfiles: [] };
       const project = await this.http<ProjectSnapshot>('/api/project/open', 'POST', { requestId: id(), clientId: this.clientId, rootPath, settings });
       this.invalidateEditorView();
       this.selectedView = null; this.selectionRequest++;

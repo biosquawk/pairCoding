@@ -115,7 +115,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
           {onOpenProject && <fieldset disabled={opening || saving || !connected || !canSave || openingVersion.current!==settingsVersion} className="p-3 rounded bg-zinc-950 border border-zinc-800 space-y-2">
             <label htmlFor="project-folder" className="block font-semibold">{t("Lokalny folder zadania")}</label>
             <input id="project-folder" value={folderPath} onChange={event => setFolderPath(event.target.value)} className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1" placeholder="C:/Zadania/kata" />
-            <p className="text-zinc-400">{t("Pełna ścieżka na komputerze serwera. Nowy folder: plik challenge.md, zgoda AI wyłączona, bez odziedziczonych poleceń uruchamiania. Najpierw potwierdzimy autosave; konflikt blokuje otwarcie.")}</p>
+            <p className="text-zinc-400">{t("Podaj ścieżkę folderu na komputerze serwera. W nowym ćwiczeniu AI jest domyślnie włączone. Przy zmianie folderu najpierw potwierdzimy zapis.")}</p>
             <button type="button" className="px-3 py-1.5 bg-blue-700 rounded" onClick={async () => {
               if (!folderPath.trim()) { setFolderError(t("Podaj ścieżkę lokalnego folderu.")); return; }
               setOpening(true); setFolderError('');

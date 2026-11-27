@@ -17,4 +17,4 @@ Edytuj kod metody `sum`. Nie zmieniaj testów ani POM-u, żeby ukryć błąd.
 
 ## Zakończenie
 
-Wyjaśnij różnicę między błędem kompilacji a nieprawidłowym wynikiem obliczenia. Trener wymaga zgody AI w ustawieniach i uruchomienia sesji przyciskiem ▶ **Start sesji**.
+Wyjaśnij różnicę między błędem kompilacji a nieprawidłowym wynikiem obliczenia. Aby skorzystać ze skonfigurowanego trenera, zadaj pytanie w zakładce **Czat**.
