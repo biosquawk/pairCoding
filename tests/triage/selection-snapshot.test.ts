@@ -11,11 +11,11 @@ async function until(fn: () => boolean, label: string) {
   const end = Date.now() + 5000;
   while (!fn()) { if (Date.now() > end) throw new Error('Timeout: ' + label); await new Promise(r => setTimeout(r, 10)); }
 }
-async function fixture(t: any) {
+async function fixture(t: any, withTrainingProject = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'selection-real-')), root = path.join(dir, 'root'); fs.mkdirSync(root);
   fs.writeFileSync(path.join(root, 'challenge.md'), '# Task\n');
   const token=crypto.randomUUID();
-  let app = createPairCoachServer({ token, rootPath: root, port: 0, devBootstrap: true, enableCoach: false });
+  let app = createPairCoachServer({ token, rootPath: withTrainingProject ? undefined : root, port: 0, devBootstrap: true, enableCoach: false });
   const port = await app.listen();
   let holdSnapshot = false, holding = false, readPath: string | null = null, releaseRead: (() => void) | null = null;
   let gateMutation = false, releaseMutation: (() => void) | null = null;
@@ -42,7 +42,14 @@ async function fixture(t: any) {
     return response;
   }) as typeof fetch });
   t.after(async () => { releaseRead?.(); releaseMutation?.(); client.close(); await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  await client.connect(); await until(() => !client.getState().isOffline, 'initial snapshot');
+  await client.connect();
+  if (withTrainingProject) {
+    assert.equal(client.getState().durableProject, null);
+    assert.equal(await client.createDurableProject(dir, 'Selection'), true, client.getState().projectError ?? undefined);
+    assert.equal(client.getState().durableProject?.locale, 'pl');
+    assert.equal(await client.openProject(root), true, client.getState().connectionError ?? undefined);
+  }
+  await until(() => !client.getState().isOffline, 'initial snapshot');
   assert.equal(client.getState().activePath, 'challenge.md');
   return { client, root, get app(){return app;}, port, sent, received,
     async restart(){await app.close();app=createPairCoachServer({token,rootPath:root,port,devBootstrap:true,enableCoach:false});await app.listen();client.reconnect();},
@@ -100,7 +107,7 @@ test('001 REAL negative ordering: slower old tab cannot replace the latest user 
 });
 
 test('001 REAL negative scope: selected view is not inherited by a new project with the same file path', async t => {
-  const f = await fixture(t); await f.client.mutateFile('CREATE', 'solution.py', null, 'old = 1\n');
+  const f = await fixture(t, true); await f.client.mutateFile('CREATE', 'solution.py', null, 'old = 1\n');
   await until(() => !f.client.getState().isOffline, 'create settled'); await f.client.selectFile('solution.py');
   const next = path.join(f.root, '..', 'next'); fs.mkdirSync(next);
   fs.writeFileSync(path.join(next, 'challenge.md'), '# Next task\n'); fs.writeFileSync(path.join(next, 'solution.py'), 'next = 2\n');
@@ -158,7 +165,7 @@ test('001 REAL negative navigation: late CREATE response cannot override a newer
 });
 
 test('001 REAL negative mutation scope: late CREATE response cannot install a previous project or choose its file', async t => {
-  const f = await fixture(t); f.gateMutation();
+  const f = await fixture(t, true); f.gateMutation();
   const create = f.client.mutateFile('CREATE', 'solution.py', null, 'old = 1\n');
   await until(() => f.mutationHeld() && f.received.filter(m => m.type === 'SESSION_SNAPSHOT').length >= 2 && !f.client.getState().isOffline, 'old CREATE response gated');
   const next = path.join(f.root, '..', 'new-root'); fs.mkdirSync(next); fs.writeFileSync(path.join(next, 'challenge.md'), '# New root\n');

@@ -51,13 +51,22 @@ test('existing open/ACK path saves in the old folder before switching and preser
     fs.writeFileSync(path.join(root,'solution.js'),content);
     fs.writeFileSync(path.join(root,'.paircoach/settings.json'),JSON.stringify(settings),{mode:0o600});
   }
-  const app=createPairCoachServer({rootPath:a,port:0,runtimeEnvironment:{},runtimeArguments:['--runtime-config',path.join(base,'missing.json')]});
+  const token=crypto.randomUUID(),clientId='folder-client';
+  const app=createPairCoachServer({token,port:0,runtimeEnvironment:{},runtimeArguments:['--runtime-config',path.join(base,'missing.json')]});
   const port=await app.listen(),requests:string[]=[];
-  const client=new LiveBackend({baseUrl:`http://127.0.0.1:${port}`,fetch:((url,options)=>{
+  const client=new LiveBackend({baseUrl:`http://127.0.0.1:${port}`,clientId,fetch:((url,options)=>{
     if(String(url).endsWith('/api/project/open'))requests.push(fs.readFileSync(path.join(app.workspace.rootPath,'solution.js'),'utf8'));
     return fetch(url,options);
   }) as typeof fetch});
   t.after(async()=>{client.close();await app.close();fs.rmSync(base,{recursive:true,force:true});});
+  // Real authenticated setup is separate from the recorded exercise-switch POSTs.
+  const headers={Authorization:`Bearer ${token}`,'Content-Type':'application/json'};
+  const empty=await fetch(`http://127.0.0.1:${port}/api/durable-project`,{headers});
+  assert.equal(empty.status,200);assert.equal((await empty.json()).durableProject,null);
+  const created=await fetch(`http://127.0.0.1:${port}/api/durable-project/create`,{method:'POST',headers,body:JSON.stringify({requestId:crypto.randomUUID(),clientId,projectId:null,sessionId:null,directory:base,name:'Folder switching',locale:'pl'})});
+  assert.equal(created.status,200);const metadata=await created.json();assert.equal(metadata.durableProject.locale,'pl');assert.equal(metadata.durableProject.exercisePath,null);
+  const opened=await fetch(`http://127.0.0.1:${port}/api/project/open`,{method:'POST',headers,body:JSON.stringify({requestId:crypto.randomUUID(),clientId,rootPath:a,settings})});
+  assert.equal(opened.status,201);await opened.json();
   await client.connect();await until(()=>!client.getState().isOffline);
   await client.selectFile('solution.js');
   client.saveFileContent('solution.js','A saved before open\n');

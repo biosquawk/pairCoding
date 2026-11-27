@@ -45,11 +45,11 @@ test('App observer handles visibility/focus/blur and removes all listeners on cl
 });
 
 type Frame = { direction: 'sent' | 'received'; type: string; sessionId: string; presence?: WindowPresence };
-async function fixture(t: any) {
+async function fixture(t: any, withTrainingProject = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2-presence-'));
   const root = path.join(dir, 'root'); fs.mkdirSync(root); fs.writeFileSync(path.join(root, 'challenge.md'), '# Presence\n');
   fs.writeFileSync(path.join(root, 'solution.ts'), 'const value = 0;\n');
-  const app = createPairCoachServer({ rootPath: root, port: 0, devBootstrap: true });
+  const app = createPairCoachServer({ rootPath: withTrainingProject ? undefined : root, port: 0, devBootstrap: true });
   const port = await app.listen();
   const clients: LiveBackend[] = [];
   const create = (gate?: { entered: boolean; wait: Promise<void> }, badHello = false) => {
@@ -83,7 +83,14 @@ async function fixture(t: any) {
     clients.push(client); return { client, connections, get closed() { return closed; } };
   };
   t.after(async () => { clients.forEach(c => c.close()); await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const old = create(); await old.client.connect(); await until(() => !old.client.getState().isOffline, 'old sync');
+  const old = create(); await old.client.connect();
+  if (withTrainingProject) {
+    assert.equal(old.client.getState().durableProject, null);
+    assert.equal(await old.client.createDurableProject(dir, 'Presence'), true, old.client.getState().projectError ?? undefined);
+    assert.equal(old.client.getState().durableProject?.locale, 'pl');
+    assert.equal(await old.client.openProject(root), true, old.client.getState().connectionError ?? undefined);
+  }
+  await until(() => !old.client.getState().isOffline, 'old sync');
   await old.client.startTimer(); old.client.sendWindowState('HIDDEN');
   await until(() => app.session.getSession().presence === 'HIDDEN', 'old hidden');
   return { app, dir, create, old };
@@ -126,7 +133,7 @@ test('REAL HTTP/WS initial focus replay cannot erase manual pause or veto cooldo
   assert.equal(s.cooldownAfterVeto, true); assert.equal(s.writeOwner, 'STUDENT'); assert.equal(s.interventionId, null);
 });
 test('REAL HTTP/WS latest update during reconnect is retained and replays again for a new session', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, true);
   const current = f.old;
   current.client.reconnect();
   current.client.sendWindowState('FOCUSED'); current.client.sendWindowState('BLURRED');
