@@ -18,7 +18,7 @@ import { ReportService, REPORT_SYSTEM_PROMPT, type FrozenFacts, type ReportSumma
 import { isContextPathAllowed, matchesContextPattern, redactSecrets } from './coach/context';
 import type { Settings } from '../shared/protocol';
 import {projectRunFacts, type RunFacts} from './coach/runFacts';
-import type { ChatEntry, CoachDecision, Proposal, Report, Run } from '../shared/protocol';
+import type { ChatEntry, CoachDecision, Document, Proposal, Report, Run } from '../shared/protocol';
 import { apiError, CommandLedger, TransportError, validateRequest, type CommandLedgerOptions, type ClientMessage } from './transport';
 import { validateTaskForProfile, validateReconcileMutationRequestV2, validateMutationOutcomeV2, validateV2WireShape, validateV2Request } from '../shared/validation-v2';
 import type { ProjectV2, RunRequestV2, SessionBundleV2, UpdateSettingsRequestV2 } from '../shared/runtime-v2';
@@ -75,7 +75,9 @@ export interface ServiceContext {
 }
 export interface CoachService {
   trigger(reason: 'EDIT'|'CHAT'|'RUN'|'START'|'OVERTIME', message?: ChatEntry): void;
+  savedEdit?(document: Readonly<Document>, previousContent: string): void;
   updateRun?(run:Run):void;
+  presenceChanged?(): void;
   controlReady(payload: any): void; stepRendered(payload: any): void; abort(): void; close(): void;
 }
 export interface ExecutionServices {
@@ -1046,29 +1048,23 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           let receipt: {messageId:string;payload:{replyTo:string;status:'OK';documentVersion:number;
             workspaceVersion:number;controlEpoch:number;error:null}} | undefined;
           const input={...authInput(command.clientId,command.sessionId,p.controlEpoch),path:p.path,baseVersion:p.baseVersion,content:p.content};
-          const captureCommit=(document:Readonly<import('../shared/protocol').Document>)=>{
+          await admittedGate.writeAsync(input,assertPeerCurrent,(document,previousContent)=>{
             receipt={messageId:receiptId,payload:{replyTo:command.messageId,status:'OK',documentVersion:document.version,
               workspaceVersion:workspace.workspaceVersion,controlEpoch:session.state.controlEpoch,error:null}};
-          };
-          const publish=()=>{
-            if(!receipt)throw Error('Missing original commit-time receipt');
-            // Old peer/control revocation cannot change the genuine already-committed result.
-            // Never publish an old project's result into a replacement project/session.
+            // ACK and the read-only observer share the original ledger transaction.
+            // A duplicate or rejected write can never deliver an editor request.
             if(startup===admitted&&!closing)emit('ACK',receipt.payload,receipt.messageId);
-          };
-          await admittedGate.writeAsync(input,assertPeerCurrent,document=>{captureCommit(document);publish();});
-          if(!receipt)throw Error('Missing original committed CODE_CHANGED receipt');
-          // A coach observer cannot retroactively turn the already committed/published save
-          // into REJECTED or replace its retained transaction receipt.
-          if(startup===admitted&&!closing&&!transitioning&&peer.authenticated&&peers.get(ws)===peer&&session.state.controlEpoch===input.controlEpoch) {
+            if(startup!==admitted||closing||transitioning||!peer.authenticated||
+                peers.get(ws)!==peer||session.state.controlEpoch!==input.controlEpoch)return;
+            // Observer failure cannot retroactively reject a committed write.
             try {
-              // The first confirmed edit starts observation just like an explicit
-              // chat message; no extra START analysis or bypass of a manual pause.
               if(coach && workspace.settings.aiConsent && session.state.aiStatus === 'READY' && session.state.lifecycle === 'READY')
                 session.start(session.state.timer.limitMs,session.state.timer.pauseOnHidden);
-              coach?.trigger('EDIT');
+              if(coach?.savedEdit)coach.savedEdit(document,previousContent);
+              else coach?.trigger('EDIT');
             } catch(error) {emit('ERROR',apiError(error,command.messageId));}
-          }
+          });
+          if(!receipt)throw Error('Missing original committed CODE_CHANGED receipt');
           return receipt;
         });
         const receipt=await admittedOwner.track(operation.result);
@@ -1087,7 +1083,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           }
           case 'CONTROL_READY': coach?.controlReady(p);return null;
           case 'STEP_RENDERED': coach?.stepRendered(p);return null;
-          case 'WINDOW_STATE': session.setPresence(p.presence);if(p.presence!=='FOCUSED') coach?.abort();return null;
+          case 'WINDOW_STATE': session.setPresence(p.presence);if(p.presence!=='FOCUSED' && coach) { if(coach.presenceChanged) coach.presenceChanged(); else coach.abort(); }return null;
           case 'TIMER_ACTION': session.timerAction(p.action,p.pauseOnHidden);if(p.action==='PAUSE') coach?.abort();return null;
           case 'CHAT_MESSAGE': {
             // An explicit chat question starts a consented READY session. Do not

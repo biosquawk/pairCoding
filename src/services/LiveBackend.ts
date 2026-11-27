@@ -841,7 +841,13 @@ export class LiveBackend {
         this.state.chatEntries = [...this.state.chatEntries, { id: proposal.id, sender: 'COACH', message: proposal.questionText, timestamp: Date.now(), proposal }]; break;
       }
       case 'DURABLE_PROJECT_STATE': this.acceptDurableState(message.payload);break;
-      case 'CHAT_REPLY': this.state.chatEntries = [...this.state.chatEntries, { id: message.messageId, sender: 'COACH', message: message.payload.text, timestamp: message.payload.createdAt ? Date.parse(message.payload.createdAt) : Date.now(),locale:message.payload.locale }]; break;
+      case 'CHAT_REPLY': {
+        const p = message.payload;
+        this.state.chatEntries = [...this.state.chatEntries, { id: message.messageId, sender: 'COACH', message: p.text,
+          timestamp: p.createdAt ? Date.parse(p.createdAt) : Date.now(), locale:p.locale,
+          ...(p.source === 'EDITOR_REQUEST' && p.replyTo === null ? {source:p.source} : {}) }];
+        break;
+      }
       case 'RUN_STATE':
         if(!validateRunV2(message.payload)) { this.state.connectionError='Odrzucono wykonanie spoza kontraktu V2; bez uruchamiania na hoście.'; break; }
         if(this.project && this.session)this.latestRuntimeRun={run:structuredClone(message.payload),seq:message.seq,projectId:this.project.projectId,sessionId:this.session.sessionId};

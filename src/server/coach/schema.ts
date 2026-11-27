@@ -20,6 +20,7 @@ const object = (properties: Record<string, Schema>): Schema => ({ type: 'object'
 const id: Schema = { ...str(128), pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$' };
 const path: Schema = { ...str(1024), pattern: '^(?!/)(?!.*(?:^|/)\\.\\.?(?:/|$))[^\\\\:\\u0000]+$' };
 const range = object({ startLine: integer(1), startColumn: integer(1), endLine: integer(1), endColumn: integer(1) });
+export const COACH_REPLY_SCHEMA = object({ kind: { const: 'REPLY' }, text: str(1200) });
 export const COACH_DECISION_SCHEMA: Schema = {
   oneOf: [
     object({ kind: { const: 'SILENT' }, reason: str(200) }),
@@ -30,9 +31,14 @@ export const COACH_DECISION_SCHEMA: Schema = {
       steps: array(object({ range, textBlock: str(4096) }), 60, 1) }),
     object({ kind: { const: 'PROPOSE' }, proposalKind: choices('RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'),
       questionText: str(600), snapshotId: nullable(id), paths: array(path, 1000), resetTimer: { const: false } }),
-    object({ kind: { const: 'REPLY' }, text: str(1200) }),
+    COACH_REPLY_SCHEMA,
     object({ kind: { const: 'MUTE' }, durationSeconds: nullable(integer(1, 86400)), sourceUserMessageId: id }),
   ],
+};
+
+// Explicit chat may still request a permitted action, but it is not a silent observation.
+export const COACH_CHAT_SCHEMA: Schema = {
+  oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch => branch.properties?.kind.const !== 'SILENT'),
 };
 
 // Reuse the project's established JSON Schema engine; do not coerce or strip fields.

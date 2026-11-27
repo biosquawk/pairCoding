@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import type { ChatEntry, CoachDecision, Run, Session } from '../shared/protocol';
+import type { ChatEntry, CoachDecision, Document, Run, Session } from '../shared/protocol';
 import type { WorkspaceService } from './WorkspaceService';
 import type { SessionController } from './SessionController';
 import type { WriteGate } from './WriteGate';
 import { viewOffsets } from './EditorView';
 import { AppError } from './errors';
-import { buildContext, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, redactSecrets } from './coach/context';
-import type { CoachContext } from './coach/context';
+import { buildContext, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, matchesContextPattern, redactSecrets } from './coach/context';
+import type { CoachContext, EditorRequest } from './coach/context';
+import { committedEditorRequest } from './coach/editorRequest';
 import { applyTextEdit } from './coach/edits';
 import { CoachResponseRejected, hasDirectMuteRequest } from './coach/authorization';
 import { parseCoachDecision } from './coach/schema';
@@ -31,7 +32,7 @@ export interface CoachOptions {
 }
 type Ready = { requestId: string; workspaceVersion: number; ready: boolean };
 type Rendered = { stepId: string; interventionId: string; documentVersion: number };
-type Pending = { reason: string; message?: ChatEntry };
+type Pending = { reason: string; message?: ChatEntry; editorRequest?: EditorRequest };
 
 /** Bounded coordinator. Provider outputs are data; only WriteGate can commit mutations. */
 export class CoachAdapter {
@@ -44,6 +45,7 @@ export class CoachAdapter {
   private active = false;
   private pending: Pending | null = null;
   private activeRequest: Pending | null = null;
+  private editorRequest: EditorRequest | undefined;
   private editTimer: ReturnType<typeof setTimeout> | null = null;
   private controller: AbortController | null = null;
   private analysisTimer: ReturnType<typeof setTimeout> | null = null;
@@ -62,7 +64,7 @@ export class CoachAdapter {
     this.provider = options.provider ?? defaultCoachProvider();
     this.sensitive = [...(options.sensitiveValues ?? []), ...(process.env.GEMINI_API_KEY ? [process.env.GEMINI_API_KEY] : [])];
     options.session.on('veto', this.onVeto);
-    options.session.on('invalidate', this.onVeto);
+    options.session.on('invalidate', this.onInvalidate);
     options.session.on('state', this.onState);
     options.workspace.on('changed', this.onChanged);
     options.workspace.on('external', this.onExternal);
@@ -98,8 +100,37 @@ export class CoachAdapter {
       session.canCoach(retryProvider);
   }
 
+  private nextRequest(): Pending | null {
+    if (this.pending?.reason === 'CHAT') return this.pending;
+    // A background trigger cannot displace a committed question during debounce.
+    if (this.editorRequest) return this.editTimer ? null : { reason: 'EDITOR_REQUEST', editorRequest: this.editorRequest };
+    return this.pending;
+  }
+
   private canPump(): boolean {
-    return this.pending !== null && this.allowed(this.pending.reason === 'CHAT' && this.pending.message?.author === 'STUDENT');
+    const next = this.nextRequest();
+    return next !== null && this.allowed(next.reason === 'CHAT' && next.message?.author === 'STUDENT');
+  }
+
+  /** Only the original CODE_CHANGED receipt calls this, in the write's FIFO
+   * after ACK. Keep redacted text, not snapshots, viewport coordinates or authority. */
+  savedEdit(document: Readonly<Document>, previousContent: string): void {
+    const { workspace, session } = this.options;
+    const { path, version, content } = document;
+    const state = session.getSession();
+    if (this.closed || this.options.canAnalyze?.() === false || !workspace.settings.aiConsent || !this.locallyAvailable ||
+        !session.leaseClientId || state.lifecycle !== 'RUNNING' || state.cooldownAfterVeto || state.coachMode === 'MUTED_MANUAL' ||
+        state.aiStatus === 'FAILED' || state.aiStatus === 'OFF') return;
+    if (/\.(java|py|js|jsx|ts|tsx)$/i.test(path) && isContextPathAllowed(path) &&
+        workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) {
+      const previous = this.editorRequest?.path === path ? this.editorRequest.text : undefined;
+      const safe = redactSecrets(content, this.sensitive);
+      const text = Buffer.byteLength(safe, 'utf8') <= CONTEXT_DOCUMENT_BYTES
+        ? committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, /\.py$/i.test(path)) : undefined;
+      if (text) this.editorRequest = { path, documentVersion: version, text };
+      else if (previous !== undefined) this.editorRequest = undefined;
+    }
+    this.trigger('EDIT');
   }
 
   trigger(reason: 'EDIT' | 'CHAT' | 'RUN' | 'START' | 'OVERTIME', message?: ChatEntry): void {
@@ -114,10 +145,10 @@ export class CoachAdapter {
       // A newer explicit request revokes the old decision even when no file version changed.
       // Advance freshness generation and abort its waits, but keep active single-flight until
       // the actual provider settles; enqueue below retains only this latest message ID.
-      this.abort();
+      this.cancelAnalysis();
       this.options.session.noteNewFact('CHAT');
     }
-    if (this.editTimer) { clearTimeout(this.editTimer); this.editTimer = null; }
+    if ((reason === 'EDIT' || !this.editorRequest) && this.editTimer) { clearTimeout(this.editTimer); this.editTimer = null; }
     if (!this.options.workspace.settings.aiConsent) { this.abort(); this.setStatus('OFF'); return; }
     if (this.provider.mode === 'LOCAL_FALLBACK') {
       this.setStatus('OFF');
@@ -132,7 +163,7 @@ export class CoachAdapter {
         this.options.session.state.aiStatus === 'FAILED' && explicitChat) this.refreshAvailability();
     if (!this.locallyAvailable || this.options.session.state.aiStatus === 'FAILED' && !explicitChat) return;
     const enqueue = () => {
-      this.editTimer = null;
+      if (reason === 'EDIT') this.editTimer = null;
       // Explicit chat retains response/mute authorization while newer edits refresh its context.
       if (reason === 'CHAT' || this.pending?.reason !== 'CHAT') this.pending = { reason, message };
       void this.pump();
@@ -152,9 +183,9 @@ export class CoachAdapter {
   }
 
   private async pump(): Promise<void> {
-    if (this.active || !this.pending || !this.canPump()) return;
-    const pending = this.pending;
-    this.pending = null;
+    if (this.active || !this.canPump()) return;
+    const pending = this.nextRequest()!;
+    if (pending === this.pending || pending.editorRequest && this.pending?.reason === 'EDIT') this.pending = null;
     const generation = this.generation;
     const controller = new AbortController();
     this.controller = controller;
@@ -171,23 +202,41 @@ export class CoachAdapter {
     try {
       // Singleflight/controller are claimed BEFORE the admission hook's first await.
       // Legacy callers still build synchronously here, inside this guarded lifecycle.
-      const read = this.contextReader(generation, controller.signal);
+      const read = this.contextReader(generation, controller.signal, pending.editorRequest);
       const context = this.options.readContext ? await this.options.readContext(read, controller.signal) : read();
       if (!this.fresh(context, generation, controller.signal)) return;
       context.trigger = { reason: pending.reason, messageId: pending.message?.messageId ?? null };
-      const fingerprint = contextFingerprint(context);
-      if (this.fingerprints.has(fingerprint)) return;
-      this.fingerprints.add(fingerprint);
-      if (this.fingerprints.size > 200) this.fingerprints.delete(this.fingerprints.values().next().value!);
+      if (pending.editorRequest) {
+        const { path, documentVersion, text } = pending.editorRequest;
+        // Exact, filtered and redacted committed document, not the current tab's
+        // selection. If removed, renamed or omitted, don't send orphaned text.
+        if (!context.documents.some(doc => doc.path === path && doc.version === documentVersion && doc.content.includes(text))) {
+          this.editorRequest = undefined;
+          return;
+        }
+        context.editorRequest = { path, documentVersion, text };
+        context.allowedProposalKinds = [];
+      }
+      const fingerprint = pending.reason === 'CHAT' && pending.message
+        ? 'CHAT:' + pending.message.messageId : contextFingerprint(context);
+      if (!pending.editorRequest && this.fingerprints.has(fingerprint)) return;
       capturing = false;
       // Keep at most one actual provider invocation alive even if an injected provider ignores abort.
       const raw = await this.provider.decide(structuredClone(context), controller.signal);
       clearTimeout(analysisTimeout);
       if (!this.fresh(context, generation, controller.signal)) return;
       const decision = parseCoachDecision(raw);
+      this.activeRequest = null; // A decision in the effect phase must not be replayed after focus loss.
       this.lastFailure = undefined;
       this.setStatus('READY');
       await this.applyDecision(decision, context, pending, generation, controller.signal);
+      // An aborted turn must not fingerprint a question as answered. Plain EDIT
+      // still deduplicates on domain facts; editor questions use commit deltas.
+      if (!pending.editorRequest && !controller.signal.aborted) {
+        if (pending.reason === 'CHAT') this.fingerprints.add(contextFingerprint(context));
+        this.fingerprints.add(fingerprint);
+        while (this.fingerprints.size > 200) this.fingerprints.delete(this.fingerprints.values().next().value!);
+      }
     } catch (error) {
       // Never log provider error/message/body: these can include request content or keys.
       if (!controller.signal.aborted && generation === this.generation && !this.closed && this.options.canAnalyze?.() !== false) {
@@ -210,7 +259,7 @@ export class CoachAdapter {
     }
   }
 
-  private contextReader(generation: number, signal: AbortSignal): () => CoachContext {
+  private contextReader(generation: number, signal: AbortSignal, request?: EditorRequest): () => CoachContext {
     // Only freshness metadata is captured before admission, never files/messages/view/run.
     const epoch = this.options.session.getSession().controlEpoch;
     const version = this.options.workspace.workspaceVersion;
@@ -220,7 +269,7 @@ export class CoachAdapter {
           epoch !== this.options.session.getSession().controlEpoch || version !== this.options.workspace.workspaceVersion)
         throw new Error('COACH_CONTEXT_REVOKED');
       return {...buildContext(this.options.workspace, this.options.session.getSession(), this.messages,
-        this.lastRun, this.interventions, this.sensitive, this.options.session.getEditorView()), ...this.options.contextExtras?.()};
+        this.lastRun, this.interventions, this.sensitive, this.options.session.getEditorView(), request), ...this.options.contextExtras?.()};
     };
   }
 
@@ -231,6 +280,12 @@ export class CoachAdapter {
   }
 
   private async applyDecision(decision: CoachDecision, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
+    if (pending.editorRequest) {
+      if (decision.kind !== 'REPLY' || !decision.text.trim()) throw new CoachResponseRejected('READ_ONLY');
+      this.replyToChat(decision.text.trim(), pending);
+      this.editorRequest = undefined;
+      return;
+    }
     switch (decision.kind) {
       case 'SILENT': return;
       case 'REPLY': return this.replyToChat(decision.text, pending);
@@ -289,8 +344,10 @@ export class CoachAdapter {
   }
 
   private replyToChat(text: string, pending: Pending): void {
-    const safeText = redactSecrets(text, this.sensitive);
-    this.options.emit('CHAT_REPLY', { replyTo: pending.message?.messageId ?? null, text: safeText });
+    const redacted = redactSecrets(text, this.sensitive);
+    const safeText = pending.editorRequest ? Array.from(redacted).slice(0, 1200).join('') : redacted;
+    this.options.emit('CHAT_REPLY', { replyTo: pending.message?.messageId ?? null, text: safeText,
+      ...(pending.editorRequest ? { source: 'EDITOR_REQUEST' } : {}) });
     this.rememberReply(safeText);
   }
 
@@ -422,34 +479,49 @@ export class CoachAdapter {
     if (state.interventionId === owned.id && state.controlEpoch === owned.epoch && state.writeOwner === 'COACH') this.options.session.releaseCoach();
   }
   private readonly onVeto = () => { this.abort(); };
+  private readonly onInvalidate = (reason?: string) => {
+    if (reason === 'PRESENCE') this.presenceChanged();
+    else this.abort();
+  };
+  presenceChanged(): void {
+    // Focus loss still cancels provider/plan/ACK work immediately. Deferred
+    // questions can't pump until focus and admission are restored.
+    if (this.activeRequest || this.pending || this.editTimer || this.owned || this.readyWaiter) this.refreshAnalysis();
+  }
   private readonly onState = () => {
     if (this.closed) return;
     const state = this.options.session.getSession();
-    if (!this.options.workspace.settings.aiConsent || state.lifecycle !== 'RUNNING' || state.presence !== 'FOCUSED' ||
+    if (!this.options.workspace.settings.aiConsent || state.lifecycle !== 'RUNNING' ||
         state.cooldownAfterVeto || state.timer.manualPaused || state.coachMode === 'MUTED_MANUAL') this.abort();
-    else if (this.pending && !this.active) queueMicrotask(() => void this.pump());
+    else if (!this.active && this.canPump()) queueMicrotask(() => void this.pump());
   };
   private readonly onExternal = () => { this.clearPointer(); this.abort(); };
   private readonly onChanged = (event: { path: string; actor: string }) => {
     if (this.pointer?.path === event.path) this.clearPointer();
     if (event.actor === 'SETTINGS') {
-      // The durable SAVE updates policy and version before this event. Never
-      // treat opt-in as an edit or automatically send project context.
+      // Consent/policy changes revoke deferred work, never become an edit.
       this.abort();
       this.refreshAvailability();
       return;
     }
     if (event.actor !== 'COACH') {
-      // Refresh code, not chat authorization. Full invalidation paths still discard both.
-      const chat = this.pending?.reason === 'CHAT' ? this.pending :
-        this.activeRequest?.reason === 'CHAT' ? this.activeRequest : null;
-      this.abort();
-      if (chat && this.allowed()) this.pending = chat;
+      this.refreshAnalysis();
       this.trigger('EDIT');
     }
   };
 
+  private refreshAnalysis(): void {
+    const chat = this.pending?.reason === 'CHAT' ? this.pending :
+      this.activeRequest?.reason === 'CHAT' ? this.activeRequest : null;
+    this.cancelAnalysis();
+    if (chat) this.pending = chat;
+  }
+
   abort(): void {
+    this.editorRequest = undefined;
+    this.cancelAnalysis();
+  }
+  private cancelAnalysis(): void {
     this.generation++;
     this.pending = null;
     this.activeRequest = null;
@@ -466,7 +538,7 @@ export class CoachAdapter {
     this.closed = true;
     this.abort();
     this.options.session.off('veto', this.onVeto);
-    this.options.session.off('invalidate', this.onVeto);
+    this.options.session.off('invalidate', this.onInvalidate);
     this.options.session.off('state', this.onState);
     this.options.workspace.off('changed', this.onChanged);
     this.options.workspace.off('external', this.onExternal);

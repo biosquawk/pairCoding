@@ -21,7 +21,7 @@ async function fixture(t:TestContext,provider?:CoachProvider) {
  const request=async(method:string,url:string,body?:unknown,auth=true)=>{const r=await fetch(`http://127.0.0.1:${port}${url}`,{method,headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,body:await r.json() as any};};
  const command=async(action:string,extra:object={},expected=200)=>{const r=await request('POST','/api/durable-project/'+action,{requestId:randomUUID(),clientId,projectId:metadata.durableProject?.id??null,sessionId,...extra});assert.equal(r.status,expected,JSON.stringify(r.body));if(expected===200){metadata=r.body;if(!metadata.durableProject?.exercisePath)sessionId=null;}return r.body;};
  const wait=async(predicate:(m:any)=>boolean)=>{const until=Date.now()+4000;while(!frames.some(predicate)){assert.ok(Date.now()<until,'missing expected WS frame');await delay(5);}return frames.find(predicate);};
- const send=(type:string,payload:unknown)=>{const messageId=randomUUID();ws!.send(JSON.stringify({protocolVersion:'3.0',messageId,sessionId,clientId,type,payload}));return messageId;};
+ const send=(type:string,payload:unknown,messageId:string=randomUUID())=>{ws!.send(JSON.stringify({protocolVersion:'3.0',messageId,sessionId,clientId,type,payload}));return messageId;};
  const connect=async()=>{ws?.terminate();frames=[];const s=await request('GET','/api/session');assert.equal(s.status,200,JSON.stringify(s.body));sessionId=s.body.sessionId;ws=new WebSocket(`ws://127.0.0.1:${port}/ws/session`);ws.on('message',raw=>frames.push(JSON.parse(String(raw))));await once(ws,'open');send('HELLO',{token,lastServerSeq:0});return wait(m=>m.type==='SESSION_SNAPSHOT');};
  const exercise=async(rootPath:string)=>{const r=await request('POST','/api/project/open',{requestId:randomUUID(),clientId,rootPath,settings});assert.equal(r.status,201,JSON.stringify(r.body));metadata=(await request('GET','/api/durable-project')).body;return connect();};
  const chat=async(text:string)=>{const id=send('CHAT_MESSAGE',{text,path:null,documentVersion:null,selection:null});const ack=await wait(m=>m.type==='ACK'&&m.payload.replyTo===id);assert.equal(ack.payload.status,'OK',JSON.stringify(ack));return id;};
@@ -82,4 +82,151 @@ test('authenticated HTTP chat returns complete durable history across close and 
  assert.equal((await f.request('GET','/api/session/chat',undefined,false)).status,401);const original=await read();
  await f.command('close');assert.equal((await f.request('GET','/api/session/chat')).status,409);await f.command('open',{projectFile:file});assert.deepEqual(await read(),original);
  await f.restart();assert.equal((await f.request('GET','/api/session/chat')).status,409);await f.command('open',{projectFile:file});assert.deepEqual(await read(),original);
+});
+
+const editReply=(m:any)=>m.type==='CHAT_REPLY'&&m.payload.source==='EDITOR_REQUEST';
+const noWriteEffect=(m:any)=>['CONTROL_PREPARE','COACH_STEP_EDIT','ACTION_PROPOSAL','COACH_POINTER'].includes(m.type);
+async function saveEdit(f:Awaited<ReturnType<typeof fixture>>,content:string, path='main.js', baseVersion?:number, messageId?:string) {
+ const doc=(await f.request('GET','/api/file?path='+path)).body;
+ const payload={path,baseVersion:baseVersion??doc.version,content,editKind:'TYPING',controlEpoch:f.app.session.state.controlEpoch};
+ const id=f.send('CODE_CHANGED',payload,messageId);
+ return {id,payload,ack:await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===id)};
+}
+async function presence(f:Awaited<ReturnType<typeof fixture>>,mode:'FOCUSED'|'BLURRED'|'HIDDEN') {
+ const id=f.send('WINDOW_STATE',{presence:mode});assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===id)).payload.status,'OK');
+}
+async function until(check:()=>boolean) {
+ const end=Date.now()+4000;
+ while(!check()&&Date.now()<end)await delay(5);
+ assert.ok(check(),'provider state reached before deadline');
+}
+
+test('committed editor request survives another save, blur and different file view; durable reply precedes separate selected CHAT',async t=>{
+ const calls:Parameters<CoachProvider['decide']>[0][]=[];
+ const f=await fixture(t,{name:'controlled',async decide(c){
+  calls.push(c);
+  if(c.editorRequest)return {kind:'REPLY',text:'Use a separate guard before indexing.'};
+  if(c.trigger?.reason==='CHAT')return {kind:'REPLY',text:'This selection is a distinct string.'};
+  return {kind:'SILENT',reason:'ordinary code'};
+ }});
+ await f.command('create',{directory:f.P,name:'Autosave help',locale:'en'});
+ const projectFile=f.state.durableProject.projectFile;
+ await f.exercise(f.A);
+ const ordinary='const items = []; // TODO?\n';
+ const normal=await saveEdit(f,ordinary); assert.equal(normal.ack.payload.status,'OK');
+ await until(()=>calls.some(c=>c.trigger?.reason==='EDIT'));
+ assert.equal(f.frames.some(editReply),false);
+ const rejected=await saveEdit(f,ordinary+'// Explain why the first case fails.', 'main.js', 1);
+ assert.equal(rejected.ack.payload.status,'REJECTED');
+ await presence(f,'BLURRED');
+ const first=await saveEdit(f,ordinary+'const ask = "Could you explain why lookup fails?";\n');
+ assert.equal(first.ack.payload.status,'OK');
+ const content=ordinary+'const ask = "Could you explain why lookup fails?";\nconst ready = true;\n';
+ const later=await saveEdit(f,content);
+ assert.equal(later.ack.payload.status,'OK');
+ assert.ok(later.ack.payload.documentVersion>first.ack.payload.documentVersion);
+ f.send('CODE_CHANGED',later.payload,later.id);
+ const replay=await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===later.id&&m.payload.status==='DUPLICATE');
+ assert.equal(replay.messageId,later.ack.messageId);
+ assert.equal(calls.some(c=>c.editorRequest),false);
+ const view=f.send('VIEW_CHANGED',{path:'other.js',documentVersion:1,cursor:{line:1,column:1},selection:null});
+ assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===view)).payload.status,'OK');
+ await presence(f,'FOCUSED');
+ const reply=await f.wait(editReply);assert.ok(validateV2WireShape('ServerMessage',reply));
+ assert.ok(reply.seq>later.ack.seq);
+ assert.equal(reply.payload.replyTo,null);
+ assert.equal(reply.payload.text,'Use a separate guard before indexing.');
+ const editor=calls.find(c=>c.editorRequest)!;
+ assert.deepEqual(editor.editorRequest,{path:'main.js',documentVersion:later.ack.payload.documentVersion,text:'Could you explain why lookup fails?'});
+ assert.deepEqual(editor.messages,[]);
+ assert.deepEqual(editor.allowedProposalKinds,[]);
+ assert.equal(editor.view,null,'never attach another file selection to the request');
+ assert.equal(editor.documents.find(d=>d.path==='main.js')?.content,content);
+ assert.equal(f.frames.some(noWriteEffect),false);
+ const selected=f.send('VIEW_CHANGED',{path:'other.js',documentVersion:1,cursor:{line:1,column:6},selection:{startLine:1,startColumn:1,endLine:1,endColumn:6}});
+ assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===selected)).payload.status,'OK');
+ const chatId=await f.chat('Which word did I select?');
+ const chat=await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.replyTo===chatId);
+ assert.equal(chat.payload.source,undefined);assert.equal(chat.payload.text,'This selection is a distinct string.');
+ assert.equal(calls.at(-1)?.view?.selectedText,'const');
+ assert.equal(calls.at(-1)?.editorRequest,undefined);
+ await f.command('close'); await f.command('open',{projectFile});
+ const restored=(await f.connect()).payload.chat;
+ assert.deepEqual(restored.map((m:any)=>[m.author,m.text]),[
+  ['COACH',reply.payload.text],['STUDENT','Which word did I select?'],['COACH',chat.payload.text],
+ ]);
+ assert.equal(fs.readFileSync(path.join(f.A,'main.js'),'utf8'),content);
+});
+
+test('focus refresh cannot publish a late editor reply, and same question can retry with current version',async t=>{
+ let resolve!:(value:unknown)=>void;
+ const signals:AbortSignal[]=[];
+ const f=await fixture(t,{name:'controlled',async decide(c,s){
+  if(!c.editorRequest)return {kind:'SILENT',reason:'ordinary'};
+  signals.push(s);
+  if(signals.length===1)return new Promise(r=>{resolve=r;});
+  return {kind:'REPLY',text:'Use the actual numerator.'};
+ }});
+ await f.command('create',{directory:f.P,name:'Focus refresh'});await f.exercise(f.A);
+ const text='// Proszę o małą wskazówkę.\n';
+ await saveEdit(f,text);
+ await until(()=>signals.length===1);
+ await presence(f,'HIDDEN');assert.equal(signals[0].aborted,true);
+ resolve({kind:'REPLY',text:'late result'});await presence(f,'FOCUSED');
+ assert.equal((await f.wait(editReply)).payload.text,'Use the actual numerator.');
+ await saveEdit(f,text+'const n = 4;\n');await delay(400);
+ assert.equal(signals.length,2);assert.equal(f.frames.filter(editReply).length,1);
+});
+
+for(const cut of ['veto','opt-out','switch','remove'] as const)test('committed request revoked by '+cut+' never publishes or reloads stale help',async t=>{
+ const pending:string[]=[];let resolve!:(value:unknown)=>void, signal!:AbortSignal;
+ const f=await fixture(t,{name:'controlled',async decide(c,s){
+  if(!c.editorRequest)return {kind:'SILENT',reason:'ordinary'};
+  pending.push(c.editorRequest.text);signal=s;
+  return new Promise(r=>{resolve=r;});
+ }});
+ await f.command('create',{directory:f.P,name:'Cutoff'});await f.exercise(f.A);
+ const content='// Please add a comment for the loop.\n';
+ await saveEdit(f,content);await until(()=>pending.length>0);
+ if(cut==='veto'){
+  const message=f.send('VETO_ESCAPE',{controlEpoch:f.app.session.state.controlEpoch,activeInterventionId:null,lastAppliedSeq:f.frames.at(-1).seq});
+  assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===message)).payload.status,'OK');
+ }else if(cut==='opt-out'){
+  const state=f.app.session.getSession();
+  const response=await f.request('PUT','/api/project/settings',{requestId:randomUUID(),clientId:'durable-tab',sessionId:state.sessionId,
+   expectedWorkspaceVersion:state.workspaceVersion,settings:{...settings,aiConsent:false}});
+  assert.equal(response.status,200,JSON.stringify(response.body));
+  assert.equal(f.app.session.state.aiStatus,'OFF');
+ }else if(cut==='switch')await f.exercise(f.B);
+ else await saveEdit(f,'const unasked = true;\n');
+ assert.ok(signal.aborted);
+ resolve({kind:'REPLY',text:'late result'});
+ await presence(f,'BLURRED');await presence(f,'FOCUSED');await delay(400);
+ assert.equal(pending.length,1);assert.equal(f.frames.some(editReply),false);assert.equal(f.frames.some(noWriteEffect),false);
+});
+
+for (const rejected of [
+ {kind:'SILENT',reason:'wrong policy'},
+ {kind:'PROPOSE',proposalKind:'FINISH_EXERCISE',questionText:'finish?',snapshotId:null,paths:[],resetTimer:false},
+ {kind:'MUTE',durationSeconds:60,sourceUserMessageId:'fake'},
+ {kind:'EDIT',purpose:'attempt',path:'main.js',documentVersion:2,workspaceVersion:1,
+  steps:[{range:{startLine:1,startColumn:1,endLine:1,endColumn:1},textBlock:'UNAUTHORIZED'}]},
+ {kind:'REPLY',text:' '},
+])test('editor rejects injected '+rejected.kind+' before side effects; explicit CHAT can still answer',async t=>{
+ let sent:Parameters<CoachProvider['decide']>[0]|undefined;
+ const f=await fixture(t,{name:'controlled',async decide(c){
+  if(c.editorRequest) {sent=c;return rejected;}
+  return {kind:'REPLY',text:'answer to the explicit question'};
+ }});
+ await f.command('create',{directory:f.P,name:'Read-only'});await f.exercise(f.A);
+ const content='// Explain why this condition needs durable-local-token.\n';
+ await saveEdit(f,content);
+ await f.wait(m=>m.type==='ERROR'&&m.payload.code==='COACH_RESPONSE_REJECTED');
+ assert.ok(sent);assert.match(sent.editorRequest!.text,/\[REDACTED\]/);
+ assert.doesNotMatch(JSON.stringify(sent),/durable-local-token/);
+ assert.equal(f.frames.some(editReply),false);assert.equal(f.frames.some(noWriteEffect),false);
+ assert.equal(f.app.session.getSession().writeOwner,'STUDENT');assert.notEqual(f.app.session.getSession().coachMode,'MUTED_MANUAL');
+ assert.equal(fs.readFileSync(path.join(f.A,'main.js'),'utf8'),content);
+ const chat=await f.chat('Is the chat still available?');
+ assert.equal((await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.replyTo===chat)).payload.text,'answer to the explicit question');
 });

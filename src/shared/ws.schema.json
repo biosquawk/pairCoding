@@ -3070,6 +3070,9 @@
         "payload": {
           "type": "object",
           "properties": {
+            "source": {
+              "const": "EDITOR_REQUEST"
+            },
             "replyTo": {
               "anyOf": [
                 {

@@ -11,7 +11,9 @@ export interface ContextWorkspace {
   getDocument(path: string): Document;
   listSnapshots?(): Snapshot[];
 }
+export const CONTEXT_DOCUMENT_BYTES = 262144;
 export const ALLOWED_PROPOSAL_KINDS = ['RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'] as const;
+export type EditorRequest = { path: string; documentVersion: number; text: string };
 export interface CoachContext {
   locale?: import("../../shared/durable-project").Locale;
   durableProject?: {projectId:string;rules:string[];notes:string[];transitions:unknown[];observations:unknown[]};
@@ -30,6 +32,7 @@ export interface CoachContext {
   documents: { path: string; version: number; content: string }[];
   omittedPaths: string[];
   trigger?: { reason: string; messageId: string | null };
+  editorRequest?: EditorRequest;
   messages: ChatEntry[];
   lastRun: RunFacts | null;
   previousInterventions: { kind: string; path: string | null; workspaceVersion: number }[];
@@ -124,7 +127,7 @@ function projectView(view: VersionedEditorView | null, workspace: ContextWorkspa
 
 export function buildContext(workspace: ContextWorkspace, session: Session, messages: ChatEntry[], lastRun: Run | null,
   previousInterventions: CoachContext['previousInterventions'], sensitiveValues: readonly string[] = [],
-  view: VersionedEditorView | null = null): CoachContext {
+  view: VersionedEditorView | null = null, request?: EditorRequest): CoachContext {
   const settings = workspace.settings;
   if (!settings.aiConsent) throw new Error('AI_CONSENT_REQUIRED');
   const documents: CoachContext['documents'] = [];
@@ -134,7 +137,8 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
   const files=workspace.listFiles();
   const entries = files.filter(entry => entry.kind === 'FILE' && isContextPathAllowed(entry.path) &&
     settings.contextPatterns.some(pattern => matchesContextPattern(entry.path, pattern)));
-  entries.sort((a, b) => Number(b.path === session.activeFilePath) - Number(a.path === session.activeFilePath) ||
+  const activePath = request?.path ?? session.activeFilePath;
+  entries.sort((a, b) => Number(b.path === activePath) - Number(a.path === activePath) ||
     Number(b.path.toLowerCase() === settings.taskFilePath?.toLowerCase()) - Number(a.path.toLowerCase() === settings.taskFilePath?.toLowerCase()) || a.path.localeCompare(b.path));
   for (const entry of entries) {
     try {
@@ -142,7 +146,7 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
       const content = redactSecrets(doc.content, sensitiveValues);
       const size = Buffer.byteLength(content, 'utf8');
       // Omit entire documents, never silently truncate code mid-file.
-      if (bytes + size > 262144) { omittedPaths.push(entry.path); continue; }
+      if (bytes + size > CONTEXT_DOCUMENT_BYTES) { omittedPaths.push(entry.path); continue; }
       bytes += size;
       rawDocuments.set(entry.path, doc);
       documents.push({ path: entry.path, version: doc.version, content });
@@ -158,9 +162,9 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
     workspaceVersion: workspace.workspaceVersion, controlEpoch: session.controlEpoch,
     taskMode: settings.taskMode, taskFilePath: allowed(settings.taskFilePath),
     reviewNotesPath: isContextPathAllowed(settings.reviewNotesPath) ? settings.reviewNotesPath : '[EXCLUDED]',
-    activeFilePath: allowed(session.activeFilePath),
+    activeFilePath: allowed(activePath),
     timer: { status: session.timer.status, elapsedMs: session.timer.elapsedMs, limitMs: session.timer.limitMs },
-    documents, omittedPaths, view: projectView(view, workspace, session, rawDocuments, sensitiveValues),
+    documents, omittedPaths, view: !request || view?.path === request.path ? projectView(view, workspace, session, rawDocuments, sensitiveValues) : null,
     messages: messages.slice(-20).map(message => ({ ...message, text: redact(message.text) })),
     lastRun: lastRun ? projectRunFacts(lastRun) : null,
     previousInterventions: previousInterventions.slice(-20),

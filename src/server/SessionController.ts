@@ -230,7 +230,7 @@ export class SessionController extends EventEmitter {
     this.state.presence = presence;
     if (presence !== 'FOCUSED') {
       this.releaseCoach();
-      this.emit('invalidate');
+      this.emit('invalidate', 'PRESENCE');
     }
     this.syncClock();
     this.publish();

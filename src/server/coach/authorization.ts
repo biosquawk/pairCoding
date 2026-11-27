@@ -1,11 +1,12 @@
 /** Safe bounded messages; never interpolate a model response or context into ERROR. */
 export class CoachResponseRejected extends Error {
   readonly safeMessage: string;
-  constructor(reason: 'CAPABILITY' | 'EVIDENCE' | 'MUTE') {
+  constructor(reason: 'CAPABILITY' | 'EVIDENCE' | 'MUTE' | 'READ_ONLY') {
     super('COACH_RESPONSE_REJECTED');
     this.safeMessage = {
       CAPABILITY: 'Ta propozycja trenera jest niedostępna; zachowano pracę.',
       EVIDENCE: 'Podpowiedź odrzucono: zawiera nieznany identyfikator dowodu; zachowano pracę.',
+      READ_ONLY: 'Odrzucono decyzję spoza trybu odczytu edytora; zachowano pracę.',
       MUTE: 'Wyciszenie odrzucono: wymaga aktualnej, bezpośredniej prośby użytkownika; zachowano pracę.',
     }[reason];
   }

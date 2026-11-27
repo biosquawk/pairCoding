@@ -161,9 +161,10 @@ test('synthetic child: actual Codex stdin copies capabilities/evidence/proposals
   const record=path.join(f.base,'child.json'),exe=path.join(f.base,'capture.cjs');
   await writeFile(exe,`#!${process.execPath}
 const fs=require('node:fs');let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>input+=s);process.stdin.on('end',()=>{
- fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({input:JSON.parse(input),args:process.argv.slice(2)}));
+ const context=JSON.parse(input);fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({input:context,args:process.argv.slice(2)}));
  const emit=v=>process.stdout.write(JSON.stringify(v)+'\\n');
- emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'SILENT',reason:'synthetic'}})}});emit({type:'turn.completed'});
+ const decision=context.trigger?.reason==='CHAT'?{kind:'REPLY',text:'Synthetic reply'}:{kind:'SILENT',reason:'synthetic'};
+ emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision})}});emit({type:'turn.completed'});
 });\n`,{mode:0o700});
   provider=new CodexCoachProvider(exe,5000);
   f.adapter.trigger('CHAT',chat('actual-chat','help'));

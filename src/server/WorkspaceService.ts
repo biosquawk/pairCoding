@@ -515,7 +515,7 @@ export class WorkspaceService extends EventEmitter {
 
   private refreshDirectories(): void { this.directories = this.collect().dirs; this.refreshWatchers(); }
 
-  _replace(relative: string, baseVersion: number, content: string, actor: string, authorize: () => void): Document {
+  _replace(relative: string, baseVersion: number, content: string, actor: string, authorize: () => void): { document: Document; previousContent: string } {
     this._assertWritable();
     const before = this._fresh(relative, baseVersion);
     const absolute = this._safePath(relative);
@@ -525,7 +525,7 @@ export class WorkspaceService extends EventEmitter {
       this._fresh(relative, baseVersion); // Hash and mtime immediately before replacement, not just watcher state.
       authorize();
       fs.renameSync(temporary, absolute);
-      return this.committed(relative, actor);
+      return { document: this.committed(relative, actor), previousContent: before.document!.content };
     } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
   }
 

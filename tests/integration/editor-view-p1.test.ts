@@ -10,6 +10,8 @@ import {seedRuntimeSettings,workspaceFiles,Peer,id,settings} from '../qa/helpers
 
 async function fixture(t: TestContext) {
   const dirs=await workspaceFiles(t,{'main.py':'a😀b\nsecond\n','.env.fixture':'PRIVATE_EXCLUDED','hidden.txt':'PRIVATE_PATTERN'});
+  // This fixture explicitly tests opt-in after START, not defaults for new exercises.
+  await seedRuntimeSettings(dirs.rootPath,settings);
   const contexts:Readonly<CoachContext>[]=[];
   const token='sensitive-'+id(),app=createPairCoachServer({rootPath:dirs.rootPath,port:0,token,enableCoach:true,
     coachProvider:{name:'VIEW_CAPTURE',mode:'INJECTED',async decide(c){contexts.push(c);return {kind:'REPLY',text:'captured'};}}});

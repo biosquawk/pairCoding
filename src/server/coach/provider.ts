@@ -1,7 +1,7 @@
 import type { CoachContext } from './context';
 import { CodexCoachProvider, type NativeCoachSessions } from './CodexProvider';
-import { COACH_DECISION_SCHEMA } from './schema';
-import { COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, coachLocaleInstruction, DURABLE_COACH_RULES } from './prompt';
+import { COACH_CHAT_SCHEMA, COACH_DECISION_SCHEMA, COACH_REPLY_SCHEMA } from './schema';
+import { COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, coachLocaleInstruction, DURABLE_COACH_RULES, EDITOR_REQUEST_RULES } from './prompt';
 
 export interface CoachProvider {
   readonly name: string;
@@ -33,9 +33,9 @@ export class GeminiCoachProvider implements CoachProvider {
       model: this.model,
       contents: JSON.stringify(context),
       config: {
-        systemInstruction: COACH_SYSTEM_PROMPT + COACH_CONVERSATION_RULES + coachLocaleInstruction(context.locale) + DURABLE_COACH_RULES,
+        systemInstruction: COACH_SYSTEM_PROMPT + COACH_CONVERSATION_RULES + coachLocaleInstruction(context.locale) + (context.editorRequest ? EDITOR_REQUEST_RULES : DURABLE_COACH_RULES),
         responseMimeType: 'application/json',
-        responseJsonSchema: COACH_DECISION_SCHEMA,
+        responseJsonSchema: context.editorRequest ? COACH_REPLY_SCHEMA : context.trigger?.reason === 'CHAT' ? COACH_CHAT_SCHEMA : COACH_DECISION_SCHEMA,
         abortSignal: signal,
       },
     });

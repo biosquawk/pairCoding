@@ -276,3 +276,69 @@ test('local Codex readiness rejects absent or non-file executables without a pro
   assert.equal(new CodexCoachProvider(f.base).locallyAvailable(),false);
   await assert.rejects(fs.stat(f.record),{code:'ENOENT'});
 });
+
+test('editor autosave uses a reply-only Codex turn, appears in LiveBackend chat and resumes same ID for ordinary CHAT',async t=>{
+  const thread='11111111-1111-4111-8111-111111111111';
+  const f=await fake(t,`
+    const context=JSON.parse(input.slice(input.indexOf('\\n{')+1));
+    const isEditor=context.trigger?.reason==='EDITOR_REQUEST';
+    emit({type:'thread.started',thread_id:${JSON.stringify(thread)}});
+    const decision=isEditor?{kind:'REPLY',text:'Check the bounds before indexing.'}:
+      context.trigger?.reason==='CHAT'?{kind:'REPLY',text:'Distinct chat answer.'}:{kind:'SILENT',reason:'not a question'};
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(isEditor?{decision}:{decision,memoryNote:''})}});
+    emit({type:'turn.completed'});`);
+  const {createPairCoachServer}=await import('../../src/server/http');
+  const {LiveBackend}=await import('../../src/services/LiveBackend');
+  const {seedRuntimeSettings,settings}=await import('../qa/helpers');
+  const baseContent='def first(xs):\n    return xs[0]\n';
+  await fs.writeFile(path.join(f.rootPath,'main.py'),baseContent);
+  await seedRuntimeSettings(f.rootPath,{...settings,aiConsent:true});
+  const env={PAIRCOACH_COACH_PROVIDER:'codex',PAIRCOACH_CODEX_EXE:path.join(f.base,'fake codex.cjs')};
+  for(const [key,value] of Object.entries(env)){
+    const old=process.env[key];process.env[key]=value;
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+  }
+  const token='synthetic-editor-token';
+  const app=createPairCoachServer({port:0,token,enableCoach:true}),port=await app.listen();
+  const live=new LiveBackend({baseUrl:`http://127.0.0.1:${port}`,token});
+  f.closeBeforeCleanup(async()=>{live.close();await app.close();});
+  await live.connect();assert.equal(await live.createDurableProject(f.base,'Editor flow'),true);
+  assert.equal(await live.openProject(f.rootPath),true);
+  await until(async()=>assert.equal(live.getState().isOffline,false));
+  await live.selectFile('main.py');
+  const content=baseContent+'# Please give me a brief hint.\n';
+  live.saveFileContent('main.py',content);
+  live.updateEditorView({projectId:app.workspace.projectId,path:'main.py',content,cursor:{line:2,column:5},
+    selection:{startLine:2,startColumn:5,endLine:2,endColumn:11}});
+  await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.source,'EDITOR_REQUEST'));
+  assert.deepEqual(live.getState().chatEntries.map(entry=>entry.message),['Check the bounds before indexing.']);
+  assert.equal(live.getState().pendingPaths.length,0);assert.equal(await fs.readFile(path.join(f.rootPath,'main.py'),'utf8'),content);
+  const first=await f.read();
+  assert.equal(first.argv.includes('resume'),false);
+  assert.deepEqual(first.schema.required,['decision']);assert.deepEqual(first.schema.properties.decision.properties.kind,{const:'REPLY',type:'string'});
+  assert.match(first.input.split('\n{')[0],/Tylko w tej turze/);
+  const projection=JSON.parse(first.input.slice(first.input.indexOf('\n{')+1));
+  assert.deepEqual(Object.keys(projection.editorRequest).sort(),['documentVersion','path','text']);
+  assert.equal(projection.editorRequest.text,'Please give me a brief hint.');
+  assert.equal(await live.sendChatMessage('Which line indexes the collection?'),true,live.getState().connectionError??undefined);
+  await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.message,'Distinct chat answer.'));
+  assert.equal(live.getState().chatEntries.at(-1)?.source,undefined);
+  const second=await f.read();
+  assert.deepEqual(second.argv.slice(-3),['resume',thread,'-']);
+  assert.deepEqual(second.schema.required,['decision','memoryNote']);
+  assert.equal(second.schema.properties.decision.anyOf.some((branch:any)=>branch.properties.kind.const==='SILENT'),false);
+  assert.doesNotMatch(second.input.split('\n{')[0],/Tylko w tej turze/);
+  assert.match(second.input,/Which line indexes the collection/);
+  assert.equal(JSON.parse(second.input.slice(second.input.indexOf('\n{')+1)).view.selectedText,'return');
+});
+
+for(const [label,decision,memory,reason] of [
+  ['SILENT editor',{kind:'SILENT',reason:'wrong'},false,'EDITOR_REQUEST'],
+  ['memory from editor',{kind:'REPLY',text:'normal answer'},true,'EDITOR_REQUEST'],
+  ['SILENT CHAT',{kind:'SILENT',reason:'wrong'},false,'CHAT'],
+] as const)test('Codex rejects '+label+' even from a child that ignores its schema',async t=>{
+  const f=await fake(t,`emit({type:'item.completed',item:{type:'agent_message',text:${JSON.stringify(JSON.stringify({decision,...(memory?{memoryNote:'do not persist'}:{})}))}}});emit({type:'turn.completed'});`);
+  const turn:CoachContext={...context,trigger:{reason,messageId:reason==='CHAT'?'student-1':null},
+    ...(reason==='EDITOR_REQUEST'?{editorRequest:{path:'main.py',documentVersion:2,text:'How should I proceed?'}}:{})};
+  await assert.rejects(f.provider.decide(turn,new AbortController().signal),{message:'COACH_CODEX_INVALID_RESPONSE'});
+});

@@ -58,16 +58,16 @@ export class WriteGate {
   }
 
   write(input: MutationAuth & { path: string; baseVersion: number; content: string }): Document {
-    return this.workspace._withMutation(() => this.writeAuthorized(input));
+    return this.workspace._withMutation(() => this.writeAuthorized(input).document);
   }
 
   /** Ordered server admission path, including writes queued before a Run capture. */
   writeAsync(input: MutationAuth & { path: string; baseVersion: number; content: string }, assertScopeCurrent:()=>void = ()=>{},
-      onCommitted?: (document: Readonly<Document>) => void): Promise<Document> {
+      onCommitted?: (document: Readonly<Document>, previousContent: string) => void): Promise<Document> {
     const accepted = structuredClone(input);
     return this.workspace._withQueuedMutation(async () => {
-      const document = this.writeAuthorized(accepted,assertScopeCurrent);
-      onCommitted?.(structuredClone(document));
+      const { document, previousContent } = this.writeAuthorized(accepted,assertScopeCurrent);
+      onCommitted?.(structuredClone(document), previousContent);
       return document;
     });
   }
@@ -83,7 +83,7 @@ export class WriteGate {
       this.workspace._safePath(accepted.path);this.workspace._fresh(accepted.path,accepted.baseVersion);
       if(accepted.actor==='COACH')this.coachPath(accepted.path);
       const capture=callbacks.beforeCommit();
-      const document=this.writeAuthorized(accepted,callbacks.assertCurrent);
+      const { document }=this.writeAuthorized(accepted,callbacks.assertCurrent);
       const version=this.workspace.workspaceVersion;
       let held=true,completed=false;
       const assertRetainedCurrent=()=>{
@@ -170,12 +170,12 @@ export class WriteGate {
     }, true);
   }
 
-  private writeAuthorized(input: MutationAuth & { path: string; baseVersion: number; content: string }, assertScopeCurrent:()=>void = ()=>{}): Document {
+  private writeAuthorized(input: MutationAuth & { path: string; baseVersion: number; content: string }, assertScopeCurrent:()=>void = ()=>{}): { document: Document; previousContent: string } {
     assertScopeCurrent();this.authorize(input);
     this.workspace._safePath(input.path);
     if (input.actor === 'COACH') this.coachPath(input.path);
     const result = this.workspace._replace(input.path, input.baseVersion, input.content, input.actor, () => {assertScopeCurrent();this.authorize(input);});
-    if (input.actor === 'STUDENT') this.session.noteStudentEdit(input.path, result.content);
+    if (input.actor === 'STUDENT') this.session.noteStudentEdit(input.path, result.document.content);
     return result;
   }
 
