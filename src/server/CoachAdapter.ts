@@ -3,6 +3,8 @@ import type { ChatEntry, CoachDecision, Run, Session } from '../shared/protocol'
 import type { WorkspaceService } from './WorkspaceService';
 import type { SessionController } from './SessionController';
 import type { WriteGate } from './WriteGate';
+import { viewOffsets } from './EditorView';
+import { AppError } from './errors';
 import { buildContext, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, redactSecrets } from './coach/context';
 import type { CoachContext } from './coach/context';
 import { applyTextEdit } from './coach/edits';
@@ -231,13 +233,10 @@ export class CoachAdapter {
   private async applyDecision(decision: CoachDecision, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
     switch (decision.kind) {
       case 'SILENT': return;
-      case 'REPLY': {
-        const text = redactSecrets(decision.text, this.sensitive);
-        this.options.emit('CHAT_REPLY', { replyTo: pending.message?.messageId ?? null, text });
-        this.rememberReply(text);
-        return;
-      }
+      case 'REPLY': return this.replyToChat(decision.text, pending);
       case 'HINT': {
+        const evidence = new Set(context.allowedEvidenceIds ?? []);
+        if (decision.evidenceIds.some(id => !evidence.has(id))) throw new CoachResponseRejected('EVIDENCE');
         if (decision.path) {
           const document = context.documents.find(doc => doc.path === decision.path);
           if (!document) throw new Error('STALE_HINT');
@@ -245,10 +244,16 @@ export class CoachAdapter {
           if (document.version !== decision.documentVersion || source.version !== decision.documentVersion) throw new Error('STALE_HINT');
           // A redacted view is not a coordinate system for the original document.
           if (document.content !== source.content) throw new Error('UNMAPPED_HINT');
-          if (decision.range) applyTextEdit(document.content, { range: decision.range, textBlock: 'x' });
+          if (decision.range) {
+            try { viewOffsets(document.content, null, decision.range); }
+            catch (error) {
+              if (!(error instanceof AppError) || error.code !== 'INVALID_VIEW') throw error;
+              // Keep a valid hint's text without pointing at invalid coordinates.
+              this.clearPointer();
+              return this.replyToChat(decision.text, pending);
+            }
+          }
         }
-        const evidence = new Set(context.allowedEvidenceIds ?? []);
-        if (decision.evidenceIds.some(id => !evidence.has(id))) throw new CoachResponseRejected('EVIDENCE');
         const id = randomUUID();
         this.clearPointer();
         // A warning tied to code always points at that code; its visibility must
@@ -281,6 +286,12 @@ export class CoachAdapter {
       }
       case 'EDIT': return this.executePlan(decision, context, generation, signal);
     }
+  }
+
+  private replyToChat(text: string, pending: Pending): void {
+    const safeText = redactSecrets(text, this.sensitive);
+    this.options.emit('CHAT_REPLY', { replyTo: pending.message?.messageId ?? null, text: safeText });
+    this.rememberReply(safeText);
   }
 
   private rememberReply(text: string): void {

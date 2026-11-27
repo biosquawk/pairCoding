@@ -157,6 +157,24 @@ test('TEST-010 veto between two real disk steps prevents any remaining old step'
     actor: 'COACH', path: 'main.py', baseVersion: first.version, content: 'forbidden-old-epoch' }));
 });
 
+test('edit-triggered hint past the end of a line reaches chat without failing the provider', async t => {
+  const f = fixture(t, { name: 'injected', decide: async context => {
+    const document = context.documents.find(doc => doc.path === 'main.py')!;
+    return { kind: 'HINT', severity: 'WARNING', text: 'Check the expression.', path: document.path,
+      documentVersion: document.version, range: { startLine: 11, startColumn: 9, endLine: 11, endColumn: 63 },
+      showPointer: true, evidenceIds: [] };
+  } });
+  const content = '\n'.repeat(10) + ' '.repeat(8) + 'x'.repeat(52) + '\n';
+  f.studentWrite(content);
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY'));
+  assert.deepEqual(f.events.find(event => event.type === 'CHAT_REPLY')?.payload,
+    { replyTo: null, text: 'Check the expression.' });
+  assert.equal(f.events.some(event => ['COACH_POINTER', 'COACH_HINT_BUBBLE', 'ERROR'].includes(event.type)), false);
+  assert.equal(f.session.state.aiStatus, 'READY');
+  assert.equal(f.session.state.writeOwner, 'STUDENT');
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), content);
+});
+
 test('TEST-009 hint stays STUDENT and pointer clears on a real student write', async t => {
   const f = fixture(t, { name: 'injected', decide: async ctx => ({ kind: 'HINT', severity: 'NEUTRAL', text: 'think',
     path: 'main.py', documentVersion: ctx.documents.find(doc => doc.path === 'main.py')!.version, range: insertion.range, showPointer: true, evidenceIds: [] }) });
