@@ -1,0 +1,185 @@
+{
+  "id": "rest-spring",
+  "version": "v1",
+  "title": "REST / Spring — autorski sprint",
+  "topics": [
+    {
+      "id": "http",
+      "title": "Metody HTTP i statusy"
+    },
+    {
+      "id": "dto",
+      "title": "DTO, JSON i wejście"
+    },
+    {
+      "id": "errors",
+      "title": "Obsługa błędów"
+    },
+    {
+      "id": "browser",
+      "title": "Przeglądarka, CORS i kolekcje"
+    },
+    {
+      "id": "concurrency",
+      "title": "Idempotentność i współbieżność"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "get-item",
+      "topicId": "http",
+      "title": "Odczytaj zasób przez GET",
+      "difficulty": 1,
+      "estimatedMinutes": 8,
+      "exercisePath": "tasks/get-item",
+      "sourceIds": [
+        "http-contract"
+      ],
+      "kind": "IMPLEMENTATION",
+      "ready": true
+    },
+    {
+      "id": "create-item",
+      "topicId": "http",
+      "title": "Utwórz zasób przez POST",
+      "difficulty": 2,
+      "estimatedMinutes": 12,
+      "exercisePath": "tasks/create-item",
+      "sourceIds": [
+        "http-contract"
+      ],
+      "kind": "IMPLEMENTATION",
+      "ready": true
+    },
+    {
+      "id": "update-item",
+      "topicId": "http",
+      "title": "Napraw aktualizację warunkową",
+      "difficulty": 4,
+      "estimatedMinutes": 15,
+      "exercisePath": "tasks/update-item",
+      "sourceIds": [
+        "conditional-update"
+      ],
+      "kind": "BUGFIX",
+      "ready": true
+    },
+    {
+      "id": "map-dto",
+      "topicId": "dto",
+      "title": "Zmapuj wejście na DTO odpowiedzi",
+      "difficulty": 1,
+      "estimatedMinutes": 8,
+      "exercisePath": "tasks/map-dto",
+      "sourceIds": [
+        "dto-input"
+      ],
+      "kind": "IMPLEMENTATION",
+      "ready": true
+    },
+    {
+      "id": "validate-input",
+      "topicId": "dto",
+      "title": "Waliduj wejście zamówienia",
+      "difficulty": 2,
+      "estimatedMinutes": 10,
+      "exercisePath": "tasks/validate-input",
+      "sourceIds": [
+        "dto-input"
+      ],
+      "kind": "IMPLEMENTATION",
+      "ready": true
+    },
+    {
+      "id": "missing-item",
+      "topicId": "errors",
+      "title": "Oddaj 404 i stabilny błąd JSON",
+      "difficulty": 1,
+      "estimatedMinutes": 8,
+      "exercisePath": "tasks/missing-item",
+      "sourceIds": [
+        "error-contract"
+      ],
+      "kind": "IMPLEMENTATION",
+      "ready": true
+    },
+    {
+      "id": "name-conflict",
+      "topicId": "errors",
+      "title": "Odrzuć konflikt bez zmiany danych",
+      "difficulty": 3,
+      "estimatedMinutes": 12,
+      "exercisePath": "tasks/name-conflict",
+      "sourceIds": [
+        "error-contract"
+      ],
+      "kind": "BUGFIX",
+      "ready": true
+    },
+    {
+      "id": "cors-preflight",
+      "topicId": "browser",
+      "title": "Skonfiguruj CORS dla jednego origin",
+      "difficulty": 2,
+      "estimatedMinutes": 10,
+      "exercisePath": "tasks/cors-preflight",
+      "sourceIds": [
+        "browser-collections"
+      ],
+      "kind": "BUGFIX",
+      "ready": true
+    },
+    {
+      "id": "filter-items",
+      "topicId": "browser",
+      "title": "Filtruj kolekcję bez mutowania danych",
+      "difficulty": 1,
+      "estimatedMinutes": 8,
+      "exercisePath": "tasks/filter-items",
+      "sourceIds": [
+        "browser-collections"
+      ],
+      "kind": "IMPLEMENTATION",
+      "ready": true
+    },
+    {
+      "id": "page-items",
+      "topicId": "browser",
+      "title": "Napraw granice i offset strony",
+      "difficulty": 3,
+      "estimatedMinutes": 12,
+      "exercisePath": "tasks/page-items",
+      "sourceIds": [
+        "browser-collections"
+      ],
+      "kind": "BUGFIX",
+      "ready": true
+    },
+    {
+      "id": "idempotent-create",
+      "topicId": "concurrency",
+      "title": "Powtórz POST bez podwójnego skutku",
+      "difficulty": 3,
+      "estimatedMinutes": 15,
+      "exercisePath": "tasks/idempotent-create",
+      "sourceIds": [
+        "idempotent-create"
+      ],
+      "kind": "IMPLEMENTATION",
+      "ready": true
+    },
+    {
+      "id": "conditional-delete",
+      "topicId": "concurrency",
+      "title": "Usuń zasób tylko z aktualnym ETag",
+      "difficulty": 5,
+      "estimatedMinutes": 15,
+      "exercisePath": "tasks/conditional-delete",
+      "sourceIds": [
+        "conditional-delete"
+      ],
+      "kind": "BUGFIX",
+      "ready": true
+    }
+  ]
+}

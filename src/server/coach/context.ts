@@ -16,6 +16,7 @@ export const CONTEXT_DOCUMENT_BYTES = 262144;
 export const ALLOWED_PROPOSAL_KINDS = ['RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'] as const;
 export type EditorRequest = SourceRequest & { path: string; documentVersion: number };
 export interface CoachContext {
+  sprint?: import("../sprint/sprintFacts").SprintCoachContext;
   locale?: import("../../shared/durable-project").Locale;
   durableProject?: {projectId:string;rules:string[];notes:string[];transitions:unknown[];observations:unknown[]};
   availableSnapshots?: {snapshotId:string;label:string;workspaceVersion:number;paths:string[]}[];

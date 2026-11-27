@@ -116,6 +116,74 @@ Po lewej są cztery zakładki: **Pliki projektu** (domyślna), **Zadanie**, **Cz
 [Szczegóły projektów, reguł i natywnego resume](docs/projects-native-locale-20261114.md).
 To instrukcja obsługi kandydata, nie deklaracja zakończenia odbioru LIVE.
 
+## Sprint REST / Spring — Banc Mentor (gałąź feature)
+
+1. Użyj gałęzi `feature/adaptive-interview-sprint`. Wymagany jest profil
+   **java-maven-21** w Dockerze; prepare i start wykonaj według
+   [istniejącej instrukcji](docs/windows-polyglot.md). Przy już przygotowanym
+   profilu użyj jego konfiguracji, bez kolejnego prepare. Nie instaluj JDK/Mavena
+   na hoście. Operator kandydata używa **http://127.0.0.1:18130/**; ten adres
+   nie zastępuje domyślnego portu8080 ani istniejącej instancji18120.
+2. Przed startem aplikacji ustaw `"character": "banc-mentor"` w
+   `paircoach.config.json`; profil zawiera własny skill `lesson-feedback`.
+   Pozostała konfiguracja trenera nie zmienia się. AI wymaga dotychczasowej
+   konfiguracji dostawcy i jawnej zgody w ustawieniach ćwiczenia; ręczna nauka
+   działa również bez tej zgody.
+3. **Utwórz projekt** w nowym, własnym folderze → **Zadanie** → **Sprint nauki**.
+   Wybierz poziom startowy, minuty i co najmniej jeden temat, następnie
+   **Rozpocznij sprint**. Sprint sam instaluje wybrane ćwiczenie w tym projekcie.
+   Edytuj i poczekaj na ACK zapisu. W **Środowisko** poczekaj na rzeczywiste
+   **Gotowy (READY)** profilu, następnie wybierz **Uruchom testy / Run Tests**.
+   Zamierzony FAIL startera jest początkiem zadania, nie oceną umiejętności.
+   HTTP Main / **Uruchom program** wymaga osobno jawnego przygotowania
+   instalacyjnego mostu HTTP NAT i zgodnego potwierdzenia silnika; demo18130
+   tego nie przygotowuje. Gotowość testów nie oznacza gotowości HTTP Main.
+4. **Dalej / Next** i **Łatwiejsze / Easier** wybierasz ręcznie: wynik testu
+   nie przełącza zadania automatycznie. Powrót do wcześniejszego zadania
+   zachowuje własny kod i historię; deklaracja „umiem” nie zastępuje PASSED.
+5. Zachowaj cały folder projektu: `NAZWA.paircoding.json`, kod w
+   `sprint-rest-spring-v1/tasks/<id>/` i stan/postęp w
+   `.pairCoding/codex/state.json`. Po ponownym otwarciu tego samego pliku
+   projektu wznów wstrzymaną pracę. **Zakończ** utrwala podsumowanie; panel
+   **Raport** pokazuje wynik i poprzednie raporty, zapisane lokalnie pod
+   `.pairCoding/codex/reports/<sessionId>/`. Dane te mogą zawierać Twój kod/czat;
+   nie publikuj ich razem z aplikacją.
+
+Materiały `learning-packs/rest-spring/` są **autorskim opracowaniem PairCoach**:
+12 ćwiczeń / 5 tematów, nie import książki użytkownika. GUI dopuszcza wyłącznie
+zadania oznaczone jako sprawdzone HTTP; referencje nie trafiają do ćwiczenia/AI.
+**Wynik odbioru funkcji (2026-11-15):** przetestowany kod
+`d072783a1e59c8ac52e6752e2d78ad538bd6fbfe`, instancja operatora
+**http://127.0.0.1:18130/** (Ubuntu/WSL). Typecheck/build PASS;
+**MATERIAL12/12**: startery celowo FAIL, referencje PASS na tych samych testach HTTP.
+Pełny **TEST202 PASS, 190,675 s**: 15 kontroli GUI, trzy rzeczywiste Run w tym
+samym przygotowanym obrazie, edycja/ACK, A→B→A z zachowaniem kodu i historii,
+rzeczywisty Codex z bieżącym materiałem, reload i lokalny raport A+B.
+ZIP tej rewizji sprawdzono bajtowo względem Git/manifestu (809 plików,
+12 kompletów ćwiczeń i skill Banc, bez prywatnego stanu); 10 testów z rozpakowanej
+paczki PASS. To odbiór tej funkcji na gałęzi feature, nie pełnego Zadania 9.
+
+**Ograniczenia pozostają jawne:** podczas Finish wystąpił banner
+`WORKSPACE_BUSY` / HTTP409 zapisu preferencji; raport A+B powstał poprawnie,
+lecz GUI nie jest bezbłędne. Niezależny finish: **13 PASS / 2 FAIL** — istniejące
+fixtures przełączenia folderu nie tworzą wymaganego trwałego projektu (test i guard
+identyczne względem bazy Task2 `2e0e52f`; wykonanie na bazie NOT_RUN).
+Końcowe asercje tych dwóch legacy testów nie zostały osiągnięte.
+Osobny nowy `tests/sprint/late-snapshots.test.ts` na rewizji
+`824d1fa8cb5b2e83842e83178b4672ad6e9a9c40`: **2 PASS / exit0 / 4,080 s**
+(jedno wykonanie Node na Linux). Rzeczywisty trwały projekt, HTTP/WS i
+`LiveBackend.sprintAction(harder)` A→B: opóźniony sukces/błąd transportu GET A
+nie publikuje stanu ani nie przenosi cache/błędu do B; bieżący GET B działa.
+To dowód tej wąskiej granicy, nie naprawa legacy fixtures ani pełny suite.
+Produkt/config/materiały pozostają identyczne z przetestowanym kodem d072783;
+nowy test i końcowe README nie wymagają powtórzenia GUI/build/12HTTP.
+TEST201: pierwotnie **14 PASS / 1 FAIL środowiska** (brak domyślnego Chromium);
+ten jeden przypadek osobno **1 PASS** z istniejącym Chromium i bibliotekami,
+bez zmiany testu. Opening/currentness **31 PASS**, AC-103 **66 PASS**.
+Pierwotny pełny GUI na starszej rewizji pozostaje INCOMPLETE; późniejszy PASS
+go nie nadpisuje. Pełna bramka jakości nadal **audit BLOCKED / claim REJECTED**;
+pełnego `npm test` ani natywnego Windows nie zweryfikowano w tym odbiorze.
+
 ## Trener AI i folder zadania
 
 Po skonfigurowaniu dostawcy AI asysta jest domyślnie włączona w nowych ćwiczeniach. W **Ustawieniach AI** możesz wyłączyć wysyłanie wiadomości i dozwolonego kontekstu ćwiczenia do dostawcy.
