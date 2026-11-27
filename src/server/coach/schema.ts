@@ -40,6 +40,7 @@ export const COACH_DECISION_SCHEMA: Schema = {
 export const COACH_CHAT_SCHEMA: Schema = {
   oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch => branch.properties?.kind.const !== 'SILENT'),
 };
+export const COACH_EDITOR_EDIT_SCHEMA = COACH_DECISION_SCHEMA.oneOf!.find(branch => branch.properties?.kind.const === 'EDIT')!;
 
 // Reuse the project's established JSON Schema engine; do not coerce or strip fields.
 const validate = new Ajv2020({ strict: false, coerceTypes: false, removeAdditional: false }).compile(COACH_DECISION_SCHEMA);

@@ -157,7 +157,7 @@ test('TEST-010 veto between two real disk steps prevents any remaining old step'
     actor: 'COACH', path: 'main.py', baseVersion: first.version, content: 'forbidden-old-epoch' }));
 });
 
-test('edit-triggered hint past the end of a line reaches chat without failing the provider', async t => {
+test('edit-triggered hint past the end of a line reaches the editor without failing the provider', async t => {
   const f = fixture(t, { name: 'injected', decide: async context => {
     const document = context.documents.find(doc => doc.path === 'main.py')!;
     return { kind: 'HINT', severity: 'WARNING', text: 'Check the expression.', path: document.path,
@@ -166,10 +166,12 @@ test('edit-triggered hint past the end of a line reaches chat without failing th
   } });
   const content = '\n'.repeat(10) + ' '.repeat(8) + 'x'.repeat(52) + '\n';
   f.studentWrite(content);
-  await until(() => f.events.some(event => event.type === 'CHAT_REPLY'));
-  assert.deepEqual(f.events.find(event => event.type === 'CHAT_REPLY')?.payload,
-    { replyTo: null, text: 'Check the expression.' });
-  assert.equal(f.events.some(event => ['COACH_POINTER', 'COACH_HINT_BUBBLE', 'ERROR'].includes(event.type)), false);
+  await until(() => f.events.some(event => event.type === 'COACH_HINT_BUBBLE'));
+  const bubble = f.events.find(event => event.type === 'COACH_HINT_BUBBLE')!.payload;
+  assert.equal(bubble.text, 'Check the expression.');
+  assert.equal(bubble.path, 'main.py');
+  assert.equal(bubble.range.startLine, 11);
+  assert.equal(f.events.some(event => ['COACH_POINTER', 'CHAT_REPLY', 'ERROR'].includes(event.type)), false);
   assert.equal(f.session.state.aiStatus, 'READY');
   assert.equal(f.session.state.writeOwner, 'STUDENT');
   assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), content);
@@ -419,9 +421,11 @@ test('regression: current CHAT replyTo survives edit; completed request is not r
   await until(() => f.events.some(event => event.type === 'CHAT_REPLY'));
   assert.deepEqual(f.events.filter(event => event.type === 'CHAT_REPLY').map(event => event.payload),
     [{ replyTo: 'reply-current', text: 'current answer' }]);
+  f.session.state.activeFilePath = 'main.py';
   f.studentWrite('value = 3\n');
-  await until(() => f.events.filter(event => event.type === 'CHAT_REPLY').length === 2);
-  assert.equal(f.events.filter(event => event.type === 'CHAT_REPLY')[1].payload.replyTo, null);
+  await until(() => f.events.some(event => event.type === 'COACH_HINT_BUBBLE'));
+  assert.equal(f.events.filter(event => event.type === 'CHAT_REPLY').length, 1);
+  assert.equal(f.events.find(event => event.type === 'COACH_HINT_BUBBLE')?.payload.text,'current answer');
 });
 
 test('regression: a newer CHAT supersedes old authorization even across an edit', async t => {

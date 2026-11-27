@@ -7,7 +7,7 @@ import { viewOffsets } from './EditorView';
 import { AppError } from './errors';
 import { buildContext, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, matchesContextPattern, redactSecrets } from './coach/context';
 import type { CoachContext, EditorRequest } from './coach/context';
-import { committedEditorRequest } from './coach/editorRequest';
+import { commentInsertion, committedEditorRequest } from './coach/editorRequest';
 import { applyTextEdit } from './coach/edits';
 import { CoachResponseRejected, hasDirectMuteRequest } from './coach/authorization';
 import { parseCoachDecision } from './coach/schema';
@@ -125,9 +125,9 @@ export class CoachAdapter {
         workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) {
       const previous = this.editorRequest?.path === path ? this.editorRequest.text : undefined;
       const safe = redactSecrets(content, this.sensitive);
-      const text = Buffer.byteLength(safe, 'utf8') <= CONTEXT_DOCUMENT_BYTES
+      const request = Buffer.byteLength(safe, 'utf8') <= CONTEXT_DOCUMENT_BYTES
         ? committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, /\.py$/i.test(path)) : undefined;
-      if (text) this.editorRequest = { path, documentVersion: version, text };
+      if (request) this.editorRequest = { ...request, path, documentVersion: version };
       else if (previous !== undefined) this.editorRequest = undefined;
     }
     this.trigger('EDIT');
@@ -214,7 +214,7 @@ export class CoachAdapter {
           this.editorRequest = undefined;
           return;
         }
-        context.editorRequest = { path, documentVersion, text };
+        context.editorRequest = { ...pending.editorRequest };
         context.allowedProposalKinds = [];
       }
       const fingerprint = pending.reason === 'CHAT' && pending.message
@@ -281,14 +281,35 @@ export class CoachAdapter {
 
   private async applyDecision(decision: CoachDecision, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
     if (pending.editorRequest) {
-      if (decision.kind !== 'REPLY' || !decision.text.trim()) throw new CoachResponseRejected('READ_ONLY');
-      this.replyToChat(decision.text.trim(), pending);
-      this.editorRequest = undefined;
+      const request = pending.editorRequest;
+      try {
+        if (request.intent === 'EDIT') {
+          if (decision.kind !== 'EDIT' || decision.path !== request.path || decision.documentVersion !== request.documentVersion)
+            throw new CoachResponseRejected('EDITOR_SCOPE');
+          await this.executePlan(decision, context, generation, signal, request);
+        } else {
+          if (decision.kind !== 'REPLY' || !decision.text.trim()) throw new CoachResponseRejected('EDITOR_SCOPE');
+          const document = context.documents.find(doc => doc.path === request.path && doc.version === request.documentVersion)!;
+          if (request.intent === 'HINT') {
+            this.inlineHint(decision.text, document, request.line);
+          } else {
+            const step = commentInsertion(document.content, request, /\.py$/i.test(request.path), decision.text);
+            const purpose = context.locale === 'en' ? 'Add a comment' : 'Dopisanie komentarza';
+            await this.executePlan({ kind: 'EDIT', purpose, path: request.path, documentVersion: request.documentVersion,
+              workspaceVersion: context.workspaceVersion, steps: [step] }, context, generation, signal, request);
+          }
+        }
+      } finally {
+        if (this.editorRequest === request && generation === this.generation) this.editorRequest = undefined;
+      }
       return;
     }
     switch (decision.kind) {
       case 'SILENT': return;
-      case 'REPLY': return this.replyToChat(decision.text, pending);
+      case 'REPLY':
+        if (pending.reason === 'EDIT') return this.inlineHint(decision.text, context.documents.find(doc => doc.path === context.activeFilePath),
+          context.view?.cursor?.line ?? 1);
+        return this.replyToChat(decision.text, pending);
       case 'HINT': {
         const evidence = new Set(context.allowedEvidenceIds ?? []);
         if (decision.evidenceIds.some(id => !evidence.has(id))) throw new CoachResponseRejected('EVIDENCE');
@@ -305,6 +326,7 @@ export class CoachAdapter {
               if (!(error instanceof AppError) || error.code !== 'INVALID_VIEW') throw error;
               // Keep a valid hint's text without pointing at invalid coordinates.
               this.clearPointer();
+              if (pending.reason === 'EDIT') return this.inlineHint(decision.text, document, decision.range.startLine);
               return this.replyToChat(decision.text, pending);
             }
           }
@@ -318,7 +340,8 @@ export class CoachAdapter {
           this.options.emit('COACH_POINTER', { id, path: decision.path, documentVersion: decision.documentVersion, range: decision.range, clear: false });
         }
         const { kind: _, showPointer: __, ...hint } = decision;
-        this.options.emit('COACH_HINT_BUBBLE', { id, ...hint, text: redactSecrets(hint.text, this.sensitive) });
+        this.options.emit('COACH_HINT_BUBBLE', { id, ...hint, text: redactSecrets(hint.text, this.sensitive),
+          ...(pending.reason === 'EDIT' ? { source: 'EDITOR_REQUEST' } : {}) });
         this.rememberReply(redactSecrets(hint.text, this.sensitive));
         await this.remember(decision.kind, decision.path, generation, signal);
         return;
@@ -345,9 +368,19 @@ export class CoachAdapter {
 
   private replyToChat(text: string, pending: Pending): void {
     const redacted = redactSecrets(text, this.sensitive);
-    const safeText = pending.editorRequest ? Array.from(redacted).slice(0, 1200).join('') : redacted;
-    this.options.emit('CHAT_REPLY', { replyTo: pending.message?.messageId ?? null, text: safeText,
-      ...(pending.editorRequest ? { source: 'EDITOR_REQUEST' } : {}) });
+    this.options.emit('CHAT_REPLY', { replyTo: pending.message?.messageId ?? null, text: redacted });
+    this.rememberReply(redacted);
+  }
+
+  private inlineHint(text: string, document: CoachContext['documents'][number] | undefined, line: number): void {
+    if (!document) return;
+    const safeText = Array.from(redactSecrets(text, this.sensitive).trim()).slice(0, 400).join('');
+    if (!safeText) return;
+    const anchor = Math.min(line, document.content.split('\n').length);
+    this.clearPointer();
+    this.options.emit('COACH_HINT_BUBBLE', { id: randomUUID(), severity: 'NEUTRAL', text: safeText,
+      source: 'EDITOR_REQUEST', path: document.path, documentVersion: document.version, evidenceIds: [],
+      range: { startLine: anchor, startColumn: 1, endLine: anchor, endColumn: 1 } });
     this.rememberReply(safeText);
   }
 
@@ -356,8 +389,10 @@ export class CoachAdapter {
     if (this.messages.length > 20) this.messages.shift();
   }
 
-  private async executePlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext, generation: number, signal: AbortSignal): Promise<void> {
+  private async executePlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext, generation: number, signal: AbortSignal,
+    request?: EditorRequest): Promise<void> {
     const { workspace, session, gate, emit } = this.options;
+    if (request && session.getSession().activeFilePath !== request.path) return;
     if (!isCoachWriteAllowed(plan.path, workspace.settings) || !context.documents.some(doc => doc.path === plan.path) ||
       plan.workspaceVersion !== workspace.workspaceVersion || plan.workspaceVersion !== context.workspaceVersion) throw new Error('STALE_OR_FORBIDDEN_PLAN');
     let document = workspace.getDocument(plan.path);
@@ -375,6 +410,7 @@ export class CoachAdapter {
     const ready = this.waitReady(requestId, plan.workspaceVersion, signal);
     emit('CONTROL_PREPARE', { requestId, purpose: redactSecrets(plan.purpose, this.sensitive), path: plan.path, basedOnWorkspaceVersion: plan.workspaceVersion });
     if (!await ready || signal.aborted || !this.allowed() || workspace.workspaceVersion !== plan.workspaceVersion ||
+      (request && session.getSession().activeFilePath !== request.path) ||
       session.getSession().controlEpoch !== context.controlEpoch || workspace.getDocument(plan.path).version !== plan.documentVersion) return;
     const id = randomUUID();
     const epoch = session.acquireCoach(id);
@@ -389,6 +425,7 @@ export class CoachAdapter {
         const state = session.getSession();
         if (Date.now() >= deadline || state.controlEpoch !== epoch || state.interventionId !== id ||
           state.writeOwner !== 'COACH' || state.presence !== 'FOCUSED' || !workspace.settings.aiConsent ||
+          (request && state.activeFilePath !== request.path) ||
           session.leaseClientId !== lease || !isCoachWriteAllowed(plan.path, workspace.settings)) throw new Error('CONTROL_REVOKED');
         const content = applyTextEdit(document.content, step);
         const baseVersion = document.version;

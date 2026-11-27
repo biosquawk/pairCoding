@@ -313,14 +313,6 @@ export default function App() {
     setIsBottomCollapsed(false);
   };
 
-  const lastReply = state.chatEntries.at(-1);
-  const liveEditorReplyId = lastReply?.source === 'EDITOR_REQUEST' ? lastReply.id : undefined;
-  useEffect(() => {
-    // Use chat for the actual text, even when there is no valid editor anchor.
-    // Do not focus its input, replace the active file, or reopen for history.
-    if (liveEditorReplyId) setSidebarTab('chat');
-  }, [liveEditorReplyId]);
-
   const taskFile = state.files.find((f) => f.path === state.scenario.taskFilePath);
   const taskMarkdownContent = taskFile?.loaded === false && !state.taskReadError ? t('Wczytywanie zadania…') : taskFile?.content ?? t('Treść zadania nie została znaleziona.');
 

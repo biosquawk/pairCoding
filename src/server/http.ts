@@ -156,7 +156,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if (lastRun.finishedAt) facts.push({type:'RUN',run:clone(lastRun)});
     }
     if (type==='SESSION_REPORT') report = clone(payload as Report);
-    if (type==='CHAT_REPLY' || type==='COACH_HINT_BUBBLE' || type==='ACTION_PROPOSAL') { chat.push({messageId:type==='COACH_HINT_BUBBLE'?(payload as {id:string}).id:message.messageId,author:'COACH',text:type==='ACTION_PROPOSAL'?(payload as Proposal).questionText:(payload as {text:string}).text,createdAt:(payload as {createdAt?:string}).createdAt??new Date().toISOString(),locale});if(!durable)chat=chat.slice(-100); persistProject(); }
+    const chatHint = type==='COACH_HINT_BUBBLE' && (payload as {source?:string}).source!=='EDITOR_REQUEST';
+    if (type==='CHAT_REPLY' || chatHint || type==='ACTION_PROPOSAL') { chat.push({messageId:chatHint?(payload as {id:string}).id:message.messageId,author:'COACH',text:type==='ACTION_PROPOSAL'?(payload as Proposal).questionText:(payload as {text:string}).text,createdAt:(payload as {createdAt?:string}).createdAt??new Date().toISOString(),locale});if(!durable)chat=chat.slice(-100); persistProject(); }
     for (const [ws,p] of peers) if (p.authenticated && ws.readyState===WebSocket.OPEN) {
       if (ws.bufferedAmount > 8*1024*1024) { ws.close(1013,'Slow consumer'); continue; }
       ws.send(encoded);
@@ -1051,7 +1052,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           await admittedGate.writeAsync(input,assertPeerCurrent,(document,previousContent)=>{
             receipt={messageId:receiptId,payload:{replyTo:command.messageId,status:'OK',documentVersion:document.version,
               workspaceVersion:workspace.workspaceVersion,controlEpoch:session.state.controlEpoch,error:null}};
-            // ACK and the read-only observer share the original ledger transaction.
+            // ACK and the request observer share the original ledger transaction.
             // A duplicate or rejected write can never deliver an editor request.
             if(startup===admitted&&!closing)emit('ACK',receipt.payload,receipt.messageId);
             if(startup!==admitted||closing||transitioning||!peer.authenticated||

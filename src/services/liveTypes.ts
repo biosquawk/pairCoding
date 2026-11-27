@@ -34,7 +34,7 @@ export interface ServerPayloads {
   COACH_STEP_EDIT: { stepId: string; interventionId: string; controlEpoch: number; path: string; baseVersion: number; version: number; workspaceVersion: number; range: Wire.Range; textBlock: string; contentHash: string };
   EXTERNAL_FILE_SYNC: { operation: 'CREATED' | 'UPDATED' | 'DELETED'; path: string; version: number; workspaceVersion: number; document: Wire.Document | null };
   COACH_POINTER: { id: string; path: string; documentVersion: number; range: Wire.Range | null; clear: boolean };
-  COACH_HINT_BUBBLE: { locale?: import('../shared/durable-project').Locale;createdAt?:string; id: string; severity: 'POSITIVE' | 'NEUTRAL' | 'WARNING'; text: string; path: string | null; documentVersion: number | null; range: Wire.Range | null; evidenceIds: string[] };
+  COACH_HINT_BUBBLE: { source?: 'EDITOR_REQUEST'; locale?: import('../shared/durable-project').Locale;createdAt?:string; id: string; severity: 'POSITIVE' | 'NEUTRAL' | 'WARNING'; text: string; path: string | null; documentVersion: number | null; range: Wire.Range | null; evidenceIds: string[] };
   ACTION_PROPOSAL: Wire.Proposal;
   CHAT_REPLY: { source?: 'EDITOR_REQUEST'; locale?: import('../shared/durable-project').Locale; createdAt?:string; replyTo: string | null; text: string };
   RUN_OUTPUT: { runId: string; outputSeq: number; stream: 'STDOUT' | 'STDERR'; chunk: string };

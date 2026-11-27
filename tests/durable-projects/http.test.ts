@@ -84,7 +84,7 @@ test('authenticated HTTP chat returns complete durable history across close and 
  await f.restart();assert.equal((await f.request('GET','/api/session/chat')).status,409);await f.command('open',{projectFile:file});assert.deepEqual(await read(),original);
 });
 
-const editReply=(m:any)=>m.type==='CHAT_REPLY'&&m.payload.source==='EDITOR_REQUEST';
+const editReply=(m:any)=>m.type==='COACH_HINT_BUBBLE'&&m.payload.source==='EDITOR_REQUEST';
 const noWriteEffect=(m:any)=>['CONTROL_PREPARE','COACH_STEP_EDIT','ACTION_PROPOSAL','COACH_POINTER'].includes(m.type);
 async function saveEdit(f:Awaited<ReturnType<typeof fixture>>,content:string, path='main.js', baseVersion?:number, messageId?:string) {
  const doc=(await f.request('GET','/api/file?path='+path)).body;
@@ -101,7 +101,7 @@ async function until(check:()=>boolean) {
  assert.ok(check(),'provider state reached before deadline');
 }
 
-test('committed editor request survives another save, blur and different file view; durable reply precedes separate selected CHAT',async t=>{
+test('committed editor question survives another save and blur; inline hint stays separate from durable CHAT',async t=>{
  const calls:Parameters<CoachProvider['decide']>[0][]=[];
  const f=await fixture(t,{name:'controlled',async decide(c){
   calls.push(c);
@@ -134,10 +134,11 @@ test('committed editor request survives another save, blur and different file vi
  await presence(f,'FOCUSED');
  const reply=await f.wait(editReply);assert.ok(validateV2WireShape('ServerMessage',reply));
  assert.ok(reply.seq>later.ack.seq);
- assert.equal(reply.payload.replyTo,null);
+ assert.equal(reply.payload.path,'main.js');
+ assert.equal(reply.payload.range.startLine,2);
  assert.equal(reply.payload.text,'Use a separate guard before indexing.');
  const editor=calls.find(c=>c.editorRequest)!;
- assert.deepEqual(editor.editorRequest,{path:'main.js',documentVersion:later.ack.payload.documentVersion,text:'Could you explain why lookup fails?'});
+ assert.deepEqual(editor.editorRequest,{path:'main.js',documentVersion:later.ack.payload.documentVersion,text:'Could you explain why lookup fails?',line:2,intent:'HINT'});
  assert.deepEqual(editor.messages,[]);
  assert.deepEqual(editor.allowedProposalKinds,[]);
  assert.equal(editor.view,null,'never attach another file selection to the request');
@@ -153,9 +154,50 @@ test('committed editor request survives another save, blur and different file vi
  await f.command('close'); await f.command('open',{projectFile});
  const restored=(await f.connect()).payload.chat;
  assert.deepEqual(restored.map((m:any)=>[m.author,m.text]),[
-  ['COACH',reply.payload.text],['STUDENT','Which word did I select?'],['COACH',chat.payload.text],
+  ['STUDENT','Which word did I select?'],['COACH',chat.payload.text],
  ]);
  assert.equal(fs.readFileSync(path.join(f.A,'main.js'),'utf8'),content);
+});
+
+test('student request for a comment commits below the originating line through WriteGate and never sends chat',async t=>{
+ const question='TODO? jestes???? napisz komentarz co dalej to napisz linia nizej!!';
+ const comment='Sprawdź warunek dla pierwszej wartości.';
+ const f=await fixture(t,{name:'controlled',async decide(c){
+  if(c.editorRequest?.intent==='COMMENT')return {kind:'REPLY',text:comment};
+  return {kind:'SILENT',reason:'ordinary'};
+ }});
+ await f.command('create',{directory:f.P,name:'Direct editor comment'});await f.exercise(f.A);
+ const viewed=f.send('VIEW_CHANGED',{path:'main.js',documentVersion:1,cursor:{line:1,column:1},selection:null});
+ assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===viewed)).payload.status,'OK');
+ const content='function check() {\n    return "'+question+'";\n}\n';
+ const save=await saveEdit(f,content);assert.equal(save.ack.payload.status,'OK');
+ const prepare=await f.wait(m=>m.type==='CONTROL_PREPARE');
+ assert.ok(prepare.seq>save.ack.seq);
+ assert.equal(fs.readFileSync(path.join(f.A,'main.js'),'utf8'),content);
+ f.send('CONTROL_READY',{requestId:prepare.payload.requestId,workspaceVersion:prepare.payload.basedOnWorkspaceVersion,ready:true});
+ const step=await f.wait(m=>m.type==='COACH_STEP_EDIT');
+ assert.ok(validateV2WireShape('ServerMessage',step));
+ assert.equal(step.payload.baseVersion,save.ack.payload.documentVersion);
+ assert.equal(step.payload.textBlock,'\n    // '+comment);
+ assert.equal(step.payload.range.startLine,2);
+ assert.equal(fs.readFileSync(path.join(f.A,'main.js'),'utf8'),content.replace(';\n',';\n    // '+comment+'\n'));
+ f.send('STEP_RENDERED',{stepId:step.payload.stepId,interventionId:step.payload.interventionId,documentVersion:step.payload.version});
+ await until(()=>f.app.session.state.writeOwner==='STUDENT');
+ assert.equal(f.frames.some(m=>m.type==='CHAT_REPLY'),false);
+ assert.deepEqual((await f.request('GET','/api/session/chat')).body,[]);
+});
+
+test('a code edit request cannot redirect its plan to a different file',async t=>{
+ const f=await fixture(t,{name:'controlled',async decide(c){
+  if(c.editorRequest?.intent!=='EDIT')return {kind:'SILENT',reason:'ordinary'};
+  return {kind:'EDIT',purpose:'attempt',path:'other.js',documentVersion:1,workspaceVersion:c.workspaceVersion,
+   steps:[{range:{startLine:1,startColumn:1,endLine:1,endColumn:1},textBlock:'UNAUTHORIZED'}]};
+ }});
+ await f.command('create',{directory:f.P,name:'Scoped inline edit'});await f.exercise(f.A);
+ const save=await saveEdit(f,'// Popraw operator porównania.\n');assert.equal(save.ack.payload.status,'OK');
+ await f.wait(m=>m.type==='ERROR'&&m.payload.code==='COACH_RESPONSE_REJECTED');
+ assert.equal(f.frames.some(noWriteEffect),false);
+ assert.equal(fs.readFileSync(path.join(f.A,'other.js'),'utf8'),"const other = 'A';\n");
 });
 
 test('focus refresh cannot publish a late editor reply, and same question can retry with current version',async t=>{

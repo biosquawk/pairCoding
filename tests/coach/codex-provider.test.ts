@@ -310,19 +310,19 @@ test('editor autosave uses a reply-only Codex turn, appears in LiveBackend chat 
   live.saveFileContent('main.py',content);
   live.updateEditorView({projectId:app.workspace.projectId,path:'main.py',content,cursor:{line:2,column:5},
     selection:{startLine:2,startColumn:5,endLine:2,endColumn:11}});
-  await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.source,'EDITOR_REQUEST'));
-  assert.deepEqual(live.getState().chatEntries.map(entry=>entry.message),['Check the bounds before indexing.']);
+  await until(async()=>assert.equal(live.getState().activeHintBubble?.text,'Check the bounds before indexing.'));
+  assert.deepEqual(live.getState().chatEntries,[]);
   assert.equal(live.getState().pendingPaths.length,0);assert.equal(await fs.readFile(path.join(f.rootPath,'main.py'),'utf8'),content);
   const first=await f.read();
   assert.equal(first.argv.includes('resume'),false);
   assert.deepEqual(first.schema.required,['decision']);assert.deepEqual(first.schema.properties.decision.properties.kind,{const:'REPLY',type:'string'});
   assert.match(first.input.split('\n{')[0],/Tylko w tej turze/);
   const projection=JSON.parse(first.input.slice(first.input.indexOf('\n{')+1));
-  assert.deepEqual(Object.keys(projection.editorRequest).sort(),['documentVersion','path','text']);
+  assert.deepEqual(Object.keys(projection.editorRequest).sort(),['documentVersion','intent','line','path','text']);
+  assert.equal(projection.editorRequest.intent,'HINT');
   assert.equal(projection.editorRequest.text,'Please give me a brief hint.');
   assert.equal(await live.sendChatMessage('Which line indexes the collection?'),true,live.getState().connectionError??undefined);
   await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.message,'Distinct chat answer.'));
-  assert.equal(live.getState().chatEntries.at(-1)?.source,undefined);
   const second=await f.read();
   assert.deepEqual(second.argv.slice(-3),['resume',thread,'-']);
   assert.deepEqual(second.schema.required,['decision','memoryNote']);
@@ -339,6 +339,6 @@ for(const [label,decision,memory,reason] of [
 ] as const)test('Codex rejects '+label+' even from a child that ignores its schema',async t=>{
   const f=await fake(t,`emit({type:'item.completed',item:{type:'agent_message',text:${JSON.stringify(JSON.stringify({decision,...(memory?{memoryNote:'do not persist'}:{})}))}}});emit({type:'turn.completed'});`);
   const turn:CoachContext={...context,trigger:{reason,messageId:reason==='CHAT'?'student-1':null},
-    ...(reason==='EDITOR_REQUEST'?{editorRequest:{path:'main.py',documentVersion:2,text:'How should I proceed?'}}:{})};
+    ...(reason==='EDITOR_REQUEST'?{editorRequest:{path:'main.py',documentVersion:2,text:'How should I proceed?',line:1,intent:'HINT'}}:{})};
   await assert.rejects(f.provider.decide(turn,new AbortController().signal),{message:'COACH_CODEX_INVALID_RESPONSE'});
 });

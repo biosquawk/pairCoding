@@ -3603,6 +3603,10 @@
                 },
                 "minItems": 0,
                 "maxItems": 20
+              },
+              "source": {
+                "type": "string",
+                "const": "EDITOR_REQUEST"
               }
             },
             "required": [

@@ -1,37 +1,70 @@
-/** Recognize a small PL/EN help vocabulary in comments and literals, not arbitrary
- * prose/code, question marks, or TODO alone. This is a read-only signal, never auth. */
+/** Classify a request newly entered in a source comment or literal. WriteGate
+ * still authorizes every edit against the active file and committed versions. */
 const action = /(?:^|[\s,:.!?])(?:napisz|dopisz|dodaj|wstaw|wyjaśnij|wyjasnij|wytłumacz|wytlumacz|podpowiedz|pokaż|pokaz|pomóż|pomoz|explain|suggest|write|add|help me|show me|what next)(?=\s|[,.!?]|$)/iu;
 const topic = /(?:^|[^\p{L}])(?:komentarz\p{L}*|comment\p{L}*|lini\p{L}*|line|dlaczego|why|jak|how|co (?:\p{L}{2,}[ćc] )?dalej|what next|next step|nast[eę]pn\p{L}*|wyjaśnieni\p{L}*|obja[sś]nieni\p{L}*|podpowiedź|podpowiedzi\p{L}*|wskaz[oó]wk\p{L}*|deklaracj\p{L}*|this|temu|ten|tutaj|kod\p{L}*|code|przykład\p{L}*|example|metod\p{L}*|funkcj\p{L}*|function|method)(?!\p{L})/iu;
 const polite = /(?:^|[\s,:.!?])(?:czy (?:możesz|mozesz|mógłbyś|moglbys|mogłabyś|moglabys) (?:wyja[sś]ni[ćc]|wyt[łl]umaczy[ćc]|podpowiedzie[ćc]|pokaza[ćc]|pom[oó]c|(?:do|na)pisa[ćc]|doda[ćc])|prosz[ęe] o (?:\p{L}+ )?(?:wskaz[oó]wk[ęe]|pomoc|podpowied[źz]|wyja[sś]nienie|obja[sś]nienie)|please (?:give|offer) (?:me )?a (?:\p{L}+ )?hint)(?=\s|[,.!?]|$)/iu;
 const question = /(?:^|[\s,:.!?])(?:(?:co (?:mam zrobi[ćc]|dalej)|jak (?:mam|mog[ęe]|to|dzia[łl]a|\p{L}{2,}ć)|dlaczego),?|how (?:do i|can i|should i|does|would)|what (?:should i|do i|is the next)|why (?:does|is|did))\s+[^?]+\?/iu;
 const nextStep = /^(?:co (?:\p{L}{2,}[ćc] )?dalej(?:,?\s+[^?]+)?|what(?:'s| is) next)\s*\?+$/iu;
+const commentAction = /(?:^|[\s,:.!?])(?:napisz|dopisz|dodaj|wstaw|umieść|write|add|insert)\s+(?:(?:mi|proszę|krótk\p{L}*|zwięz\p{L}*|jeden|me|a|an|one|short|brief|new)\s+){0,4}(?:komentarz|comment)(?![\p{L}])/iu;
+const editAction = /(?:^|[\s,:.!?])(?:(?:zmie[ńn]|popraw|zamie[ńn]|uzupełnij|przepisz|zaimplementuj|change|fix|replace|rewrite|implement)\s|(?:napisz|dopisz|dodaj|wstaw|write|add|insert)\s+(?:(?:mi|proszę|a|an|the|new)\s+){0,3}(?:kod|metod[ęe]|funkcj[ęe]|warunek|code|method|function|condition)(?!\p{L}))/iu;
+const editTarget = /(?:^|[^\p{L}])(?:operator\p{L}*|return|warun\p{L}*|zmienn\p{L}*|nazw\p{L}*|condition|variable|comparison|identifier)(?!\p{L})/iu;
+const negatedEdit = /(?:^|[\s,:.!?])(?:nie\s+(?:pisz|dopisuj|dodawaj|zmieniaj|poprawiaj|wstawiaj)|(?:do not|don't)\s+(?:write|add|insert|change|fix|replace|edit))\b/iu;
 
-function candidates(source: string, python: boolean): Set<string> {
-  const result = new Set<string>();
+export type SourceRequest = { text: string; line: number; intent: 'COMMENT' | 'EDIT' | 'HINT' };
+
+function candidates(source: string, python: boolean): Map<string, SourceRequest> {
+  const result = new Map<string, SourceRequest>();
   // Walk each delimited span once. Backslash escapes inside literals cannot
   // start a second request; don't interpret operators such as ?: as questions.
   const tokens = python
     ? /#[^\n]*|"(?:[^"\\\n]|\\[^\n])*"?|'(?:[^'\\\n]|\\[^\n])*'?/g
     : /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:[^"\\\n]|\\[^\n])*"?|'(?:[^'\\\n]|\\[^\n])*'?|`(?:[^`\\\n]|\\[^\n])*`?/g;
-  for (const [token] of source.matchAll(tokens)) {
-    const prose = token.startsWith('/*') ? token.slice(2).replace(/\*\/$/, '') :
-      token.startsWith('//') ? token.slice(2) : token.startsWith('#') ? token.slice(1) :
-      token.slice(1, token.endsWith(token[0]) ? -1 : undefined);
-    for (const line of prose.split('\n')) {
+  let tokenLine = 1;
+  let previousOffset = 0;
+  for (const { 0: token, index } of source.matchAll(tokens)) {
+    tokenLine += source.slice(previousOffset, index).split('\n').length - 1;
+    previousOffset = index;
+    const block = token.startsWith('/*');
+    const lineComment = token.startsWith('//') || token.startsWith('#');
+    const closed = lineComment || (block ? token.endsWith('*/') : token.length > 1 && token.endsWith(token[0]));
+    const prose = block ? token.slice(2).replace(/\*\/$/, '') :
+      lineComment ? token.slice(token.startsWith('#') ? 1 : 2) : token.slice(1, closed ? -1 : undefined);
+    const lines = prose.split('\n');
+    for (const [offset, line] of lines.entries()) {
       const text = line.replace(/^\s*\* ?/, '').trim();
       if (text.length > 600) continue; // Never cut a request or the surrounding redaction span.
-      if (nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text))
-        result.add(text);
+      const write = closed && !negatedEdit.test(text);
+      const comment = write && commentAction.test(text);
+      const edit = write && editAction.test(text) && (topic.test(text) || editTarget.test(text));
+      if (comment || edit || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
+        const intent = comment ? 'COMMENT' : edit ? 'EDIT' : 'HINT';
+        result.set(text, { text, line: tokenLine + (comment && block ? lines.length - 1 : offset), intent });
+      }
     }
   }
   return result;
 }
 
 export function committedEditorRequest(before: string, after: string, previous: string | undefined,
-  python: boolean): string | undefined {
+  python: boolean): SourceRequest | undefined {
   const current = candidates(after, python);
   if (!current.size) return;
   const old = candidates(before, python);
-  const added = [...current].filter(text => !old.has(text)).at(-1);
-  return added ?? (previous && current.has(previous) ? previous : undefined);
+  const added = [...current.values()].filter(request => !old.has(request.text)).at(-1);
+  return added ?? (previous ? current.get(previous) : undefined);
+}
+
+export function commentInsertion(source: string, request: SourceRequest, python: boolean, text: string) {
+  let body = text.trim().replace(/^(?:\/\/|#)\s*/, '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\\(?=u+[0-9a-f]{4})/gi, '⧵').trim();
+  body = Array.from(body).slice(0, 220).join('');
+  const line = source.split('\n')[request.line - 1];
+  if (line === undefined || !body) throw new Error('INVALID_EDITOR_COMMENT');
+  const comment = /^\s*/.exec(line)![0] + (python ? '# ' : '// ') + body;
+  const before = /(?:^|\s)(?:above|before|powyżej|przed)(?=\s|[.!?]|$)/iu.test(request.text);
+  const column = before ? 1 : line.length + 1;
+  return {
+    range: { startLine: request.line, startColumn: column, endLine: request.line, endColumn: column },
+    textBlock: before ? comment + '\n' : '\n' + comment,
+  };
 }

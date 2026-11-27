@@ -833,7 +833,9 @@ export class LiveBackend {
         const p = message.payload;
         if (p.path && (this.documents.get(p.path)?.version !== p.documentVersion || this.saves.has(p.path))) break;
         this.state.activeHintBubble = { id: p.id, path: p.path ?? this.state.activePath, documentVersion: p.documentVersion ?? 0, line: p.range?.startLine ?? 1, text: p.text.slice(0, 400), severity: p.severity, createdAt: Date.now() };
-        this.state.chatEntries = [...this.state.chatEntries, { id: p.id, sender: 'COACH', message: p.text, timestamp: message.payload.createdAt ? Date.parse(message.payload.createdAt) : Date.now(),locale:message.payload.locale }]; break;
+        if (p.source !== 'EDITOR_REQUEST') this.state.chatEntries = [...this.state.chatEntries, { id: p.id, sender: 'COACH', message: p.text,
+          timestamp: p.createdAt ? Date.parse(p.createdAt) : Date.now(), locale: p.locale }];
+        break;
       }
       case 'ACTION_PROPOSAL': {
         this.proposals.set(message.payload.proposalId, message.payload);
@@ -844,8 +846,7 @@ export class LiveBackend {
       case 'CHAT_REPLY': {
         const p = message.payload;
         this.state.chatEntries = [...this.state.chatEntries, { id: message.messageId, sender: 'COACH', message: p.text,
-          timestamp: p.createdAt ? Date.parse(p.createdAt) : Date.now(), locale:p.locale,
-          ...(p.source === 'EDITOR_REQUEST' && p.replyTo === null ? {source:p.source} : {}) }];
+          timestamp: p.createdAt ? Date.parse(p.createdAt) : Date.now(), locale:p.locale }];
         break;
       }
       case 'RUN_STATE':

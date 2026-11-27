@@ -159,7 +159,6 @@ export interface SnapshotItem {
 }
 
 export interface ChatEntry {
-  source?: 'EDITOR_REQUEST';
   locale?: import('../shared/durable-project').Locale;
   id: string;
   sender: 'STUDENT' | 'COACH' | 'SYSTEM';

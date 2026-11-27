@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {committedEditorRequest as request} from '../../src/server/coach/editorRequest';
+import {commentInsertion, committedEditorRequest} from '../../src/server/coach/editorRequest';
+import {applyTextEdit} from '../../src/server/coach/edits';
+
+const request = (...args: Parameters<typeof committedEditorRequest>) => committedEditorRequest(...args)?.text;
 
 const variants = [
   ['String t = "Czy możesz wytłumaczyć warunek wejścia?";', 'Czy możesz wytłumaczyć warunek wejścia?'],
@@ -53,4 +56,24 @@ test('ordinary code and prose are not requests; delimiter handling and bounded i
   assert.equal(request('', '// How does this work?', undefined, true), undefined);
   assert.equal(request('', '# How does this work?', undefined, true), 'How does this work?');
   assert.equal(request('', 'label = "Proszę o wskazówkę', undefined, true), 'Proszę o wskazówkę');
+});
+
+test('comment prose from an explicit request becomes one real comment below the saved line', () => {
+  const before = '    public static String prediction() {\n        return "TODO";\n    }\n';
+  const after = before.replace('TODO', 'TODO? jestes???? napisz komentarz co dalej to napisz linia nizej!!');
+  const intent = committedEditorRequest(before, after, undefined, false)!;
+  assert.equal(intent.intent, 'COMMENT');
+  assert.equal(intent.line, 2);
+  const plan = commentInsertion(after, intent, false, 'Porównaj wartość reszty z liczbą 1.\n');
+  assert.equal(applyTextEdit(after, plan), after.replace(';\n', ';\n        // Porównaj wartość reszty z liczbą 1.\n'));
+});
+
+test('comment syntax follows the file, and code edit requests are distinct from hints', () => {
+  const python = 'def count():\n    # Dodaj krótki komentarz poniżej.\n    return 2\n';
+  const intent = committedEditorRequest('', python, undefined, true)!;
+  assert.equal(applyTextEdit(python, commentInsertion(python, intent, true, 'Kolekcja ma dwa elementy.')),
+    python.replace('poniżej.\n', 'poniżej.\n    # Kolekcja ma dwa elementy.\n'));
+  assert.equal(committedEditorRequest('', '// Popraw operator porównania.', undefined, false)?.intent, 'EDIT');
+  assert.equal(committedEditorRequest('', '// Podpowiedz, jak poprawić operator.', undefined, false)?.intent, 'HINT');
+  assert.equal(committedEditorRequest('', '// Do not write a comment. Explain this.', undefined, false)?.intent, 'HINT');
 });

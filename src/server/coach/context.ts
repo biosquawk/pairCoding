@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ChatEntry, Document, Run, Session, Settings, Snapshot } from '../../shared/protocol';
 import {projectRunFacts, type RunFacts} from './runFacts';
 import { viewOffsets, type VersionedEditorView } from '../EditorView';
+import type { SourceRequest } from './editorRequest';
 
 export interface ContextWorkspace {
   projectId?: string;
@@ -13,7 +14,7 @@ export interface ContextWorkspace {
 }
 export const CONTEXT_DOCUMENT_BYTES = 262144;
 export const ALLOWED_PROPOSAL_KINDS = ['RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'] as const;
-export type EditorRequest = { path: string; documentVersion: number; text: string };
+export type EditorRequest = SourceRequest & { path: string; documentVersion: number };
 export interface CoachContext {
   locale?: import("../../shared/durable-project").Locale;
   durableProject?: {projectId:string;rules:string[];notes:string[];transitions:unknown[];observations:unknown[]};
