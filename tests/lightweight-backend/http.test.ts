@@ -34,7 +34,7 @@ async function fixture(t:TestContext,profileId='java-maven-21',features={complet
     coachFactory:context=>({trigger(reason){if(reason==='EDIT'){coachEdits++;context.emit('CHAT_REPLY',{replyTo:null,text:'ordinary edit observed'});}},controlReady(){},stepRendered(){},abort(){},close(){}})});
   let ws:WebSocket|undefined;
   t.after(async()=>{ws?.terminate();await app.close();workers.Worker=OriginalWorker;syncBuiltinESMExports();fs.rmSync(root,{recursive:true,force:true});});
-  const port=await app.listen(),sessionId=app.session.state.sessionId,clientId='tab',frames:any[]=[];
+  const port=await app.listen(),clientId='tab',frames:any[]=[];
   const wait=async(match:(m:any)=>boolean)=>{
     const deadline=Date.now()+3000;
     while(!frames.some(match)){assert.ok(Date.now()<deadline,'Expected frame '+match);await new Promise(r=>setTimeout(r,5));}
@@ -50,6 +50,16 @@ async function fixture(t:TestContext,profileId='java-maven-21',features={complet
     const response=await fetch(`http://127.0.0.1:${port}${url}`,{method,headers:{...(auth?{Authorization:'Bearer light-local-token'}:{}),'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
     return {status:response.status,body:await response.json() as any};
   };
+  if(missingImage){
+    // Runtime config selects tools, not an exercise: public startup is empty.
+    const empty=await http('GET','/api/project');assert.equal(empty.status,409);assert.equal(empty.body.code,'PROJECT_OPEN_REQUIRED');
+    assert.equal((await http('GET','/api/durable-project')).body.durableProject,null);
+    const created=await http('POST','/api/durable-project/create',{requestId:randomUUID(),clientId,projectId:null,sessionId:null,directory:root,name:'Light image lock',locale:'pl'});
+    assert.equal(created.status,200);assert.equal(created.body.durableProject.locale,'pl');assert.equal(created.body.durableProject.exercisePath,null);
+    const opened=await http('POST','/api/project/open',{requestId:randomUUID(),clientId,rootPath:workspace,settings:JSON.parse(fs.readFileSync(path.join(workspace,'.paircoach/settings.json'),'utf8'))});
+    assert.equal(opened.status,201);assert.equal(opened.body.rootPath,workspace);
+  }
+  const sessionId=app.session.state.sessionId;
   const first=await connect();
   const noInfrastructure=()=>{
     assert.equal(driverCalls,0);assert.equal(workerCalls,0);

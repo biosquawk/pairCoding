@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import {once} from 'node:events';
+import {randomUUID} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {PairCoachClient} from '../../src/services/PairCoachClient';
@@ -48,7 +49,7 @@ function fixture(t:TestContext) {
 }
 function start(t:TestContext,f:ReturnType<typeof fixture>,port:string,args:string[]=[]) {
   // Invoke the REAL package script, not an imported factory or alternate launcher.
-  // A missing config plus explicit private workspace avoids using packaged examples.
+  // Missing config keeps runtime unavailable; legacy WORKSPACE_DIR must not open an exercise.
   const env:NodeJS.ProcessEnv={...process.env,PATH:path.dirname(process.execPath)+path.delimiter+(process.env.PATH??''),
     NODE_ENV:'development',PAIRCOACH_HTTP_PORT:port,PAIRCOACH_WORKSPACE_DIR:f.project,
     TSX_DISABLE_CACHE:'1'};
@@ -127,6 +128,14 @@ test('public npm start uses chosen port after primary EOF: real UI, auth/API, br
   const bootstrap=await fetch(url+'/dev/bootstrap');assert.equal(bootstrap.status,200);
   const {token}=await bootstrap.json();assert.equal(typeof token,'string');assert.ok(token.length>0);
   const headers={Authorization:`Bearer ${token}`,Origin:url};
+  const clientId='public-setup'; // One test-owned tab creates, opens and completes the real HELLO.
+  const empty=await fetch(url+'/api/project',{headers});assert.equal(empty.status,409);assert.equal((await empty.json()).code,'PROJECT_OPEN_REQUIRED');
+  assert.equal(fs.existsSync(path.join(f.project,'.paircoach')),false,'Legacy workspace env must not bind or initialize an exercise');
+  const metadata=await fetch(url+'/api/durable-project',{headers});assert.equal(metadata.status,200);assert.equal((await metadata.json()).durableProject,null);
+  const created=await fetch(url+'/api/durable-project/create',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({requestId:randomUUID(),clientId,projectId:null,sessionId:null,directory:f.root,name:'Public port',locale:'pl'})});
+  assert.equal(created.status,200);const durable=await created.json();assert.equal(durable.durableProject.locale,'pl');assert.equal(durable.durableProject.exercisePath,null);
+  const opened=await fetch(url+'/api/project/open',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({requestId:randomUUID(),clientId,rootPath:f.project,settings:{schemaVersion:2,taskFilePath:'task.md',taskMode:'IMPLEMENTATION',reviewNotesPath:'review.md',runProfiles:[],aiConsent:false,contextPatterns:[]}})});
+  assert.equal(opened.status,201);assert.equal((await opened.json()).rootPath,f.project);
   const projectResponse=await fetch(url+'/api/project',{headers});assert.equal(projectResponse.status,200);
   const project=await projectResponse.json();assert.equal(project.rootPath,f.project);
   assert.equal((await fetch(url+'/api/project',{headers:{...headers,Authorization:'Bearer wrong'}})).status,401);
@@ -141,7 +150,7 @@ test('public npm start uses chosen port after primary EOF: real UI, auth/API, br
   const values=new Map<string,string>();const storage={getItem:(k:string)=>values.get(k)??null,setItem:(k:string,v:string)=>{values.set(k,v);},removeItem:(k:string)=>{values.delete(k);}};
   Object.defineProperty(globalThis,'window',{configurable:true,value:{location:new URL(url),localStorage:storage,sessionStorage:storage}});
   const fetched:string[]=[],sockets:string[]=[];
-  const client=new PairCoachClient({fetch:((input:any,init:any)=>{fetched.push(String(input));return fetch(input,init);}) as typeof fetch,
+  const client=new PairCoachClient({clientId,fetch:((input:any,init:any)=>{fetched.push(String(input));return fetch(input,init);}) as typeof fetch,
     socket:address=>{sockets.push(address);return new WebSocket(address);}});
   try {
     await until(()=>!client.getState().isOffline,'Real browser-origin client did not complete HELLO/snapshot');
