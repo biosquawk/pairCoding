@@ -23,6 +23,12 @@ async function fixture(t: TestContext) {
   const files = new Map([[path, doc()], [other, doc(other, 'second file')]]);
   const sent: (SaveFrame | ReadyFrame | { type: 'OTHER' })[] = [];
   const reads: string[] = [];
+  let heldRead: Promise<Response> | undefined;
+  const holdRead = () => {
+    let deliver!: (response: Response) => void;
+    heldRead = new Promise(resolve => { deliver = resolve; });
+    return deliver;
+  };
   let readyState: WebSocket['readyState'] = 1;
   const socket: ReturnType<NonNullable<LiveOptions['socket']>> = { get readyState() { return readyState; },
     onopen: null, onerror: null, onmessage: null, onclose: null,
@@ -40,6 +46,7 @@ async function fixture(t: TestContext) {
         case '/api/file': {
           const file = url.searchParams.get('path')!;
           reads.push(file);
+          if (file === path && heldRead) return heldRead;
           return files.has(file) ? Response.json(files.get(file)) : new Response(null, { status: 404 });
         }
         default: throw new Error(`Unexpected fixture request: ${url.pathname}`);
@@ -77,7 +84,11 @@ async function fixture(t: TestContext) {
     receive('ACK', { replyTo: save.messageId, status: 'OK', documentVersion: 2, workspaceVersion: 2, controlEpoch: 0,
       error: null, ...overrides }, receiptId);
   const prepare = () => receive('CONTROL_PREPARE', { requestId: 'takeover', purpose: 'demo', path, basedOnWorkspaceVersion: 1 });
-  return { backend, files, reads, events, writes, ready, file, draft, first, ack, prepare, receive };
+  const control = (controlEpoch: number, writeOwner: 'STUDENT' | 'COACH' = 'STUDENT') => receive('CONTROL_STATE', {
+    controlEpoch, writeOwner, coachMode: writeOwner === 'COACH' ? 'INTERVENING' : 'ACTIVE_WATCHING',
+    cooldownAfterVeto: false, interventionId: writeOwner === 'COACH' ? 'demo' : null, purpose: null,
+  });
+  return { backend, files, reads, events, writes, ready, file, draft, first, ack, prepare, receive, control, holdRead };
 }
 
 test('an unrelated reply does not settle a save; a replay after success cannot settle a newer flight', async t => {
@@ -195,4 +206,121 @@ test('switching tabs leaves a still-current original document flight eligible to
   assert.equal(f.file()?.content, local);
   assert.equal(f.file()?.version, 2);
   assert.deepEqual(f.backend.getState().pendingPaths, []);
+});
+
+test('a still-current document ACK does not roll back SESSION_STATE or CONTROL_READY', async t => {
+  const f = await fixture(t);
+  const save = f.first();
+  f.prepare();
+  f.receive('SESSION_STATE', { ...(bundle().session as ServerPayloads['SESSION_STATE']), workspaceVersion: 7 });
+  assert.equal(f.backend.getState().workspaceVersion, 7);
+  f.ack(save, { status: 'DUPLICATE' });
+  assert.equal(f.backend.getState().workspaceVersion, 7);
+  assert.deepEqual(f.ready(), [{ requestId: 'takeover', workspaceVersion: 7, ready: true }]);
+  assert.equal(f.file()?.version, 2);
+  assert.equal(f.file()?.content, local);
+  assert.equal(f.draft(), undefined);
+  assert.deepEqual(f.backend.getState().pendingPaths, []);
+});
+
+test('old-epoch ACK keeps the latest draft until explicit KEEP_LOCAL and a new current-epoch ACK', async t => {
+  const f = await fixture(t);
+  const save = f.first();
+  f.backend.saveFileContent(path, newer);
+  const deliver = f.holdRead();
+  f.control(1);
+  f.ack(save);
+  assert.deepEqual(f.reads, [path]);
+  assert.deepEqual(f.draft(), { content: newer, baseVersion: 1 });
+  await f.backend.selectFile(path);
+  assert.equal(f.backend.getState().fileConflict, null, 'old cached bytes are not a conflict choice');
+  await f.backend.resolveConflict('KEEP_LOCAL');
+  t.mock.timers.tick(300);
+  assert.equal(f.writes().length, 1);
+
+  const latest = `${newer} after receipt`;
+  f.backend.saveFileContent(path, latest);
+  deliver(Response.json(doc(path, external, 3)));
+  await setImmediate();
+  assert.deepEqual(f.backend.getState().fileConflict, { path, diskContent: external, localDraftContent: latest });
+  assert.deepEqual(f.draft(), { content: latest, baseVersion: 1 });
+  assert.equal(f.events.includes('AUTOSAVE_ACK'), false);
+  t.mock.timers.tick(300);
+  assert.equal(f.writes().length, 1, 'readback does not resend');
+
+  await f.backend.resolveConflict('KEEP_LOCAL');
+  t.mock.timers.tick(150);
+  const retry = f.writes()[1];
+  assert.notEqual(retry.messageId, save.messageId);
+  assert.deepEqual(retry.payload, { path, content: latest, baseVersion: 3, controlEpoch: 1, editKind: 'TYPING' });
+  f.ack(save, { status: 'DUPLICATE' });
+  assert.deepEqual(f.draft(), { content: latest, baseVersion: 3 });
+  f.ack(retry, { controlEpoch: 1, documentVersion: 4, workspaceVersion: 4 });
+  assert.deepEqual(f.backend.getState().pendingPaths, []);
+  assert.equal(f.draft(), undefined);
+  assert.equal(f.file()?.content, latest);
+  assert.equal(f.file()?.version, 4);
+});
+
+test('identical readback is not old-epoch ACK success; KEEP_LOCAL cannot send under coach control', async t => {
+  const f = await fixture(t);
+  const save = f.first();
+  f.files.set(path, doc(path, local, 2));
+  f.control(1, 'COACH');
+  f.ack(save);
+  await setImmediate();
+  assert.deepEqual(f.draft(), { content: local, baseVersion: 1 });
+  assert.deepEqual(f.backend.getState().fileConflict, { path, diskContent: local, localDraftContent: local });
+  assert.equal(f.events.includes('AUTOSAVE_ACK'), false);
+  await f.backend.resolveConflict('KEEP_LOCAL');
+  t.mock.timers.tick(150);
+  assert.equal(f.writes().length, 1);
+  f.control(2);
+  t.mock.timers.tick(150);
+  assert.deepEqual(f.writes()[1]?.payload, { path, content: local, baseVersion: 2, controlEpoch: 2, editKind: 'TYPING' });
+});
+
+test('readback that loses to deletion leaves the explicit deleted-file conflict and draft intact', async t => {
+  const f = await fixture(t);
+  const save = f.first();
+  const deliver = f.holdRead();
+  f.control(1);
+  f.ack(save);
+  assert.deepEqual(f.reads, [path]);
+  f.receive('EXTERNAL_FILE_SYNC', { operation: 'DELETED', path, version: 2, workspaceVersion: 2, document: null });
+  f.backend.saveFileContent(path, newer);
+  deliver(Response.json(doc(path, external, 2)));
+  await setImmediate();
+  assert.deepEqual(f.backend.getState().fileConflict, { path, diskContent: '', localDraftContent: newer, diskDeleted: true });
+  assert.deepEqual(f.draft(), { content: newer, baseVersion: 1 });
+  assert.equal(f.writes().length, 1);
+});
+
+test('an invalid current readback cannot open a conflict from cached bytes or resend the draft', async t => {
+  const f = await fixture(t);
+  const save = f.first();
+  f.control(1);
+  f.files.set(path, { ...doc(path, external, 2), contentHash: '0'.repeat(64) });
+  f.ack(save);
+  await setImmediate();
+  assert.deepEqual(f.reads, [path]);
+  await f.backend.selectFile(path);
+  assert.equal(f.backend.getState().fileConflict, null);
+  await f.backend.resolveConflict('KEEP_LOCAL');
+  t.mock.timers.tick(300);
+  assert.match(f.backend.getState().connectionError ?? '', /Draft zachowany; połącz ponownie/);
+  assert.deepEqual(f.draft(), { content: local, baseVersion: 1 });
+  assert.equal(f.writes().length, 1);
+});
+
+test('scope mismatch cannot read the old flight path from a different project context', async t => {
+  const f = await fixture(t);
+  const save = f.first();
+  f.receive('SESSION_STATE', { ...(bundle().session as ServerPayloads['SESSION_STATE']), projectId: 'unrelated-project', controlEpoch: 1 });
+  f.ack(save);
+  await setImmediate();
+  assert.deepEqual(f.reads, []);
+  assert.deepEqual(f.draft(), { content: local, baseVersion: 1 });
+  assert.equal(f.backend.getState().fileConflict, null);
+  assert.equal(f.writes().length, 1);
 });

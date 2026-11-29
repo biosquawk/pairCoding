@@ -7,6 +7,7 @@ import { validateMutationOutcomeV2, validateReconcileMutationRequestV2, validate
 import { RuntimeWiringV2, type WiringControllerV2 } from './runtimeWiringV2';
 import type { SettingsSaveResultV2, RuntimeUnconfirmedMutationV2 } from './RuntimeClientV2';
 import type { EditorLanguageBinding } from './monacoLspBridge';
+import { contentSha256 } from '../language/uriCodec';
 import type * as Wire from '../shared/protocol';
 import { EditorViewThrottleP2, sameEditorViewP2, type EditorViewObservationP2 } from './editorViewP2';
 import type { ReportSummary } from './reportHistory';
@@ -33,6 +34,7 @@ type Flight = { messageId: string; content: string; scope: SaveScope; baseVersio
 type Save = { draft: Draft; flight?: Flight; timer?: ReturnType<typeof setTimeout>; conflict: boolean };
 
 type SaveAckDecision = { kind: 'PRESERVE' } | { kind: 'READ_BACK' } |
+  { kind: 'RECOVER_EPOCH'; scope: SaveScope; previous: Wire.Document } |
   { kind: 'COMMIT'; document: Wire.Document; keepDraft: boolean };
 
 /** A matched reply is not yet a commit. Compare against what was sent and what is still current. */
@@ -40,8 +42,9 @@ function decideSaveAck(flight: Flight, save: Save, doc: Wire.Document | undefine
   ack: AutosaveAckEnvelope, verified: boolean): SaveAckDecision {
   if (!doc || !scope || save.conflict || flight.baseVersion !== doc.version) return { kind: 'PRESERVE' };
   if (flight.scope.projectId !== scope.projectId || flight.scope.sessionId !== scope.sessionId ||
-      flight.scope.generation !== scope.generation || flight.scope.controlEpoch !== scope.controlEpoch ||
-      ack.sessionId !== scope.sessionId || ack.controlEpoch !== scope.controlEpoch) return { kind: 'PRESERVE' };
+      flight.scope.generation !== scope.generation || ack.sessionId !== scope.sessionId) return { kind: 'PRESERVE' };
+  if (flight.scope.controlEpoch < scope.controlEpoch) return { kind: 'RECOVER_EPOCH', scope, previous: doc };
+  if (flight.scope.controlEpoch !== scope.controlEpoch || ack.controlEpoch !== scope.controlEpoch) return { kind: 'PRESERVE' };
   // An exact DUPLICATE can be the first delivery of the ledger's original receipt;
   // an already settled replay cannot match a live flight.
   if (!verified || ack.status === 'REJECTED' || ack.documentVersion === null ||
@@ -563,7 +566,9 @@ export class LiveBackend {
     this.project = project;
     this.maintenanceStamp();
     this.languagePresentation();
-    this.state.workspaceVersion = project.workspaceVersion;
+    // A same-cache file projection must not undo a newer global SESSION_STATE.
+    this.state.workspaceVersion = previous === project
+      ? Math.max(this.state.workspaceVersion, project.workspaceVersion) : project.workspaceVersion;
     this.state.projectSettings = mapSettings(project.settings);
     const c = project.capabilities;
     const execution='execution' in c ? c.execution : null;
@@ -608,15 +613,15 @@ export class LiveBackend {
       this.publish();
     }, 250);
   }
-  private installDocument(doc: Wire.Document, external = true) {
+  private installDocument(doc: Wire.Document, external = true, requireConflict = false) {
     const previous = this.documents.get(doc.path);
     if (this.editorView?.path === doc.path && (external || previous?.content !== doc.content || previous?.version !== doc.version)) this.invalidateEditorView();
     this.loadErrors.delete(doc.path);
     const save = this.saves.get(doc.path);
     this.documents.set(doc.path, doc);
     if (save) {
-      if (save.draft.content === doc.content && !save.flight) { clearTimeout(save.timer); this.saves.delete(doc.path); }
-      else if (save.draft.baseVersion !== doc.version || external) {
+      if (!requireConflict && save.draft.content === doc.content && !save.flight) { clearTimeout(save.timer); this.saves.delete(doc.path); }
+      else if (requireConflict || save.draft.baseVersion !== doc.version || external) {
         save.conflict = true;
         this.state.fileConflict = { path: doc.path, localDraftContent: save.draft.content, diskContent: doc.content };
       }
@@ -1007,6 +1012,8 @@ export class LiveBackend {
           const details = verified ? error : null;
           this.fail(new Error(`${details?.code ?? 'SAVE_REJECTED'}: ${details?.message ?? 'Zapis odrzucony. Draft zachowany.'}`));
           void this.loadFile(path, true).catch(e => this.fail(e));
+        } else if (decision.kind === 'RECOVER_EPOCH') {
+          void this.recoverEpochConflict(path, save, decision.scope, decision.previous);
         }
         if (this.preparing) {
           const requestId = this.preparing;
@@ -1017,6 +1024,30 @@ export class LiveBackend {
       return true;
     }
     return false;
+  }
+  private async recoverEpochConflict(path: string, save: Save, scope: SaveScope, previous: Wire.Document) {
+    const sameSource = () => this.synced && !this.stopped && this.generation === scope.generation &&
+      this.project?.projectId === scope.projectId && this.session?.projectId === scope.projectId &&
+      this.session.sessionId === scope.sessionId && this.saves.get(path) === save && save.conflict && !save.flight;
+    const entry = () => this.project?.files.find(file => file.path === path && file.kind === 'FILE');
+    const listed = entry();
+    if (!sameSource() || this.session?.controlEpoch !== scope.controlEpoch || !listed || this.documents.get(path) !== previous) return;
+    // A tab reselect must not turn the old-epoch cached bytes into a resolvable conflict.
+    this.documents.delete(path);
+    const pending = () => sameSource() && entry() === listed && !this.documents.has(path);
+    try {
+      const doc = await this.http<Wire.Document>(`/api/file?path=${encodeURIComponent(path)}`);
+      if (!pending()) return; // Replacement, a fresh file publication, or deletion won the race.
+      const known = listed.version;
+      if (this.session?.controlEpoch !== scope.controlEpoch || !doc || doc.path !== path ||
+          typeof known !== 'number' || !Number.isSafeInteger(doc.version) || doc.version < Math.max(known, previous.version) ||
+          typeof doc.content !== 'string' || typeof doc.readOnly !== 'boolean' || contentSha256(doc.content) !== doc.contentHash)
+        throw new Error('Nie potwierdzono bieżącej treści dokumentu.');
+      // Even identical bytes on disk are not proof of this old receipt or a choice to drop the draft.
+      this.installDocument(doc, true, true); this.publish();
+    } catch {
+      if (pending()) this.fail(new Error('Nie potwierdzono bieżącej treści dokumentu po zmianie kontroli. Draft zachowany; połącz ponownie.'));
+    }
   }
   saveFileContent(path: string, content: string) {
     this.maintenanceSourceRevision++;
