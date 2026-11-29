@@ -10,7 +10,19 @@ const editAction = /(?:^|[\s,:.!?])(?:(?:zmie[ńn]|popraw|zamie[ńn]|uzupełnij|
 const editTarget = /(?:^|[^\p{L}])(?:operator\p{L}*|return|warun\p{L}*|zmienn\p{L}*|nazw\p{L}*|condition|variable|comparison|identifier)(?!\p{L})/iu;
 const negatedEdit = /(?:^|[\s,:.!?])(?:nie\s+(?:pisz|dopisuj|dodawaj|zmieniaj|poprawiaj|wstawiaj)|(?:do not|don't)\s+(?:write|add|insert|change|fix|replace|edit))\b/iu;
 
-export type SourceRequest = { text: string; line: number; intent: 'COMMENT' | 'EDIT' | 'HINT' };
+const giveUp = /^(?:poddaje sie|rzucam (?:bialy )?recznik(?: na ring)?|i give up|i surrender)(?=[.!?,:\s]|$)/;
+const fullSolutionRequest = /^(?:(?:czy mozesz|prosze|please|can you|could you)\s+)?(?:(?:pokaz(?:ac)?|podaj|napisz|wstaw|zaimplementuj|daj|show|give|write|implement|insert)\s+(?:(?:mi|me|the|a|prosze)\s+){0,2}|prosze o\s+)(?:(?:cale|pelne|gotowe)\s+rozwiazanie|(?:full|complete|entire)\s+solution)\b/;
+const declinedFullSolution = /\b(?:nie\s+(?:(?:chce|potrzebuje|prosze)\s+(?:o\s+)?(?:calego|pelnego|gotowego)\s+rozwiazania|pokazuj|podawaj|implementuj)|(?:do not|don't)\s+(?:show|give|write|implement|insert)|(?:tylko|only)\s+(?:wskazowk[a-z]*|podpowiedz|(?:a\s+)?hint))\b/;
+
+export function requestsFullSolution(text: string): boolean {
+  const normalized = text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/ł/g, 'l').trim()
+    .replace(/^todo\s*[:!?]\s*/, '');
+  if (declinedFullSolution.test(normalized)) return false;
+  const request = normalized.replace(giveUp, '').replace(/^[.!?,:\s]+/, '');
+  return fullSolutionRequest.test(request) || request === '' && giveUp.test(normalized);
+}
+
+export type SourceRequest = { text: string; line: number; intent: 'COMMENT' | 'EDIT' | 'HINT'; fullSolution?: true };
 
 function candidates(source: string, python: boolean): Map<string, SourceRequest> {
   const result = new Map<string, SourceRequest>();
@@ -34,11 +46,13 @@ function candidates(source: string, python: boolean): Map<string, SourceRequest>
       const text = line.replace(/^\s*\* ?/, '').trim();
       if (text.length > 600) continue; // Never cut a request or the surrounding redaction span.
       const write = closed && !negatedEdit.test(text);
+      const fullSolution = write && (lineComment || block) && requestsFullSolution(text);
       const comment = write && commentAction.test(text);
       const edit = write && editAction.test(text) && (topic.test(text) || editTarget.test(text));
-      if (comment || edit || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
-        const intent = comment ? 'COMMENT' : edit ? 'EDIT' : 'HINT';
-        result.set(text, { text, line: tokenLine + (comment && block ? lines.length - 1 : offset), intent });
+      if (fullSolution || comment || edit || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
+        const intent = fullSolution ? 'EDIT' : comment ? 'COMMENT' : edit ? 'EDIT' : 'HINT';
+        result.set(text, { text, line: tokenLine + (intent === 'COMMENT' && block ? lines.length - 1 : offset), intent,
+          ...(fullSolution ? { fullSolution: true } : {}) });
       }
     }
   }

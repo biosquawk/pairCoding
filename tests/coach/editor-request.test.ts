@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {commentInsertion, committedEditorRequest} from '../../src/server/coach/editorRequest';
+import {commentInsertion, committedEditorRequest, requestsFullSolution} from '../../src/server/coach/editorRequest';
 import {applyTextEdit} from '../../src/server/coach/edits';
 
 const request = (...args: Parameters<typeof committedEditorRequest>) => committedEditorRequest(...args)?.text;
@@ -76,4 +76,25 @@ test('comment syntax follows the file, and code edit requests are distinct from 
   assert.equal(committedEditorRequest('', '// Popraw operator porównania.', undefined, false)?.intent, 'EDIT');
   assert.equal(committedEditorRequest('', '// Podpowiedz, jak poprawić operator.', undefined, false)?.intent, 'HINT');
   assert.equal(committedEditorRequest('', '// Do not write a comment. Explain this.', undefined, false)?.intent, 'HINT');
+});
+
+test('an explicit request for the complete solution in a new comment asks for a source edit', () => {
+  for (const text of [
+    'TODO: pokaz cale rozwiazanie zaimplementuu j tu',
+    'Poddaję się. Proszę o pełne rozwiązanie.',
+    'Rzucam biały ręcznik.',
+    'Please show me the full solution.',
+  ]) {
+    const comment = '// ' + text;
+    assert.equal(requestsFullSolution(text), true);
+    assert.deepEqual(committedEditorRequest('', comment, undefined, false),
+      {text, line: 1, intent: 'EDIT', fullSolution: true});
+    assert.equal(committedEditorRequest(comment, comment + '\nint x = 2;', undefined, false), undefined);
+    assert.notEqual(committedEditorRequest('', 'String example = ' + JSON.stringify(text) + ';', undefined, false)?.fullSolution, true);
+  }
+  for (const text of ['Nie pokazuj pełnego rozwiązania.', 'Podpowiedz mi, jak zacząć.', 'Poddaję się, ale proszę tylko o wskazówkę.',
+    'Ktoś napisał „pokaż całe rozwiązanie”. Co to znaczy?']) {
+    assert.equal(requestsFullSolution(text), false);
+    assert.notEqual(committedEditorRequest('', '// ' + text, undefined, false)?.fullSolution, true);
+  }
 });
