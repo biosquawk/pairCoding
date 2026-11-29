@@ -3,6 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Locale } from '../shared/durable-project';
+import type { RunProfile as WireRunProfile } from '../shared/protocol';
+import type { SettingsV2 } from '../shared/runtime-v2';
+
 export type WriteOwner = 'STUDENT' | 'COACH' | 'SYNCING';
 
 export type CoachMode =
@@ -43,8 +47,8 @@ export interface RunProfile {
 export interface ProjectSettings {
   /** Raw settings retained for explicit V2/manual migration, never executable guessing. */
   rawSettings?: unknown;
-  runtimeSettings?: import('../shared/runtime-v2').SettingsV2;
-  wireRunProfiles?: import('../shared/protocol').RunProfile[];
+  runtimeSettings?: SettingsV2;
+  wireRunProfiles?: WireRunProfile[];
   contextPatterns?: string[];
   aiConsent: boolean;
   taskMode: TaskMode;
@@ -159,7 +163,7 @@ export interface SnapshotItem {
 }
 
 export interface ChatEntry {
-  locale?: import('../shared/durable-project').Locale;
+  locale?: Locale;
   id: string;
   sender: 'STUDENT' | 'COACH' | 'SYSTEM';
   message: string;

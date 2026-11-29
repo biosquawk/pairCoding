@@ -14,6 +14,10 @@ import {
   TrainingScenario,
   WindowPresence,
 } from '../types/paircoach';
+import type { Locale, ProjectWorkspace } from '../shared/durable-project';
+import type { SettingsV2 } from '../shared/runtime-v2';
+import type { SprintAction } from '../shared/sprint';
+import type { EditorLanguageBinding } from './monacoLspBridge';
 import type { EditorViewObservationP2 } from './editorViewP2';
 import { simulator } from './simulator';
 import { LiveBackend, type LiveOptions } from './LiveBackend';
@@ -177,12 +181,12 @@ export class PairCoachClient {
 
   public getEditorLanguageBinding() { return this.transportMode === 'LIVE_BACKEND' ? this.live.getEditorLanguageBinding() : undefined; }
   public retainModelTombstone(path:string,content:string) {return this.live.retainModelTombstone(path,content);}
-  public setBuiltinLanguageProvider(provider: import('./monacoLspBridge').EditorLanguageBinding['builtin']) {
+  public setBuiltinLanguageProvider(provider: EditorLanguageBinding['builtin']) {
     if (this.transportMode==='LIVE_BACKEND') this.live.setBuiltinLanguageProvider(provider);
   }
   public prepareRuntimeEnvironment(reconcile=false) { return this.transportMode==='LIVE_BACKEND'?this.live.prepareRuntimeEnvironment(reconcile):Promise.resolve(false); }
   public reconcileRuntimeMutation() { return this.live.reconcileRuntimeMutation(); }
-  public saveRuntimeSettings(settings: import('../shared/runtime-v2').SettingsV2,version:number) { return this.live.saveRuntimeSettings(settings,version); }
+  public saveRuntimeSettings(settings: SettingsV2,version:number) { return this.live.saveRuntimeSettings(settings,version); }
   public getEditorViewScope() { return this.transportMode === 'LIVE_BACKEND' ? this.live.getEditorViewScope() : null; }
   public updateEditorView(view: EditorViewObservationP2) { if (this.transportMode === 'LIVE_BACKEND') this.live.updateEditorView(view); }
   public clearEditorView(scope: string | null) { if (this.transportMode === 'LIVE_BACKEND') this.live.clearEditorView(scope); }
@@ -272,10 +276,10 @@ export class PairCoachClient {
   public createDurableProject(directory:string,name:string) {return this.live.createDurableProject(directory,name);}
   public openDurableProject(projectFile:string) {return this.live.openDurableProject(projectFile);}
   public closeDurableProject() {return this.live.closeDurableProject();}
-  public saveProjectWorkspace(workspace:import('../shared/durable-project').ProjectWorkspace) {return this.live.saveProjectWorkspace(workspace);}
-  public setLocale(locale:import('../shared/durable-project').Locale) {return this.live.setLocale(locale);}
+  public saveProjectWorkspace(workspace:ProjectWorkspace) {return this.live.saveProjectWorkspace(workspace);}
+  public setLocale(locale:Locale) {return this.live.setLocale(locale);}
   public readSprint() {return this.live.readSprint();}
-  public sprintAction(action:import('../shared/sprint').SprintAction,extra:object={}) {return this.live.sprintAction(action,extra);}
+  public sprintAction(action:SprintAction,extra:object={}) {return this.live.sprintAction(action,extra);}
   public async openProject(rootPath: string) { return this.transportMode === 'LIVE_BACKEND' ? this.live.openProject(rootPath) : false; }
   public folderOpenProblem() { return this.transportMode==='LIVE_BACKEND' ? this.live.folderOpenProblem() : 'Wybór folderu wymaga lokalnego backendu.'; }
   public listFolders(path?:string,signal?:AbortSignal) { return this.live.listFolders(path,signal); }

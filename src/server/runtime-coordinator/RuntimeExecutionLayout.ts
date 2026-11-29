@@ -6,6 +6,7 @@ import fs from 'node:fs';
 const requireEmptyState = (directory: string) => fs.readdirSync(directory).length === 0;
 import { randomUUID } from 'node:crypto';
 import { validId, AppError } from '../errors';
+import type { ExecutionPlan } from '../execution/ports';
 import { canonical, canonicalDirectory, createRecord, privateDirectory, readRecord, sha256 } from './storage';
 export interface RuntimeExecutionLayout {
   readonly stateDirectory: string;
@@ -48,7 +49,7 @@ export function createRuntimeExecutionLayout(applicationStateDirectory: string, 
  * On the first upgraded startup, original admissions locate the original private layout;
  * no scanning/discovery or later prepared-cache lookup is permitted. */
 export function retainRuntimeExecutionLayout(dataDirectory:string, applicationStateDirectory:string,
-  workspaceRoot:string, projectId:string, plans:readonly import('../execution/ports').ExecutionPlan[],
+  workspaceRoot:string, projectId:string, plans:readonly ExecutionPlan[],
   readOnlyRoots:readonly string[]=[]):RuntimeExecutionLayout {
   const file=path.join(dataDirectory,'runtime-execution-layout.json'), bytes=readRecord(file,8192,true);
   let retained:RuntimeExecutionLayout|undefined;
