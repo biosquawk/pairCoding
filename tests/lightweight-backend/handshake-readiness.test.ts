@@ -1,5 +1,5 @@
-/** Actual loopback HTTP+WS/native workspace/WriteGate/ledger. Only read-only runtime
- * readiness is deliberately held/injected. No fake process/Run success or Docker proof. */
+/** Actual loopback HTTP+WS/native workspace/WriteGate/ledger. Read-only runtime
+ * readiness and coach decisions are injected. No fake process/Run success or Docker proof. */
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,14 +17,14 @@ function latch(){let release!:()=>void;const promise=new Promise<void>(r=>releas
 async function fixture(t:TestContext,unavailable=false,aiConsent=false,realCoach=false){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'handshake-readiness-')),workspace=path.join(root,'workspace');
   fs.mkdirSync(workspace);fs.mkdirSync(path.join(workspace,'.paircoach'));fs.writeFileSync(path.join(workspace,'source.java'),'class Original {}\n');
-  const settings={schemaVersion:2,taskFilePath:'source.java',taskMode:'IMPLEMENTATION',reviewNotesPath:'review.md',aiConsent,contextPatterns:[],runProfiles:[{kind:'RUN_MAIN',timeoutMs:1000,task:{workingDirectory:'.',entry:{kind:'JAVA_MAIN',className:'Original'},tests:{paths:[],names:[]}}}]};
+  const settings={schemaVersion:2,taskFilePath:'source.java',taskMode:'IMPLEMENTATION',reviewNotesPath:'review.md',aiConsent,contextPatterns:realCoach && aiConsent ? ['**/*.java'] : [],runProfiles:[{kind:'RUN_MAIN',timeoutMs:1000,task:{workingDirectory:'.',entry:{kind:'JAVA_MAIN',className:'Original'},tests:{paths:[],names:[]}}}]};
   const settingsPath=path.join(workspace,'.paircoach/settings.json');fs.writeFileSync(settingsPath,JSON.stringify(settings));
   const profile=catalog.profiles.find(p=>p.id==='java-maven-21')!;
   const write=(name:string,value:unknown)=>fs.writeFileSync(path.join(root,name),JSON.stringify(value));
   write('catalog.json',{schemaVersion:1,profiles:[profile]});write('images.json',{schemaVersion:1,images:[{key:profile.imageLockKey,image:'paircoach/runtime-java:unit',imageId:'sha256:'+'a'.repeat(64),digest:'sha256:'+'b'.repeat(64),tools:profile.expectedTools}]});
   write('runtime.json',{schemaVersion:1,activeProfile:profile.id,workspaceRoot:workspace,runtimeCatalog:'catalog.json',imageLock:'images.json',languageFeatures:{completion:true,diagnostics:false},execution:{backend:'docker',pullPolicy:'never'}});
-  const holds:ReturnType<typeof latch>[]=[],sockets:WebSocket[]=[];let transportCalls=0,probeCalls=0,configurationGeneration='';let controlEmit!:(type:string,payload:unknown)=>void;
-  const app=createPairCoachServer({rootPath:workspace,port:0,token:'local-readiness-token',enableExecution:true,enableCoach:true,...(realCoach?{}:{coachFactory:context=>{controlEmit=context.emit;return {trigger(){},controlReady(){},stepRendered(){},abort(){},close(){}};}}),runtimeEnvironment:{},runtimeArguments:['--runtime-config',path.join(root,'runtime.json')],
+  const holds:ReturnType<typeof latch>[]=[],sockets:WebSocket[]=[];let transportCalls=0,probeCalls=0,coachCalls=0,configurationGeneration='';let controlEmit!:(type:string,payload:unknown)=>void;
+  const app=createPairCoachServer({rootPath:workspace,port:0,token:'local-readiness-token',enableExecution:true,enableCoach:true,...(realCoach?{coachProvider:{name:'readiness-test',mode:'INJECTED',async decide(){coachCalls++;return {kind:'SILENT',reason:'No coaching intervention needed'};}}}:{coachFactory:context=>{controlEmit=context.emit;return {trigger(){},controlReady(){},stepRendered(){},abort(){},close(){}};}}),runtimeEnvironment:{},runtimeArguments:['--runtime-config',path.join(root,'runtime.json')],
     runtimeTransport:{async run(){transportCalls++;throw Error('No executor Docker side effect is allowed in this test');}},
     // Test-only longer bound permits a deliberate hold beyond the UNCHANGED 3000ms HELLO deadline.
     runtimeReadiness:{timeoutMs:10000,execution:{async readiness(_profile,generation){const held=latch();holds.push(held);await held.promise;
@@ -45,7 +45,7 @@ async function fixture(t:TestContext,unavailable=false,aiConsent=false,realCoach
   };
   const until=async(check:()=>boolean)=>{const end=Date.now()+2500;while(!check()){assert.ok(Date.now()<end,'Condition not reached');await sleep(5);}};
   const run=(clientId='tab',version=app.workspace.workspaceVersion)=>http('POST','/api/run',{requestId:randomUUID(),clientId,sessionId,mode:'RUN_MAIN',expectedWorkspaceVersion:version,configurationGeneration});
-  return {root,workspace,settingsPath,settings,app,http,peer,until,run,holds,sessionId,controlEmit:(type:string,payload:unknown)=>controlEmit(type,payload),get transportCalls(){return transportCalls;},get probeCalls(){return probeCalls;}};
+  return {root,workspace,settingsPath,settings,app,http,peer,until,run,holds,sessionId,controlEmit:(type:string,payload:unknown)=>controlEmit(type,payload),get transportCalls(){return transportCalls;},get probeCalls(){return probeCalls;},get coachCalls(){return coachCalls;}};
 }
 function pending(project:any){assert.ok(validateV2WireShape('Project',project));const e=project.capabilities.execution;assert.equal(e.runtime.state,'PREPARE_REQUIRED');assert.equal(e.runtime.problem.code,'RUNTIME_READINESS_PENDING');assert.equal(e.modes.RUN_MAIN.canRun,false);assert.equal(e.modes.RUN_TESTS.canRun,false);}
 const hello=(p:Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>['peer']>>,token='local-readiness-token')=>p.send('HELLO',{token,lastServerSeq:0});
@@ -187,12 +187,33 @@ test('explicit measured HTTP unavailability stays false with actual problem, nev
 });
 
 
-test('ordinary save with actual CoachAdapter disabled by consent must not schedule another expensive probe from its routine CONTROL_STATE',async t=>{
+test('ordinary save with actual CoachAdapter denied consent stays AI OFF and does not probe readiness again',async t=>{
   const f=await fixture(t,false,false,true),p=await f.peer();hello(p);await p.wait(m=>m.type==='SESSION_SNAPSHOT');await f.until(()=>f.holds.length===1);
   f.holds[0].release();await p.wait(m=>m.type==='SESSION_SNAPSHOT'&&m.payload.project.capabilities.execution.modes.RUN_MAIN.canRun);
   const id=p.send('CODE_CHANGED',{path:'source.java',baseVersion:1,content:'class Ordinary {}\n',editKind:'TYPING',controlEpoch:0});const ack=await p.wait(m=>m.type==='ACK'&&m.payload.replyTo===id);assert.equal(ack.payload.status,'OK');
-  await p.wait(m=>m.type==='CONTROL_STATE'&&m.seq>ack.seq);await sleep(80);
-  assert.equal(f.holds.length,1,'Routine coach control publication must not create a per-edit readiness probe');assert.equal(f.transportCalls,0);assert.equal(fs.readFileSync(path.join(f.workspace,'source.java'),'utf8'),'class Ordinary {}\n');
+  // Use the real peer FIFO to observe completion, not a coach frame that requires a turn.
+  p.send('CODE_CHANGED',{path:'source.java',baseVersion:1,content:'class Ordinary {}\n',editKind:'TYPING',controlEpoch:0},id);
+  await p.wait(m=>m.type==='ACK'&&m.payload.replyTo===id&&m.payload.status==='DUPLICATE');
+  await sleep(80);
+  assert.equal(f.app.session.state.aiStatus,'OFF');assert.equal(f.coachCalls,0);
+  assert.equal(p.frames.some(m=>m.type==='CONTROL_STATE'&&m.seq>ack.seq),false);
+  assert.equal(f.holds.length,1,'An ordinary save must not start another probe');assert.equal(f.transportCalls,0);
+  assert.equal(fs.readFileSync(path.join(f.workspace,'source.java'),'utf8'),'class Ordinary {}\n');
+});
+
+test('routine CONTROL_STATE from a consented actual CoachAdapter turn after save does not restart readiness',async t=>{
+  const f=await fixture(t,false,true,true),p=await f.peer();hello(p);await p.wait(m=>m.type==='SESSION_SNAPSHOT');await f.until(()=>f.holds.length===1);
+  f.holds[0].release();const ready=await p.wait(m=>m.type==='SESSION_SNAPSHOT'&&m.payload.project.capabilities.execution.modes.RUN_MAIN.canRun);
+  const id=p.send('CODE_CHANGED',{path:'source.java',baseVersion:1,content:'class Ordinary {}\n',editKind:'TYPING',controlEpoch:0});
+  const ack=await p.wait(m=>m.type==='ACK'&&m.payload.replyTo===id);assert.equal(ack.payload.status,'OK');
+  const thinking=await p.wait(m=>m.type==='SESSION_STATE'&&m.seq>ack.seq&&m.payload.aiStatus==='THINKING');
+  const settled=await p.wait(m=>m.type==='SESSION_STATE'&&m.seq>thinking.seq&&m.payload.aiStatus==='READY');
+  const control=await p.wait(m=>m.type==='CONTROL_STATE'&&m.seq>settled.seq);await sleep(80);
+  assert.equal(f.coachCalls,1);assert.equal(control.payload.writeOwner,'STUDENT');
+  assert.equal(control.payload.controlEpoch,ack.payload.controlEpoch);assert.equal(control.payload.interventionId,null);
+  assert.equal(p.frames.some(m=>m.seq>ready.seq&&['CONTROL_PREPARE','SESSION_SNAPSHOT'].includes(m.type)),false);
+  assert.equal(f.holds.length,1,'Routine coach control publication must not create a per-edit readiness probe');assert.equal(f.transportCalls,0);
+  assert.equal(fs.readFileSync(path.join(f.workspace,'source.java'),'utf8'),'class Ordinary {}\n');
 });
 
 
