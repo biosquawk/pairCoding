@@ -8,7 +8,7 @@ async function fixture(t:test.TestContext,timeoutMs:number,kind:'RUN'|'SAVE'='RU
   const b=bundle();b.project.settings.runProfiles[0].timeoutMs=timeoutMs;
   const calls:{path:string;body:any;signal:AbortSignal}[]=[];
   const sent:{type:string;sessionId:string}[]=[];
-  const socket={readyState:1,onopen:null as (()=>void)|null,onmessage:null as ((event:{data:string})=>void)|null,
+  const socket={readyState:1 as WebSocket['readyState'],onopen:null as (()=>void)|null,onmessage:null as ((event:{data:string})=>void)|null,
     onclose:null,onerror:null,send(raw:string){sent.push(JSON.parse(raw));},close(){this.readyState=3;}};
   const live=new LiveBackend({token:'unit',clientId:'c1',socket:()=>socket,fetch:(async(input,init)=>{
     const url=new URL(String(input));
