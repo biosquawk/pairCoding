@@ -69,30 +69,150 @@ export async function runBounded(command, args, { timeout, cwd = root, env = pro
   if (timedOut || result.error || result.signal || result.status !== 0) {
     const error = Error('Coverage/baseline execution failed: ' + JSON.stringify({ command, args, ...result, timedOut }));
     error.timedOut = timedOut;
+    error.testExitCode = result.status;
     throw error;
   }
+}
+const witnessOptions = 'PAIRCOACH_COVERAGE_JUNIT';
+// This module is also preloaded by the runner that enabled the reporter. Node
+// has already read NODE_OPTIONS; restore the original environment before it
+// spawns test files or any of those files launch their own test runners.
+let witnessConfig;
+if (process.env[witnessOptions]) {
+  witnessConfig = JSON.parse(process.env[witnessOptions]);
+  if (witnessConfig.originalNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+  else process.env.NODE_OPTIONS = witnessConfig.originalNodeOptions;
+  delete process.env[witnessOptions];
+}
+const xmlEscape = value => String(value).toWellFormed().replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '�')
+  .replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]);
+const seconds = ms => (ms / 1000).toFixed(6);
+const cancelled = new Set(['cancelledByParent', 'testAborted', 'testTimeoutFailure']);
+
+// Native Node 22 JUnit leaves flat test cases outside counted suites. Use the
+// same Node test events, including the single *global* summary, not TAP text.
+function caseResult(type, data) {
+  if (data.skip) return 'skipped';
+  if (data.todo) return 'todo';
+  if (type === 'test:pass') return 'passed';
+  const failure = data.details.error;
+  return cancelled.has(failure?.failureType) ? 'cancelled' : 'failed';
+}
+function caseXml(data, result) {
+  const error = data.details.error;
+  const attrs = `name="${xmlEscape(data.name)}" classname="${xmlEscape(path.relative(process.cwd(), data.file))}" time="${seconds(data.details.duration_ms)}"`;
+  if (result === 'skipped' || result === 'todo') {
+    const note = result === 'todo' ? `TODO: ${data.todo}` : data.skip;
+    return `  <testcase ${attrs}><skipped message="${xmlEscape(note)}"/></testcase>`;
+  }
+  if (result === 'passed') return `  <testcase ${attrs}/>`;
+  const tag = result !== 'cancelled' && error?.cause?.code === 'ERR_ASSERTION' ? 'failure' : 'error';
+  const kind = error?.cause?.name ?? error?.failureType ?? error?.name ?? 'Error';
+  return `  <testcase ${attrs}><${tag} type="${xmlEscape(kind)}" message="${xmlEscape(error?.message ?? result)}"/></testcase>`;
+}
+
+// The CLI loads this secondary native reporter alongside the built-in TAP.
+// No output goes to TAP; the parent rejects incomplete/missing staging files.
+export default async function* junitWitness(events) {
+  try {
+    const { lane, files = [], output } = witnessConfig ?? {};
+    const missing = new Set(files.map(file => path.resolve(file)));
+    let invalid = !missing.size || missing.size !== files.length;
+    const counts = { tests: 0, suites: 0, topLevel: 0, passed: 0, failed: 0, cancelled: 0, skipped: 0, todo: 0 };
+    const cases = [];
+    let summary, failures = 0, errors = 0;
+    for await (const { type, data } of events) {
+      // Drain even an invalid stream: returning early would abort Node's shared TAP stream.
+      if (invalid) continue;
+      if (type === 'test:summary') {
+        if (data.file === undefined) {
+          if (summary) invalid = true;
+          summary = data;
+        } else if (summary || !missing.delete(path.resolve(data.file))) invalid = true;
+        continue;
+      }
+      if (type !== 'test:pass' && type !== 'test:fail') continue;
+      if (summary || !data.details) { invalid = true; continue; }
+      if (data.nesting === 0) counts.topLevel++;
+      if (data.details.type === 'suite') {
+        counts.suites++;
+        // A descendant failure is already recorded. An independent suite-level
+        // fault cannot be counted as a test case without inventing one.
+        if (type === 'test:fail' && !data.skip && !data.todo && data.details.error?.failureType !== 'subtestsFailed') invalid = true;
+        continue;
+      }
+      if (data.details.type !== 'test' || typeof data.file !== 'string') { invalid = true; continue; }
+      const result = caseResult(type, data);
+      counts.tests++;
+      counts[result]++;
+      if (result === 'failed' && data.details.error?.cause?.code === 'ERR_ASSERTION') failures++;
+      else if (result === 'failed' || result === 'cancelled') errors++;
+      cases.push(caseXml(data, result));
+    }
+    if (invalid || missing.size || !summary || counts.tests === counts.skipped + counts.todo ||
+        Object.keys(counts).some(key => counts[key] !== summary.counts[key]) ||
+        summary.success !== (failures + errors === 0)) return;
+    const xml = ['<?xml version="1.0" encoding="UTF-8"?>',
+      `<testsuite name="PairCoach coverage ${lane}" tests="${counts.tests}" failures="${failures}" errors="${errors}" skipped="${counts.skipped + counts.todo}" time="${seconds(summary.duration_ms)}">`,
+      ...cases, '</testsuite>', ''].join('\n');
+    fs.writeFileSync(output + '.writing', xml, { flag: 'wx' });
+    fs.renameSync(output + '.writing', output + (summary.success ? '.pass' : '.fail'));
+  } catch { /* A reporter fault must not replace the Node test result. Parent fails closed. */ }
+}
+
+export async function runCoverageGroups(root, groups) {
+  const target = path.join(root, 'target');
+  const surefire = path.join(target, 'surefire-reports');
+  const published = path.join(surefire, 'paircoach-coverage');
+  const tmp = path.join(target, 'coverage-test-tmp');
+  fs.mkdirSync(surefire, { recursive: true });
+  fs.rmSync(published, { recursive: true, force: true });
+  if (groups.length !== 2 || new Set(groups.map(group => group.lane)).size !== 2 ||
+      !groups.every(group => ['tsx', 'nativeMjs'].includes(group.lane))) throw Error('Expected both bounded coverage lanes');
+  fs.mkdirSync(tmp, { recursive: true });
+  const stage = fs.mkdtempSync(path.join(target, 'coverage-witness-'));
+  const reports = path.join(stage, 'paircoach-coverage', 'surefire-reports');
+  try {
+    fs.mkdirSync(reports, { recursive: true });
+    const deadline = Date.now() + 180_000;
+    const failures = [], incomplete = [];
+    // Keep the original command line, test file order, stdout and process status.
+    const originalNodeOptions = process.env.NODE_OPTIONS;
+    const nodeOptions = [originalNodeOptions, `--import=${import.meta.url} --test-reporter=tap --test-reporter=${import.meta.url}`,
+      '--test-reporter-destination=stdout --test-reporter-destination=stderr'].filter(Boolean).join(' ');
+    for (const group of groups) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw Error('Bounded test deadline exceeded');
+      const args = [...group.args];
+      args.splice(args.indexOf('--test') + 1, 0, '--test-timeout=' + Math.min(150_000, remaining));
+      const files = group.args.filter(arg => /^tests\/.*\.test\.(?:mjs|ts)$/.test(arg));
+      const output = path.join(stage, group.lane);
+      let status = 0;
+      try {
+        await runBounded(process.execPath, args, { cwd: root, timeout: remaining,
+          inheritGroup: process.env.PAIRCOACH_COVERAGE_OWNED_GROUP === '1', env: { ...process.env,
+            TMPDIR: tmp, TMP: tmp, TEMP: tmp, NODE_OPTIONS: nodeOptions,
+            [witnessOptions]: JSON.stringify({ lane: group.lane, files, output, originalNodeOptions }) } });
+      } catch (error) {
+        if (error.timedOut) throw error;
+        status = error.testExitCode;
+        failures.push(error.message);
+      }
+      const completed = output + (status === 0 ? '.pass' : '.fail');
+      if (![0, 1].includes(status) || !fs.existsSync(completed)) incomplete.push(group.lane);
+      else fs.renameSync(completed, path.join(reports, `TEST-paircoach-${group.lane}.xml`));
+    }
+    if (incomplete.length) failures.push('Incomplete native JUnit witness: ' + incomplete.join(', '));
+    // Publish the pair in one rename. Existing Java reports in surefire stay untouched.
+    // The extra standard reports directory makes both files discoverable by Surefire readers.
+    if (!incomplete.length) fs.renameSync(path.dirname(reports), published);
+    if (failures.length) throw Error(failures.join('\n'));
+  } finally { fs.rmSync(stage, { recursive: true, force: true }); }
 }
 async function tests() {
   const selection = boundedSelection(root);
   report(selection);
-  const tmp = path.join(root, 'target/coverage-test-tmp');
-  fs.mkdirSync(tmp, { recursive: true });
-  const deadline = Date.now() + 180_000;
-  const failures = [];
-  // Retain canonical TS/native-MJS lanes AND file-bound retirement case filters.
-  for (const group of testArguments(selection)) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) throw Error('Bounded test deadline exceeded');
-    const args = [...group.args];
-    args.splice(args.indexOf('--test') + 1, 0, '--test-timeout=' + Math.min(150_000, remaining));
-    try {
-      await runBounded(process.execPath, args, { timeout: remaining, inheritGroup: process.env.PAIRCOACH_COVERAGE_OWNED_GROUP === '1', env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
-    } catch (error) {
-      if (error.timedOut) throw error;
-      failures.push(error.message);
-    }
-  }
-  if (failures.length) throw Error(failures.join('\n'));
+  await runCoverageGroups(root, testArguments(selection));
 }
 async function coverage() {
   // Fail before measurement for an unclassified/missing source, never silently shrink scope.
