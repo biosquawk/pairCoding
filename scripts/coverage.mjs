@@ -85,7 +85,8 @@ if (process.env[witnessOptions]) {
   delete process.env[witnessOptions];
 }
 const xmlEscape = value => String(value).toWellFormed().replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '�')
-  .replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]);
+  .replace(/[&<>"'\t\n\r]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
+    '\t': '&#x9;', '\n': '&#xA;', '\r': '&#xD;' })[char]);
 const seconds = ms => (ms / 1000).toFixed(6);
 const cancelled = new Set(['cancelledByParent', 'testAborted', 'testTimeoutFailure']);
 
@@ -98,9 +99,12 @@ function caseResult(type, data) {
   const failure = data.details.error;
   return cancelled.has(failure?.failureType) ? 'cancelled' : 'failed';
 }
-function caseXml(data, result) {
+// Keep the display path readable without conflating a literal separator with
+// a parent/child boundary (including separators that touch a name's edge).
+const caseName = ancestry => ancestry.map(({ name }) => name.replace(/\\|(?<=^| )>(?= |$)/g, '\\$&')).join(' > ');
+function caseXml(data, result, name) {
   const error = data.details.error;
-  const attrs = `name="${xmlEscape(data.name)}" classname="${xmlEscape(path.relative(process.cwd(), data.file))}" time="${seconds(data.details.duration_ms)}"`;
+  const attrs = `name="${xmlEscape(name)}" classname="${xmlEscape(path.relative(process.cwd(), data.file))}" time="${seconds(data.details.duration_ms)}"`;
   if (result === 'skipped' || result === 'todo') {
     const note = result === 'todo' ? `TODO: ${data.todo}` : data.skip;
     return `  <testcase ${attrs}><skipped message="${xmlEscape(note)}"/></testcase>`;
@@ -119,7 +123,7 @@ export default async function* junitWitness(events) {
     const missing = new Set(files.map(file => path.resolve(file)));
     let invalid = !missing.size || missing.size !== files.length;
     const counts = { tests: 0, suites: 0, topLevel: 0, passed: 0, failed: 0, cancelled: 0, skipped: 0, todo: 0 };
-    const cases = [];
+    const cases = [], ancestry = [];
     let summary, failures = 0, errors = 0;
     for await (const { type, data } of events) {
       // Drain even an invalid stream: returning early would abort Node's shared TAP stream.
@@ -131,8 +135,18 @@ export default async function* junitWitness(events) {
         } else if (summary || !missing.delete(path.resolve(data.file))) invalid = true;
         continue;
       }
+      // Node's reporting order (test:start, descendants, test:pass/fail)
+      // is depth-first even when tests execute concurrently. Execution-order
+      // events such as test:enqueue/complete aren't suitable for this stack.
+      if (type === 'test:start') {
+        if (summary || data.nesting !== ancestry.length || typeof data.name !== 'string') invalid = true;
+        else ancestry.push(data);
+        continue;
+      }
       if (type !== 'test:pass' && type !== 'test:fail') continue;
-      if (summary || !data.details) { invalid = true; continue; }
+      const started = ancestry.pop();
+      if (summary || !data.details || data.nesting !== ancestry.length || !started ||
+          ['name', 'file', 'line', 'column'].some(key => started[key] !== data[key])) { invalid = true; continue; }
       if (data.nesting === 0) counts.topLevel++;
       if (data.details.type === 'suite') {
         counts.suites++;
@@ -147,9 +161,9 @@ export default async function* junitWitness(events) {
       counts[result]++;
       if (result === 'failed' && data.details.error?.cause?.code === 'ERR_ASSERTION') failures++;
       else if (result === 'failed' || result === 'cancelled') errors++;
-      cases.push(caseXml(data, result));
+      cases.push(caseXml(data, result, caseName([...ancestry, started])));
     }
-    if (invalid || missing.size || !summary || counts.tests === counts.skipped + counts.todo ||
+    if (invalid || missing.size || ancestry.length || !summary || counts.tests === counts.skipped + counts.todo ||
         Object.keys(counts).some(key => counts[key] !== summary.counts[key]) ||
         summary.success !== (failures + errors === 0)) return;
     const xml = ['<?xml version="1.0" encoding="UTF-8"?>',
