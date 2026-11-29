@@ -130,15 +130,17 @@ function validateSet(files) {
 }
 function inventory(root) {
   const found = [];
+  const requiredLearningSources = [...learningRequired, ...javaLearningRequired];
+  const hasRequiredLearningSource = name => requiredLearningSources.some(file => file.startsWith(name + '/'));
   function walk(dir = '') {
     for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
       const name = dir ? dir + '/' + entry.name : entry.name;
       if (allowedSource(name)) {
         if (entry.isDirectory()) { walk(name); continue; }
         safeName(name); readFile(root, name); found.push(name);
-      } else if (entry.isDirectory() && (['src', 'tests', 'docs', 'scripts', 'runtimes', 'docker', 'examples', 'characters', 'java-puzzlers'].includes(name) || ['tests/', 'runtimes/', 'docker/', 'examples/', 'characters/', 'java-puzzlers/'].some(prefix => name.startsWith(prefix)) || learningRequired.some(file => file.startsWith(name + '/')))) {
+      } else if (entry.isDirectory() && (['src', 'tests', 'docs', 'scripts', 'runtimes', 'docker', 'examples', 'characters', 'java-puzzlers'].includes(name) || ['tests/', 'runtimes/', 'docker/', 'examples/', 'characters/', 'java-puzzlers/'].some(prefix => name.startsWith(prefix)) || hasRequiredLearningSource(name))) {
         // Do not descend denylisted test directories (or symlinks).
-        if (learningRequired.some(file => file.startsWith(name + '/')) || ['docs', 'scripts'].includes(name) || ['probe.ts', 'probe.json', 'probe.Dockerfile'].some(file => allowedSource(name + '/' + file))) walk(name);
+        if (hasRequiredLearningSource(name) || ['docs', 'scripts'].includes(name) || ['probe.ts', 'probe.json', 'probe.Dockerfile'].some(file => allowedSource(name + '/' + file))) walk(name);
       }
     }
   }
