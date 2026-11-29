@@ -27,8 +27,28 @@ export interface LiveOptions {
   maintenanceIdentityError?: string;
 }
 type Draft = { content: string; baseVersion: number };
-type Flight = { messageId: string; content: string; stamp?: import('../shared/language-v2').DocumentStamp; projectId?: string; sessionId?: string; generation?: number; baseVersion?: number; controlEpoch?: number; timer?: ReturnType<typeof setTimeout> };
+type SaveScope = { projectId: string; sessionId: string; generation: number; controlEpoch: number };
+type Flight = { messageId: string; content: string; scope: SaveScope; baseVersion: number; baseWorkspaceVersion: number;
+  timer: ReturnType<typeof setTimeout> };
 type Save = { draft: Draft; flight?: Flight; timer?: ReturnType<typeof setTimeout>; conflict: boolean };
+
+type SaveAckDecision = { kind: 'PRESERVE' } | { kind: 'READ_BACK' } |
+  { kind: 'COMMIT'; document: Wire.Document; keepDraft: boolean };
+
+/** A matched reply is not yet a commit. Compare against what was sent and what is still current. */
+function decideSaveAck(flight: Flight, save: Save, doc: Wire.Document | undefined, scope: SaveScope | null,
+  ack: AutosaveAckEnvelope, verified: boolean): SaveAckDecision {
+  if (!doc || !scope || save.conflict || flight.baseVersion !== doc.version) return { kind: 'PRESERVE' };
+  if (flight.scope.projectId !== scope.projectId || flight.scope.sessionId !== scope.sessionId ||
+      flight.scope.generation !== scope.generation || flight.scope.controlEpoch !== scope.controlEpoch ||
+      ack.sessionId !== scope.sessionId || ack.controlEpoch !== scope.controlEpoch) return { kind: 'PRESERVE' };
+  // An exact DUPLICATE can be the first delivery of the ledger's original receipt;
+  // an already settled replay cannot match a live flight.
+  if (!verified || ack.status === 'REJECTED' || ack.documentVersion === null ||
+      ack.documentVersion <= flight.baseVersion || ack.workspaceVersion <= flight.baseWorkspaceVersion) return { kind: 'READ_BACK' };
+  return { kind: 'COMMIT', document: { ...doc, content: flight.content, version: ack.documentVersion },
+    keepDraft: save.draft.content !== flight.content };
+}
 type ProposalDecision = {
   messageId: string; sessionId: string; clientId: string; proposalId: string; accepted: boolean;
   raw: string; wait: Promise<void>; done: () => void; timer?: ReturnType<typeof setTimeout>;
@@ -883,12 +903,18 @@ export class LiveBackend {
     // A throttle, NOT a debounce: continuous typing cannot postpone the first send.
     save.timer = setTimeout(() => { save.timer = undefined; this.flushFile(path); }, 150);
   }
+  private saveScope(): SaveScope | null {
+    const { project, session } = this;
+    return project && session ? { projectId: project.projectId, sessionId: session.sessionId,
+      controlEpoch: session.controlEpoch, generation: this.generation } : null;
+  }
   private flushFile(path: string) {
-    const save = this.saves.get(path), doc = this.documents.get(path);
-    if (!save || !doc || save.flight || save.conflict || !this.synced || this.vetoPending || this.session?.writeOwner !== 'STUDENT') return;
+    const save = this.saves.get(path), doc = this.documents.get(path), project = this.project;
+    if (!save || !doc || !project || save.flight || save.conflict || !this.synced || this.vetoPending || this.session?.writeOwner !== 'STUDENT') return;
     clearTimeout(save.timer); save.timer = undefined;
     const messageId = id();
-    save.flight = { messageId, content: save.draft.content, projectId:this.project?.projectId,sessionId:this.session.sessionId,generation:this.generation,baseVersion:doc.version,controlEpoch:this.session.controlEpoch, timer: setTimeout(() => {
+    save.flight = { messageId, content: save.draft.content, scope: this.saveScope()!, baseVersion: doc.version,
+      baseWorkspaceVersion: project.workspaceVersion, timer: setTimeout(() => {
       this.fail(new Error('Brak ACK zapisu. Draft zachowany; sprawdzam stan serwera.')); this.resync();
     }, 5000) };
     try { this.send('CODE_CHANGED', { path, baseVersion: doc.version, controlEpoch: this.session.controlEpoch, content: save.flight.content, editKind: 'TYPING' }, messageId); }
@@ -907,6 +933,7 @@ export class LiveBackend {
     // Must precede any local workspace/base/draft mutation. Receipt presence is never enough.
     if(verifiedEnvelope)this.wiring.prepareAutosaveAck(envelope);
     else this.wiring.cancelAutosave(p.replyTo); // Legacy negative VIEW handling is not language-ACK proof.
+    if (this.settleSaveAck(envelope, verifiedEnvelope, p.error)) return;
     const viewFlight = this.viewFlight;
     if (viewFlight?.messageId === p.replyTo) {
       clearTimeout(viewFlight.timer); this.viewFlight = null;
@@ -948,34 +975,48 @@ export class LiveBackend {
       this.wiring.authoritativeState(p.controlEpoch);
       this.saves.forEach((_, path) => this.schedule(path));
     }
+  }
+  private settleSaveAck(ack: AutosaveAckEnvelope, verified: boolean, error: Wire.ApiError | null): boolean {
     for (const [path, save] of this.saves) {
-      if (save.flight?.messageId !== p.replyTo) continue;
-      const flight = save.flight; clearTimeout(flight.timer); save.flight = undefined;
-      const doc = this.documents.get(path);
-      if (!doc) { save.conflict = true; this.persist(); break; }
-      if (flight.projectId!==this.project?.projectId || flight.sessionId!==this.session?.sessionId || flight.generation!==this.generation ||
-        flight.controlEpoch!==p.controlEpoch || flight.controlEpoch!==this.session?.controlEpoch || flight.baseVersion!==doc.version) {
-        save.conflict=true; this.wiring.invalidate('CONFLICT'); this.persist(); break;
-      }
-      if (p.status === 'REJECTED' || p.documentVersion === null || p.documentVersion<=doc.version) {
-        save.conflict = true; this.fail(new Error(`${p.error?.code ?? 'SAVE_REJECTED'}: ${p.error?.message ?? 'Zapis odrzucony. Draft zachowany.'}`));
-        void this.loadFile(path, true).catch(e => this.fail(e));
-        if (this.preparing) { this.send('CONTROL_READY', { requestId: this.preparing, workspaceVersion: this.state.workspaceVersion, ready: false }); this.preparing = null; }
-      } else if (save.conflict || doc.version > p.documentVersion) {
-        // Delayed ACK may precede an already observed external version. Never roll disk state back.
-        save.conflict = true;
-        this.state.fileConflict = { path, localDraftContent: save.draft.content, diskContent: doc.content };
+      const flight = save.flight;
+      if (flight?.messageId !== ack.replyTo) continue;
+      const decision = decideSaveAck(flight, save, this.documents.get(path), this.saveScope(), ack, verified);
+      clearTimeout(flight.timer);
+      save.flight = undefined;
+      if (decision.kind === 'COMMIT') {
+        const project = this.project!; // A COMMIT requires the current project scope.
+        this.documents.set(path, decision.document);
+        project.workspaceVersion = Math.max(project.workspaceVersion, ack.workspaceVersion);
+        const entry = project.files.find(file => file.path === path);
+        if (entry) entry.version = decision.document.version;
+        save.draft.baseVersion = decision.document.version;
+        if (!decision.keepDraft) this.saves.delete(path);
+        else if (this.preparing) this.flushFile(path);
+        else this.schedule(path);
+        this.projectState(project);
+        this.wiring.ackTransition(ack);
+        this.applyRuntimeProject();
+        this.persist();
+        this.ready();
+        this.viewThrottle.schedule();
       } else {
-        this.documents.set(path, { ...doc, content: flight.content, version: p.documentVersion });
-        if (this.project) { this.project.workspaceVersion = p.workspaceVersion; const entry = this.project.files.find(f => f.path === path); if (entry) entry.version = p.documentVersion; }
-        save.draft.baseVersion = p.documentVersion;
-        if (save.draft.content === flight.content) this.saves.delete(path);
-        else if (this.preparing) this.flushFile(path); else this.schedule(path);
-        this.projectState(this.project!);
+        save.conflict = true;
+        this.wiring.invalidate('CONFLICT');
+        this.persist();
+        if (decision.kind === 'READ_BACK') {
+          const details = verified ? error : null;
+          this.fail(new Error(`${details?.code ?? 'SAVE_REJECTED'}: ${details?.message ?? 'Zapis odrzucony. Draft zachowany.'}`));
+          void this.loadFile(path, true).catch(e => this.fail(e));
+        }
+        if (this.preparing) {
+          const requestId = this.preparing;
+          this.preparing = null;
+          this.send('CONTROL_READY', { requestId, workspaceVersion: this.state.workspaceVersion, ready: false });
+        }
       }
-      this.wiring.ackTransition(envelope);
-      this.applyRuntimeProject(); this.persist(); this.ready(); this.viewThrottle.schedule(); break;
+      return true;
     }
+    return false;
   }
   saveFileContent(path: string, content: string) {
     this.maintenanceSourceRevision++;
