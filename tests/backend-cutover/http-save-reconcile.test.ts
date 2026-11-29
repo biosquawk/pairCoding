@@ -90,7 +90,9 @@ test('actual HTTP authority COMMITTED→SIGKILL before response recovers origina
   assert.deepEqual((await f.http(port,'POST','/api/runtime/mutation/reconcile',original)).body,result.body);
 });
 test('actual project replacement drains old SAVE and retains its unknown reservation without applying old settings to either binding',async t=>{
-  const f=fixture(t),a=f.app(),port=await a.listen(),p=await f.bind(port),r=request(p,{...settings,aiConsent:true});
+  const f=fixture(t),a=f.app(),port=await a.listen(),p=await f.bind(port),r=request(p,{...settings,aiConsent:false});
+  const settingsFiles=[f.project,f.other].map(root=>path.join(root,'.paircoach','settings.json'));
+  assert.equal(p.settings.aiConsent,true);
   let release!:()=>void,entered!:()=>void;const holding=new Promise<void>(r=>{entered=r;}),finish=new Promise<void>(r=>{release=r;});
   const held=a.gate._withLanguageSourceLease({clientId:'tab',sessionId:p.sessionId,controlEpoch:a.session.state.controlEpoch,actor:'STUDENT',expectedWorkspaceVersion:0},()=>{},async()=>{entered();await finish;}).catch(e=>e);await holding;
   const save=f.http(port,'PUT','/api/project/settings',r),journal=path.join(f.project,'.paircoach','runtime-mutations');
@@ -98,8 +100,12 @@ test('actual project replacement drains old SAVE and retains its unknown reserva
   const open=f.http(port,'POST','/api/project/open',{requestId:randomUUID(),clientId:'tab',rootPath:f.other,settings});
   for(let i=0;!fs.existsSync(path.join(f.other,'.paircoach','runtime-clients'));i++){assert.ok(i<200);await new Promise(r=>setTimeout(r,5));}
   release();await held;assert.equal((await save).status,503);const next=await open;assert.equal(next.status,201,JSON.stringify(next));
-  assert.equal(a.workspace.rootPath,f.other);assert.equal(a.workspace.settings.aiConsent,false);assert.equal(fs.existsSync(path.join(f.project,'.paircoach','settings.json')),false);
+  assert.equal(a.workspace.rootPath,f.other);assert.equal(a.workspace.settings.aiConsent,true);
+  assert.equal(next.body.settings.aiConsent,true);assert.equal(next.body.workspaceVersion,0);
+  for(const file of settingsFiles)assert.equal(fs.existsSync(file),false,file);
   const wrong=await f.http(port,'POST','/api/runtime/mutation/reconcile',mutation(p,r));assert.equal(wrong.status,403);
-  await f.bind(port);const reconciled=await f.http(port,'POST','/api/runtime/mutation/reconcile',mutation(p,r));assert.equal(reconciled.status,200);assert.equal(reconciled.body.state,'DEFINITIVELY_ABORTED');
-  assert.equal(a.workspace.settings.aiConsent,false);assert.equal(a.workspace.workspaceVersion,0);
+  const rebound=await f.bind(port);const reconciled=await f.http(port,'POST','/api/runtime/mutation/reconcile',mutation(p,r));assert.equal(reconciled.status,200);assert.equal(reconciled.body.state,'DEFINITIVELY_ABORTED');
+  assert.equal(a.workspace.rootPath,f.project);assert.equal(a.workspace.settings.aiConsent,true);assert.equal(a.workspace.workspaceVersion,0);
+  assert.equal(rebound.settings.aiConsent,true);assert.equal(rebound.workspaceVersion,0);
+  for(const file of settingsFiles)assert.equal(fs.existsSync(file),false,file);
 });

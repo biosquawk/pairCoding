@@ -62,9 +62,9 @@ test('HTTP explicit open awaits real canonical V2 authority and ignores form def
   assert.equal((await f.http(port,'GET','/api/durable-project')).body.durableProject,null);
   const created=await f.http(port,'POST','/api/durable-project/create',{requestId:randomUUID(),clientId:'tab',projectId:null,sessionId:null,directory:f.root,name:'HTTP startup',locale:'pl'});
   assert.equal(created.status,200);assert.equal(created.body.durableProject.locale,'pl');assert.equal(created.body.durableProject.exercisePath,null);
-  const body={...openBody(f.project),settings:{...settings,aiConsent:true,taskMode:'CODE_REVIEW'}};
+  const body={...openBody(f.project),settings:{...settings,aiConsent:false,taskMode:'CODE_REVIEW'}};
   const r=await f.http(port,'POST','/api/project/open',body);assert.equal(r.status,201);assert.ok(validateV2WireShape('Project',r.body));
-  assert.equal(r.body.settings.aiConsent,false);assert.equal(r.body.settings.taskMode,'IMPLEMENTATION');
+  assert.equal(r.body.settings.aiConsent,true);assert.equal(r.body.settings.taskMode,'IMPLEMENTATION');assert.equal(r.body.workspaceVersion,0);
   assert.equal(r.body.capabilities.execution.runtime.problem.code,'LEGACY_RUN_PROFILE_REQUIRES_MIGRATION');
   assert.equal(r.body.capabilities.execution.modes.RUN_MAIN.canRun,false);assert.equal(r.body.capabilities.language.state,'OFF');
   assert.equal(a.workspace.rootPath,f.project);assert.equal(a.workspace.dataDir,path.join(f.project,'.paircoach'));
