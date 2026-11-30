@@ -5,7 +5,7 @@ import { t, problemText, useLocale, setUiLocale } from './i18n';
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type {ProjectWorkspace} from './shared/durable-project';
+import {useProjectWorkspaceView} from './ui/useProjectWorkspaceView';
 import {SprintPanel} from './components/SprintPanel';
 import {TrainingControls} from './components/TrainingControls';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -60,7 +60,6 @@ export default function App() {
     document.documentElement.dataset.theme=theme;
     try {window.localStorage.setItem(THEME_STORAGE_KEY,theme);} catch { /* Appearance remains usable without storage. */ }
   },[theme]);
-  const [openTabs, setOpenTabs] = useState<string[]>(state.activePath?[state.activePath]:[]);
   const [isDevSimulatorOpen, setIsDevSimulatorOpen] = useState(client.transportMode === 'MOCK_SIMULATOR');
 
   // Resizable panel dimensions
@@ -68,7 +67,6 @@ export default function App() {
   const [bottomPanelHeight, setBottomPanelHeight] = useState(260);
   const [isBottomCollapsed, setIsBottomCollapsed] = useState(false);
   const [isBottomMaximized, setIsBottomMaximized] = useState(false);
-  const [activeBottomTab, setActiveBottomTab] = useState<'console' | 'report'>('console');
 
   // Modals
   const [isFinishModalOpen, setIsFinishModalOpen] = useState(false);
@@ -77,9 +75,7 @@ export default function App() {
   const [isReconcilingRuntime,setIsReconcilingRuntime]=useState(false);
   const [runtimeReconcileResult,setRuntimeReconcileResult]=useState<{scope:string|null;message:string}|null>(null);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
-  const [sidebarTab,setSidebarTab]=useState<'files'|'task'|'chat'|'environment'>('files');
   const [lastReadChat,setLastReadChat]=useState(0);
-  useEffect(()=>{if(sidebarTab==='chat')setLastReadChat(state.chatEntries.length);},[sidebarTab,state.chatEntries.length]);
   const [folderPickerMode,setFolderPickerMode]=useState<null|'exercise'|'create'|'project'>(null);
   const [projectBusy,setProjectBusy]=useState(false);
   const [projectActionError,setProjectActionError]=useState('');
@@ -99,39 +95,16 @@ export default function App() {
     setRecentProjects(entries=>rememberProject(entries,{name,projectFile}));
   },[state.transportMode,state.durableProject?.id,state.durableProject?.name,state.durableProject?.projectFile]);
   const projectActionLock=useRef(false);
-  const workspaceIdentity=useRef('');
-  const editorViews=useRef<NonNullable<ProjectWorkspace['editorViews']>>(Object.create(null));
-  const [viewRevision,setViewRevision]=useState(0);
-  const viewTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
-  const workspaceSaveChain=useRef<Promise<boolean>>(Promise.resolve(true));
-  const workspaceSaveVersion=useRef(0);
-  // Serialize metadata only; skip superseded queued views. This never writes source bytes.
-  function saveWorkspace(workspace:ProjectWorkspace):Promise<boolean> {
-    const project=client.getState().durableProject;
-    if(!project)return Promise.resolve(false);
-    const version=++workspaceSaveVersion.current;
-    const operation=workspaceSaveChain.current.catch(()=>false).then(()=>{
-      if(version!==workspaceSaveVersion.current)return true;
-      const current=client.getState().durableProject;
-      if(current?.id!==project.id||current.exercisePath!==project.exercisePath)return false;
-      return client.saveProjectWorkspace(workspace);
-    });
-    workspaceSaveChain.current=operation;return operation;
-  }
-  function workspaceSnapshot():ProjectWorkspace {
-    const tabs=openTabs.filter(Boolean);
-    return {openTabs:tabs,activePath:tabs.includes(state.activePath)?state.activePath:null,sidebarTab,bottomTab:activeBottomTab,
-      editorViews:Object.fromEntries(Object.entries(editorViews.current).filter(([path])=>tabs.includes(path)))};
-  }
-  function captureEditorView(owner:string,path:string,view:NonNullable<ProjectWorkspace['editorViews']>[string]) {
-    const current=client.getState().durableProject;
-    if(!current||owner!==workspaceIdentity.current||owner!==current.id+':'+(current.exercisePath??''))return;
-    editorViews.current[path]=view;
-    if(viewTimer.current===null)viewTimer.current=setTimeout(()=>{viewTimer.current=null;setViewRevision(v=>v+1);},180);
-  }
-  useEffect(()=>()=>{if(viewTimer.current!==null)clearTimeout(viewTimer.current);},[]);
-  const previousProject=useRef<string|null>(null);
-  const previousAttempt=useRef<string|null>(null);
+  const {openTabs, setOpenTabs, sidebarTab, setSidebarTab, bottomTab:activeBottomTab, setBottomTab:setActiveBottomTab,
+    captureEditorView, flushWorkspaceView, observeWorkspaceConnection} = useProjectWorkspaceView(client, state, projectBusy, projectChanged => {
+    setLastReadChat(0);
+    if (!projectChanged) return;
+    setProjectActionError('');
+    setIsSettingsModalOpen(false);
+    setIsFinishModalOpen(false);
+    setIsRuntimeSettingsOpen(false);
+  });
+  useEffect(()=>{if(sidebarTab==='chat')setLastReadChat(state.chatEntries.length);},[sidebarTab,state.chatEntries.length]);
   const localeChange=useRef(0);
   const isLive=state.transportMode==='LIVE_BACKEND';
   const hasProject=!isLive||!!state.durableProject;
@@ -146,49 +119,12 @@ export default function App() {
     if(accepted)setUiLocale(next);else setProjectActionError(t('Preferencja języka nie została potwierdzona przez serwer.'));
   }
   useEffect(()=>{if(state.locale)setUiLocale(state.locale);},[state.locale]);
-  useEffect(()=>{
-    if(!isLive)return;
-    const project=state.durableProject;
-    const identity=project?project.id+':'+(project.exercisePath??''):'';
-    if(identity===workspaceIdentity.current)return;
-    workspaceIdentity.current=identity;
-    editorViews.current=Object.assign(Object.create(null),structuredClone(project?.workspace.editorViews??{}));
-    if(viewTimer.current!==null){clearTimeout(viewTimer.current);viewTimer.current=null;}
-    setOpenTabs(project?.workspace.openTabs??[]);
-    // A sprint transition is still task work; a new exercise's default 'files'
-    // must not hide Next/resume. Ordinary project/folder opens restore saved UI.
-    const sprintTransition=previousProject.current===project?.id && !!previousAttempt.current &&
-      !!project?.sprint?.activeAttemptId && previousAttempt.current!==project.sprint.activeAttemptId;
-    setSidebarTab(sprintTransition?'task':project?.workspace.sidebarTab??'files');
-    setActiveBottomTab(project?.workspace.bottomTab??'console');
-    setLastReadChat(0);
-    if(previousProject.current!==project?.id){setProjectActionError('');setIsSettingsModalOpen(false);setIsFinishModalOpen(false);setIsRuntimeSettingsOpen(false);}
-    previousProject.current=project?.id??null;
-    previousAttempt.current=project?.sprint?.activeAttemptId??null;
-  },[isLive,state.durableProject?.id,state.durableProject?.exercisePath]);
-  // Only the current backend-acknowledged workspace owns this view-state write.
-  // Source drafts continue to use the existing WriteGate/ACK path, never this metadata save.
-  useEffect(()=>{
-    const project=state.durableProject;
-    if(!isLive||!project||!project.exercisePath||projectBusy||state.isOffline||state.workspaceVersion===0)return;
-    const identity=project.id+':'+project.exercisePath;
-    if(workspaceIdentity.current!==identity)return;
-    const current=client.getState();
-    if(current.durableProject?.id!==project.id||current.durableProject?.exercisePath!==project.exercisePath)return;
-    // Defer so restoring project state cannot be overwritten by a previous render.
-    const timer=window.setTimeout(()=>{
-      const latest=client.getState().durableProject;
-      if(latest?.id!==project.id||latest.exercisePath!==project.exercisePath)return;
-      void saveWorkspace(workspaceSnapshot());
-    },180);
-    return()=>window.clearTimeout(timer);
-  },[isLive,state.durableProject?.id,state.durableProject?.exercisePath,openTabs,state.activePath,sidebarTab,activeBottomTab,viewRevision,projectBusy,state.isOffline,state.workspaceVersion]);
   async function projectAction(action:()=>Promise<boolean>) {
     if(projectActionLock.current)return false;
     projectActionLock.current=true;setProjectBusy(true);setProjectActionError('');
     try {
       const current=client.getState().durableProject;
-      if(current?.exercisePath&&!await saveWorkspace(workspaceSnapshot())) {
+      if(current?.exercisePath&&!await flushWorkspaceView()) {
         setProjectActionError(client.getState().projectError??t('Zapis projektu niepotwierdzony'));return false;
       }
       if(await action()) {
@@ -212,6 +148,8 @@ export default function App() {
   // Subscribe to client state changes
   useEffect(() => {
     const unsub = client.onStateChanged((newState) => {
+      // React may batch an offline/online pair; fence old metadata on each publication.
+      observeWorkspaceConnection(newState);
       setState(newState);
       // Clean up deleted/renamed tabs and ensure active path is valid
       setOpenTabs((prev) => {
@@ -228,9 +166,11 @@ export default function App() {
         return validTabs.length===prev.length&&validTabs.every((path,index)=>path===prev[index])?prev:validTabs;
       });
     });
-    setState(client.getState());
+    const current = client.getState();
+    observeWorkspaceConnection(current);
+    setState(current);
     return unsub;
-  }, []);
+  }, [observeWorkspaceConnection]);
 
   // Handle Double-Escape Keydown for VETO (<= 400ms interval, !e.repeat)
   useEffect(() => {
@@ -512,7 +452,7 @@ export default function App() {
               theme={theme}
               contentFontSize={contentFontSize}
               initialEditorViews={state.durableProject?.workspace.editorViews}
-              onEditorViewChange={(path,view)=>captureEditorView((state.durableProject?.id??'')+':'+(state.durableProject?.exercisePath??''),path,view)}
+              onEditorViewChange={captureEditorView}
               key={(state.durableProject?.id??'mock')+':'+state.scenario.id}
               projectId={state.scenario.id}
               languageBinding={client.getEditorLanguageBinding()}
