@@ -11,10 +11,31 @@ import { contentSha256 } from '../language/uriCodec';
 import type * as Wire from '../shared/protocol';
 import { EditorViewThrottleP2, sameEditorViewP2, type EditorViewObservationP2 } from './editorViewP2';
 import type { ReportSummary } from './reportHistory';
-import type { CoachEditStep, EndReason, ProjectSettings, WindowPresence } from '../types/paircoach';
+import type { ChatEntry, CoachEditStep, EndReason, ProjectSettings, WindowPresence } from '../types/paircoach';
 import type { ClientState, ServerMessage, ServerPayloads, UpdatedFile, ProjectSnapshot, BundleSnapshot } from './liveTypes';
 import type {FolderListing} from '../shared/folders';
 import { emptyLiveState, mapDocument, mapProposal, mapReport, mapRun, mapSettings } from './liveMapper';
+
+// Keep the set in step with the server's locale-stamped coach output. Control state
+// and ACKs are authoritative even while presentation for an old locale is fenced.
+const localizedCoachOutput: ReadonlySet<ServerMessage['type']> = new Set([
+  'CHAT_REPLY', 'COACH_HINT_BUBBLE', 'COACH_POINTER', 'ACTION_PROPOSAL', 'COACH_STEP_EDIT', 'CONTROL_PREPARE',
+]);
+
+function classifyServerSequence(message: ServerMessage, session: Pick<Wire.Session, 'sessionId'> | null, lastSeq: number) {
+  if (message.protocolVersion !== '3.0' || !Number.isSafeInteger(message.seq) || message.seq < 1 ||
+      (session && message.sessionId !== session.sessionId)) throw new Error('Niepoprawna koperta protokołu.');
+  if (message.seq <= lastSeq) return 'REPLAY';
+  // A fresh snapshot can bridge a gap. Only snapshot installation commits its sequence.
+  return message.type === 'SESSION_SNAPSHOT' || message.seq === lastSeq + 1 ? 'ACCEPT' : 'GAP';
+}
+
+function canPresentCoachOutput(message: ServerMessage, locale: Locale, switching: boolean): boolean {
+  if (!localizedCoachOutput.has(message.type)) return true;
+  // Some legacy payload types omit this server-stamped field; absence remains valid.
+  const { locale: outputLocale } = message.payload as { locale?: Locale };
+  return !switching && (!outputLocale || outputLocale === locale);
+}
 
 type Socket = Pick<WebSocket, 'readyState' | 'send' | 'close' | 'onopen' | 'onmessage' | 'onerror' | 'onclose'>;
 export interface LiveOptions {
@@ -780,9 +801,14 @@ export class LiveBackend {
     } catch (error) { this.fail(error); this.resync(); }
   }
   receive(message: ServerMessage) {
-    if (message.protocolVersion !== '3.0' || !Number.isSafeInteger(message.seq) || message.seq < 1 || (this.session && message.sessionId !== this.session.sessionId)) throw new Error('Niepoprawna koperta protokołu.');
+    const sequence = classifyServerSequence(message, this.session, this.lastSeq);
+    if (sequence === 'REPLAY') return;
+    if (sequence === 'GAP') {
+      this.fail(new Error('Luka w sekwencji serwera. Wymagana synchronizacja.'));
+      this.resync();
+      return;
+    }
     if (message.type === 'SESSION_SNAPSHOT') {
-      if (message.seq <= this.lastSeq) return;
       // A shaped V2 project may not silently downgrade a missing/malformed REQUIRED bootstrap
       // to legacy/null. Mixed raw settings retain their explicit manual-migration path only.
       if(validateV2WireShape('Project',message.payload.project)&&!validateV2WireShape('SessionBundle',message.payload)) {
@@ -792,13 +818,9 @@ export class LiveBackend {
       }
       void this.snapshot(message.payload, message.seq);return;
     }
-    if (message.seq <= this.lastSeq) return; // duplicate never reapplies
-    if (message.seq !== this.lastSeq + 1) { this.fail(new Error('Luka w sekwencji serwera. Wymagana synchronizacja.')); this.resync(); return; }
+    // Filtered presentation still consumes its wire sequence; the next ACK is not a gap.
     this.lastSeq = message.seq;
-    if(['CHAT_REPLY','COACH_HINT_BUBBLE','COACH_POINTER','ACTION_PROPOSAL','COACH_STEP_EDIT','CONTROL_PREPARE'].includes(message.type)) {
-      const outputLocale=(message.payload as {locale?:Locale}).locale;
-      if(this.localeSwitching || outputLocale && outputLocale!==this.state.locale)return;
-    }
+    if (!canPresentCoachOutput(message, this.state.locale, this.localeSwitching)) return;
     if(message.type==='COMPLETE_RESULT'||message.type==='DIAGNOSTICS'||message.type==='LANGUAGE_STATUS') {
       if(!validateLanguageServerMessage(message)) throw new Error('Niepoprawna odpowiedź językowa V2.');
       this.wiring.receive(message); return;
@@ -850,30 +872,11 @@ export class LiveBackend {
         }
         this.state.activePointer = null; this.state.activeHintBubble = null; break;
       }
-      case 'COACH_POINTER': {
-        const p = message.payload;
-        this.state.activePointer = !p.clear && p.range && this.documents.get(p.path)?.version === p.documentVersion && !this.saves.has(p.path) ? { path: p.path, documentVersion: p.documentVersion, ...p.range } : null; break;
-      }
-      case 'COACH_HINT_BUBBLE': {
-        const p = message.payload;
-        if (p.path && (this.documents.get(p.path)?.version !== p.documentVersion || this.saves.has(p.path))) break;
-        this.state.activeHintBubble = { id: p.id, path: p.path ?? this.state.activePath, documentVersion: p.documentVersion ?? 0, line: p.range?.startLine ?? 1, text: p.text.slice(0, 400), severity: p.severity, createdAt: Date.now() };
-        if (p.source !== 'EDITOR_REQUEST') this.state.chatEntries = [...this.state.chatEntries, { id: p.id, sender: 'COACH', message: p.text,
-          timestamp: p.createdAt ? Date.parse(p.createdAt) : Date.now(), locale: p.locale }];
-        break;
-      }
-      case 'ACTION_PROPOSAL': {
-        this.proposals.set(message.payload.proposalId, message.payload);
-        const proposal = mapProposal(message.payload); this.state.activeProposal = proposal;
-        this.state.chatEntries = [...this.state.chatEntries, { id: proposal.id, sender: 'COACH', message: proposal.questionText, timestamp: Date.now(), proposal }]; break;
-      }
+      case 'COACH_POINTER': this.applyCoachPointer(message.payload); break;
+      case 'COACH_HINT_BUBBLE': this.applyCoachHint(message.payload); break;
+      case 'ACTION_PROPOSAL': this.applyCoachProposal(message.payload); break;
       case 'DURABLE_PROJECT_STATE': this.acceptDurableState(message.payload);break;
-      case 'CHAT_REPLY': {
-        const p = message.payload;
-        this.state.chatEntries = [...this.state.chatEntries, { id: message.messageId, sender: 'COACH', message: p.text,
-          timestamp: p.createdAt ? Date.parse(p.createdAt) : Date.now(), locale:p.locale }];
-        break;
-      }
+      case 'CHAT_REPLY': this.appendCoachText(message.messageId, message.payload); break;
       case 'RUN_STATE':
         if(!validateRunV2(message.payload)) { this.state.connectionError='Odrzucono wykonanie spoza kontraktu V2; bez uruchamiania na hoście.'; break; }
         if(this.project && this.session)this.latestRuntimeRun={run:structuredClone(message.payload),seq:message.seq,projectId:this.project.projectId,sessionId:this.session.sessionId};
@@ -893,6 +896,32 @@ export class LiveBackend {
         if(message.payload.code==='PROJECT_SAVE_FAILED')this.state.projectError=message.payload.message; this.fail(new Error(`${message.payload.code}: ${message.payload.message}`)); break;
     }
     this.publish();
+  }
+  private hasLiveCoachAnchor(path: string, version: number | null): boolean {
+    return this.documents.get(path)?.version === version && !this.saves.has(path);
+  }
+  private applyCoachPointer(p: ServerPayloads['COACH_POINTER']) {
+    this.state.activePointer = !p.clear && p.range && this.hasLiveCoachAnchor(p.path, p.documentVersion)
+      ? { path: p.path, documentVersion: p.documentVersion, ...p.range } : null;
+  }
+  private applyCoachHint(p: ServerPayloads['COACH_HINT_BUBBLE']) {
+    if (p.path && !this.hasLiveCoachAnchor(p.path, p.documentVersion)) return;
+    this.state.activeHintBubble = { id: p.id, path: p.path ?? this.state.activePath, documentVersion: p.documentVersion ?? 0,
+      line: p.range?.startLine ?? 1, text: p.text.slice(0, 400), severity: p.severity, createdAt: Date.now() };
+    // The editor request has a separate CHAT_REPLY, not a second chat entry from its bubble.
+    if (p.source !== 'EDITOR_REQUEST') this.appendCoachText(p.id, p);
+  }
+  private applyCoachProposal(p: ServerPayloads['ACTION_PROPOSAL']) {
+    this.proposals.set(p.proposalId, p);
+    const proposal = mapProposal(p);
+    this.state.activeProposal = proposal;
+    this.appendCoachEntry({ id: proposal.id, message: proposal.questionText, timestamp: Date.now(), proposal });
+  }
+  private appendCoachText(id: string, p: Pick<ServerPayloads['CHAT_REPLY'], 'text' | 'createdAt' | 'locale'>) {
+    this.appendCoachEntry({ id, message: p.text, timestamp: p.createdAt ? Date.parse(p.createdAt) : Date.now(), locale: p.locale });
+  }
+  private appendCoachEntry(entry: Omit<ChatEntry, 'sender'>) {
+    this.state.chatEntries = [...this.state.chatEntries, { ...entry, sender: 'COACH' }];
   }
   private appendLogs(p: ServerPayloads['RUN_OUTPUT']) {
     let remaining = 65536;
