@@ -1,0 +1,185 @@
+/** Actual App / React in Chromium. Controlled client/editor ports, not LIVE transport. */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {build} from 'esbuild';
+import {chromium, expect} from '@playwright/test';
+import {MockBackendSimulator} from '../../src/services/simulator';
+import {readLearningPack} from '../../src/server/sprint/LearningPack';
+import {createWorkspaceViewQueue, workspaceViewKey} from '../../src/ui/projectWorkspaceView';
+import type {DurableProject, ProjectWorkspace} from '../../src/shared/durable-project';
+
+const project = (id: string, exercisePath: string): DurableProject => ({id, name: id, directory: '/fixture',
+  projectFile: `/fixture/${id}.paircoding.json`, exercisePath, locale: 'pl', workspace: {openTabs:[], activePath:null}});
+const view = (file: string) => ({openTabs:[file], activePath:file});
+const latch = () => { let resolve!: (value: boolean) => void;
+  const promise = new Promise<boolean>(done => {resolve = done;}); return {promise, resolve}; };
+
+test('workspace metadata queue coalesces within a scope, drops changed ownership through a fast offline round trip, and recovers from a failed write', async () => {
+  const a = project('A', '/fixture/one'), b = project('A', '/fixture/two');
+  let state = {transportMode:'LIVE_BACKEND' as const, durableProject:a, isOffline:false, workspaceVersion:1};
+  const sent: ProjectWorkspace[] = [];
+  const first = latch(), started = latch();
+  const queue = createWorkspaceViewQueue(() => state, async metadata => {
+    sent.push(metadata);
+    if (metadata.activePath === 'first.java') { started.resolve(true); return first.promise; }
+    if (metadata.activePath === 'fail.java') throw Error('controlled persistence failure');
+    return true;
+  });
+  assert.equal(queue.current(workspaceViewKey(b)), null);
+  const old = queue.current(workspaceViewKey(a));
+  assert.ok(old);
+  const inFlight = queue.save(old,view('first.java'));
+  await started.promise;
+  const oldQueued = queue.save(old,view('old.java'));
+  state = {...state,isOffline:true}; queue.observe(state);
+  assert.equal(await queue.save(old,view('offline.java')),false);
+  state = {...state,isOffline:false}; queue.observe(state);
+  const reconnected = queue.current(workspaceViewKey(a));
+  assert.ok(reconnected && reconnected !== old);
+  const superseded = queue.save(reconnected,view('superseded.java'));
+  const latest = queue.save(reconnected,view('latest.java'));
+  first.resolve(true);
+  assert.deepEqual(await Promise.all([inFlight,oldQueued,superseded,latest]),[false,false,true,true]);
+  assert.deepEqual(sent.map(item => item.activePath),['first.java','latest.java']);
+  state = {...state,durableProject:b}; queue.observe(state);
+  assert.equal(await queue.save(reconnected,view('prior-exercise.java')),false);
+  const next = queue.current(workspaceViewKey(b));
+  assert.ok(next);
+  await assert.rejects(queue.save(next,view('fail.java')),/controlled persistence failure/);
+  assert.equal(await queue.save(next,view('next.java')),true);
+  state = {...state,workspaceVersion:0};
+  assert.equal(queue.current(workspaceViewKey(b)), null);
+  assert.deepEqual(sent.map(item => item.activePath),['first.java','latest.java','fail.java','next.java']);
+});
+
+test('App restores ordinary and sprint views and does not persist stale metadata after exercise/project switch or offline', {timeout: 60_000}, async t => {
+  await fs.mkdir('target',{recursive:true});
+  const temp = await fs.mkdtemp(path.resolve('target/app-workspace-view-'));
+  t.after(() => fs.rm(temp,{recursive:true,force:true}));
+  const pack = readLearningPack();
+  const initial = new MockBackendSimulator().getFullState();
+  const [fileA,fileB] = initial.files.filter(file => file.kind==='FILE').map(file=>file.path);
+  assert.ok(fileA && fileB && fileA!==fileB);
+  await build({stdin:{contents:`
+    import React, {act} from 'react';
+    import {createRoot} from 'react-dom/client';
+    import App from './src/App';
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const base = ${JSON.stringify(initial)}, pack = ${JSON.stringify(pack)};
+    const [fileA,fileB] = ${JSON.stringify([fileA,fileB])};
+    const makeView = scrollTop => ({scrollTop,scrollLeft:0,position:{lineNumber:1,column:1},selection:{startLineNumber:1,startColumn:1,endLineNumber:1,endColumn:1}});
+    const sprint = index => ({sprintId:'sprint',packId:pack.id,packVersion:pack.version,topics:['http'],startLevel:1,budgetMinutes:45,elapsedMs:0,status:'ACTIVE',activeAttemptId:'attempt-'+index,
+      attempts:[{attemptId:'attempt-'+index,taskId:['get-item','create-item'][index],sessionId:'session-'+index,
+      startedAt:'2026-11-30T00:00:00Z',outcome:'IN_PROGRESS',runs:[],help:false,selfAssessment:null}],recommendation:{taskId:['create-item','get-item'][index],reason:'AVAILABLE_IN_SELECTED_TOPICS'},requests:[]});
+    const make = (id,index,sidebarTab,bottomTab,file) => ({id,name:id,directory:'/fixture',projectFile:'/fixture/'+id+'.paircoding.json',exercisePath:'/fixture/'+id+'/'+index,locale:id==='ordinary'?'en':'pl',
+      workspace:{openTabs:[file],activePath:file,sidebarTab,bottomTab,editorViews:{[file]:makeView(index+7)}} ,...(id==='sprint'?{sprint:sprint(index)}:{})});
+    const ordinary = make('ordinary',0,'chat','report',fileA), start = make('sprint',0,'task','console',fileA), next = make('sprint',1,'files','report',fileB);
+    let state={...base,transportMode:'LIVE_BACKEND',locale:'en',durableProject:null,isOffline:false,workspaceVersion:0,
+      activePath:'',pendingPaths:[],taskReadError:null,connectionError:null,storageError:null};
+    const listeners=new Set(), writes=[];
+    function publish(patch){state={...state,...patch};for(const listener of listeners)listener(state);}
+    function confirm(project){publish({durableProject:project,locale:project.locale,activePath:project.workspace.activePath,workspaceVersion:1,isOffline:false});}
+    let finish=null, holdNext=false, rejectNext=false, closeCalls=0;
+    globalThis.workspaceClient={transportMode:'LIVE_BACKEND',getState:()=>state,onStateChanged:cb=>{listeners.add(cb);return()=>listeners.delete(cb);},
+      openDurableProject:async()=>{confirm(ordinary);return true;},listFolders:async()=>({path:'/fixture',parent:null,directories:[]}),listProjectFiles:async()=>({path:'/fixture',parent:null,directories:[]}),
+      closeDurableProject:async()=>{closeCalls++;publish({durableProject:null,workspaceVersion:0,activePath:''});return true;},
+      sendWindowState:()=>{},getEditorLanguageBinding:()=>null,getReportHistoryScope:()=>null,
+      readSprint:async()=>({pack,sprint:state.durableProject.sprint}),
+      saveProjectWorkspace:metadata=>{writes.push({project:state.durableProject.id,exercise:state.durableProject.exercisePath,offline:state.isOffline,metadata});
+        if(rejectNext){rejectNext=false;return Promise.resolve(false);}
+        if(!holdNext)return Promise.resolve(true);holdNext=false;return new Promise(resolve=>{finish=resolve;});},
+      selectFile:file=>publish({activePath:file}),updateFileContent:()=>{throw Error('view metadata must never write source');}};
+    const root=createRoot(document.getElementById('root'));
+    let staleEditor;
+    globalThis.workspaceFixture={
+      mount:()=>act(async()=>{window.localStorage.setItem('paircoach:recent-projects:v1',JSON.stringify([{name:'ordinary',projectFile:ordinary.projectFile}]));root.render(React.createElement(App));}),
+      start:()=>act(async()=>confirm(start)),next:()=>act(async()=>confirm(next)),
+      hold:()=>{holdNext=true;},reject:()=>{rejectNext=true;},closeCalls:()=>closeCalls,release:()=>act(async()=>{finish(true);}),
+      offline:()=>act(async()=>publish({isOffline:true,workspaceVersion:0,files:[]})),
+      reconnectAndRelease:()=>act(async()=>{publish({isOffline:false,workspaceVersion:1,files:base.files});finish(true);}),
+      retainEditor:()=>{staleEditor=globalThis.workspaceEditor.onEditorViewChange;},
+      lateEditor:scroll=>act(async()=>staleEditor(fileB,makeView(scroll))),
+      editor:scroll=>act(async()=>globalThis.workspaceEditor.onEditorViewChange(fileB,makeView(scroll))),
+      writes:()=>writes,
+      click:selector=>act(async()=>{const node=document.querySelector(selector);if(!node)throw Error(selector);node.click();})};
+  `,resolveDir:process.cwd(),loader:'js'},outfile:path.join(temp,'App.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',
+    define:{'process.env.NODE_ENV':'"development"'},plugins:[{name:'app-ports',setup(builder){
+      builder.onResolve({filter:/\/services\/PairCoachClient$/},()=>({path:'client',namespace:'workspace-fixture'}));
+      builder.onResolve({filter:/\/components\/EditorPanel$/},()=>({path:'editor',namespace:'workspace-fixture'}));
+      builder.onLoad({filter:/.*/,namespace:'workspace-fixture'},args=>({loader:'js',contents:args.path==='client'
+        ? 'export const client=new Proxy({}, {get:(_,name)=>globalThis.workspaceClient[name]});'
+        : 'export function EditorPanel(props){globalThis.workspaceEditor=props;return null;}'}));
+    }}]});
+  await fs.writeFile(path.join(temp,'index.html'),'<!doctype html><meta charset="utf-8"><div id="root"></div><script src="App.js"></script>');
+  const browser = await chromium.launch({headless:true,env:{...process.env,TMPDIR:'target'},
+    executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined});
+  t.after(() => browser.close());
+  const browserContext = await browser.newContext();
+  await browserContext.route(/^https?:/,route => route.abort());
+  const page = await browserContext.newPage();
+  const errors:string[]=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.goto(pathToFileURL(path.join(temp,'index.html')).href);
+  await page.evaluate('workspaceFixture.mount()');
+  const run = (code: string) => page.evaluate(code);
+  const writes = () => run('workspaceFixture.writes()') as Promise<{project:string;exercise:string;offline:boolean;metadata:ProjectWorkspace}[]>;
+  const settle = () => page.waitForTimeout(440);
+  await run(`workspaceFixture.click('button[title="/fixture/ordinary.paircoding.json"]')`);
+  await expect(page.locator('#sidebar-tab-chat')).toHaveAttribute('aria-selected','true');
+  await expect.poll(() => run('document.documentElement.lang')).toBe('en');
+  await expect.poll(async () => (await writes()).at(-1)?.metadata).toMatchObject({openTabs:[fileA],activePath:fileA,sidebarTab:'chat',bottomTab:'report'});
+  await run('workspaceFixture.start()');
+  await expect(page.locator('#sidebar-tab-task')).toHaveAttribute('aria-selected','true');
+  await expect.poll(async () => (await writes()).at(-1)?.exercise).toBe('/fixture/sprint/0');
+
+  // Hold an admitted request and queue another old view behind it before moving exercises.
+  const before = (await writes()).length;
+  await run('workspaceFixture.hold()');
+  await run('workspaceFixture.click("#sidebar-tab-files")');
+  await expect.poll(async () => (await writes()).length).toBe(before+1);
+  await run('workspaceFixture.click("#sidebar-tab-chat")');
+  await settle();
+  await run('workspaceFixture.retainEditor()');
+  await run('workspaceFixture.next()');
+  await expect(page.locator('#sidebar-tab-task')).toHaveAttribute('aria-selected','true');
+  await expect.poll(() => run('document.documentElement.lang')).toBe('pl');
+  await run('workspaceFixture.lateEditor(999)');
+  await run('workspaceFixture.release()');
+  await expect.poll(async () => (await writes()).at(-1)?.exercise).toBe('/fixture/sprint/1');
+  const sprintWrites = (await writes()).slice(before);
+  assert.equal(sprintWrites.filter(write => write.exercise==='/fixture/sprint/0').length,1,'old queued metadata never hits port');
+  assert.ok(sprintWrites.filter(write => write.exercise==='/fixture/sprint/1').every(write =>
+    write.metadata.activePath===fileB && write.metadata.sidebarTab==='task' && write.metadata.bottomTab==='report' && write.metadata.editorViews?.[fileB].scrollTop===8));
+
+  // Old metadata already queued behind a real in-flight request must not drain on reconnect.
+  const beforeOffline = (await writes()).length;
+  await run('workspaceFixture.hold()');
+  await run('workspaceFixture.click("#sidebar-tab-chat")');
+  await expect.poll(async () => (await writes()).length).toBe(beforeOffline+1);
+  await run('workspaceFixture.click("#sidebar-tab-files")');
+  await settle();
+  await run('workspaceFixture.click("#sidebar-tab-task")'); // this second stale timer has not fired
+  await run('workspaceFixture.offline()');
+  const count = (await writes()).length;
+  await settle();
+  assert.equal((await writes()).length,count);
+  assert.deepEqual(await run('workspaceEditor.openTabs'),[fileB]);
+  await run('workspaceFixture.reconnectAndRelease()');
+  // The queued 'files' view predates both the offline boundary and a newer local panel choice.
+  await run('workspaceFixture.editor(27)');
+  await expect.poll(async () => (await writes()).at(-1)?.metadata.editorViews?.[fileB].scrollTop).toBe(27);
+  assert.ok((await writes()).every(write => !write.offline));
+  assert.ok((await writes()).slice(count).every(write => write.metadata.sidebarTab==='task'),'pre-offline queued files view must not be written after reconnect');
+  await run('workspaceFixture.click("#sidebar-tab-files")');
+  await expect.poll(async () => (await writes()).at(-1)?.metadata.sidebarTab).toBe('files');
+  await run('workspaceFixture.reject()');
+  const close = page.getByRole('button',{name:'Zamknij projekt',exact:true});
+  await close.click();
+  await expect(page.getByRole('alert')).toContainText('Zapis projektu niepotwierdzony');
+  assert.equal(await run('workspaceFixture.closeCalls()'),0,'no project transition on unconfirmed metadata save');
+  assert.deepEqual(await run('workspaceEditor.openTabs'),[fileB]);
+  assert.deepEqual(errors,[]);
+});
