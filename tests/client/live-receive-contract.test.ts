@@ -1,0 +1,145 @@
+/** Public LiveBackend state and wire behavior; synthetic transport, not LIVE. */
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {setImmediate} from 'node:timers/promises';
+import {LiveBackend, type LiveOptions} from '../../src/services/LiveBackend';
+import type {ServerMessage, ServerPayloads} from '../../src/services/liveTypes';
+import type {SessionBundleV2} from '../../src/shared/runtime-v2';
+import {validateV2WireShape} from '../../src/shared/validation-v2';
+import {bundle} from '../frontend-cutover/fixtures';
+
+const createdAt = '2026-11-20T15:00:00Z';
+type Sent = {type: string; messageId: string; payload: Record<string, unknown>};
+
+async function fixture(t: TestContext) {
+  const b = bundle() as SessionBundleV2;
+  assert.ok(validateV2WireShape('SessionBundle', b), 'fixture starts in V2');
+  const sent: Sent[] = [];
+  const ws = {
+    readyState: 1 as WebSocket['readyState'], onopen: null, onclose: null, onerror: null,
+    onmessage: null as ((event: MessageEvent) => void) | null,
+    send(raw: string) { sent.push(JSON.parse(raw)); },
+    close() { ws.readyState = 3; },
+  } satisfies ReturnType<NonNullable<LiveOptions['socket']>>;
+  let resolveLocale!: (response: Response) => void;
+  const localePost = new Promise<Response>(resolve => { resolveLocale = resolve; });
+  const durable = {locale: 'pl', durableProject: null, projectError: null};
+  const client = new LiveBackend({token: 'local-fixture-token', clientId: 'c1', socket: () => ws,
+    fetch: async request => {
+      switch (new URL(String(request)).pathname) {
+        case '/api/durable-project': return Response.json(durable);
+        case '/api/durable-project/locale': return localePost;
+        case '/api/project': return Response.json(b.project);
+        case '/api/session': return Response.json(b.session);
+        case '/api/snapshots': return Response.json([]);
+        case '/api/file': return Response.json(b.activeDocument);
+        default: throw Error(`unexpected fixture call: ${request}`);
+      }
+    },
+  });
+  t.after(() => { resolveLocale(Response.json(durable)); client.close(); });
+  await client.connect();
+  function frame<T extends keyof ServerPayloads>(seq: number, type: T, payload: ServerPayloads[T], overrides: Partial<Pick<ServerMessage, 'sessionId' | 'messageId'>> = {}) {
+    return {protocolVersion: '3.0', messageId: randomUUID(), sessionId: b.session.sessionId, seq, type, payload, ...overrides} as ServerMessage;
+  }
+  function receive<T extends keyof ServerPayloads>(seq: number, type: T, payload: ServerPayloads[T]) {
+    const message = frame(seq, type, payload);
+    client.receive(message);
+    return message;
+  }
+  receive(5, 'SESSION_SNAPSHOT', b); // A fresh snapshot bridges a sequence gap.
+  await setImmediate();
+  assert.equal(client.getState().isOffline, false);
+  return {client, ws, b, sent, frame, receive, finishLocale: () => resolveLocale(Response.json({...durable, locale: 'en'}))};
+}
+
+const reply: ServerPayloads['CHAT_REPLY'] = {replyTo: 'fresh-chat', text: 'Ordinary reply', createdAt, locale: 'pl'};
+const range = {startLine: 1, startColumn: 1, endLine: 1, endColumn: 2};
+
+test('foreign envelopes are rejected before replay; new replies append once, a gap disconnects', async t => {
+  const f = await fixture(t);
+  assert.throws(() => f.client.receive(f.frame(5, 'CHAT_REPLY', reply, {sessionId: 'other-exercise'})), /Niepoprawna koperta/);
+  assert.throws(() => f.client.receive(f.frame(NaN, 'CHAT_REPLY', reply)), /Niepoprawna koperta/);
+  assert.throws(() => f.client.receive(f.frame(6, 'CHAT_REPLY', reply, {sessionId: 'other-exercise'})), /Niepoprawna koperta/);
+  const good = f.receive(6, 'CHAT_REPLY', reply);
+  const editor = f.receive(7, 'CHAT_REPLY', {...reply, replyTo: null, source: 'EDITOR_REQUEST', text: 'Editor reply'});
+  f.receive(7, 'CHAT_REPLY', {...reply, text: 'Duplicate'});
+  f.receive(6, 'CHAT_REPLY', {...reply, text: 'Old'});
+  f.receive(5, 'SESSION_SNAPSHOT', {...f.b, languageBootstrap: undefined} as unknown as SessionBundleV2);
+  assert.deepEqual(f.client.getState().chatEntries, [
+    {id: good.messageId, sender: 'COACH', message: 'Ordinary reply', timestamp: Date.parse(createdAt), locale: 'pl'},
+    {id: editor.messageId, sender: 'COACH', message: 'Editor reply', timestamp: Date.parse(createdAt), locale: 'pl'},
+  ]);
+  f.receive(9, 'CHAT_REPLY', {...reply, text: 'Gap'});
+  assert.equal(f.client.getState().chatEntries.length, 2);
+  assert.equal(f.client.getState().isOffline, true);
+  assert.equal(f.ws.readyState, 3);
+});
+
+test('new V2 snapshot without its bootstrap fails closed without replacing the conversation', async t => {
+  const f = await fixture(t);
+  f.receive(6, 'CHAT_REPLY', reply);
+  const {languageBootstrap, ...missing} = f.b;
+  assert.ok(validateV2WireShape('Project', missing.project));
+  assert.ok(!validateV2WireShape('SessionBundle', missing));
+  const invalid = f.frame(7, 'SESSION_SNAPSHOT', missing as unknown as SessionBundleV2);
+  f.ws.onmessage!({data: JSON.stringify(invalid)} as MessageEvent);
+  assert.equal(f.client.getState().writeOwner, 'SYNCING');
+  assert.equal(f.ws.readyState, 3);
+  assert.match(f.client.getState().connectionError ?? '', /SESSION_SNAPSHOT V2/);
+  assert.deepEqual(f.client.getState().chatEntries.map(e => e.message), [reply.text]);
+});
+
+test('old-locale and in-transition coach output consume sequence without blocking Veto ACK', async t => {
+  const f = await fixture(t);
+  f.receive(6, 'CONTROL_STATE', {writeOwner: 'COACH', controlEpoch: 1, coachMode: 'INTERVENING',
+    cooldownAfterVeto: false, interventionId: 'previous-intervention', purpose: 'demo'});
+  f.receive(7, 'CHAT_REPLY', {...reply, locale: 'en', text: 'Wrong locale'});
+  const switching = f.client.setLocale('en');
+  f.receive(8, 'CHAT_REPLY', {...reply, locale: 'en', text: 'Not yet synchronized'});
+  assert.deepEqual(f.client.getState().chatEntries, []);
+  f.client.triggerVeto();
+  const veto = f.sent.find(e => e.type === 'VETO_ESCAPE');
+  assert.ok(veto);
+  assert.equal(veto.payload.lastAppliedSeq, 8);
+  const ack: ServerPayloads['ACK'] = {replyTo: veto.messageId, status: 'OK', workspaceVersion: 1, documentVersion: null, controlEpoch: 2, error: null};
+  const wrongAck = f.frame(9, 'ACK', ack, {sessionId: 'previous-session'});
+  assert.throws(() => f.client.receive(wrongAck), /Niepoprawna koperta/);
+  assert.equal(f.client.getState().controlEpoch, 1);
+  const ownAck = f.frame(9, 'ACK', ack);
+  assert.ok(validateV2WireShape('ServerMessage', ownAck));
+  f.client.receive(ownAck);
+  f.receive(9, 'ACK', {...ack, controlEpoch: 99});
+  assert.equal(f.client.getState().controlEpoch, 2);
+  assert.equal(f.client.getState().writeOwner, 'STUDENT');
+  f.finishLocale();
+  assert.equal(await switching, true);
+  f.receive(10, 'CHAT_REPLY', {...reply, locale: 'en', text: 'In the confirmed locale'});
+  assert.deepEqual(f.client.getState().chatEntries.map(e => e.message), ['In the confirmed locale']);
+  assert.equal(f.ws.readyState, 1);
+});
+
+test('coach presentation shares the anchor fence but an editor bubble never appends another reply', async t => {
+  const f = await fixture(t);
+  const pointer: ServerPayloads['COACH_POINTER'] = {id: 'p', path: 'main.txt', documentVersion: 1, range, clear: false};
+  const hint: ServerPayloads['COACH_HINT_BUBBLE'] = {id: 'h', text: 'ordinary hint', path: 'main.txt', documentVersion: 1,
+    range, severity: 'NEUTRAL', evidenceIds: [], createdAt};
+  f.receive(6, 'COACH_POINTER', pointer);
+  assert.equal(f.client.getState().activePointer?.path, 'main.txt');
+  f.receive(7, 'COACH_HINT_BUBBLE', hint);
+  f.receive(8, 'COACH_HINT_BUBBLE', {...hint, id: 'stale', documentVersion: 2});
+  assert.equal(f.client.getState().activeHintBubble?.id, 'h');
+  f.receive(9, 'COACH_HINT_BUBBLE', {...hint, id: 'editor', source: 'EDITOR_REQUEST'});
+  assert.equal(f.client.getState().activeHintBubble?.id, 'editor');
+  const proposal: ServerPayloads['ACTION_PROPOSAL'] = {proposalId: 'prop', kind: 'GENERATE_TESTS', questionText: 'Generate tests?',
+    yesLabel: 'Yes', noLabel: 'No', basedOnWorkspaceVersion: 1, expiresAt: createdAt, paths: [], snapshotId: null, resetTimer: false};
+  f.receive(10, 'ACTION_PROPOSAL', proposal);
+  assert.equal(f.client.getState().activeProposal?.id, 'prop');
+  f.client.saveFileContent('main.txt', 'local draft');
+  f.receive(11, 'COACH_HINT_BUBBLE', {...hint, id: 'against-draft'});
+  f.receive(12, 'COACH_POINTER', pointer);
+  assert.notEqual(f.client.getState().activeHintBubble?.id, 'against-draft');
+  assert.equal(f.client.getState().activePointer, null);
+  assert.deepEqual(f.client.getState().chatEntries.map(e => e.id), ['h', 'prop']);
+});
