@@ -36,6 +36,29 @@ test('TEST-008 sequential UTF16 edits use explicit ranges, reject out-of-bounds 
   assert.throws(() => applyTextEdit(initial, { range: { ...range, endColumn: 9 }, textBlock: 'x' }));
 });
 
+test('passive input budgets escaped JSON and interactive context keeps a large selected source intact', () => {
+  const documents = [
+    {path: 'main.py', version: 1, content: 'print("source")\n'.repeat(6500)},
+    {path: 'other.py', version: 1, content: '\\'.repeat(28000)},
+    {path: 'challenge.md', version: 1, content: 'Explain the algorithm'},
+  ];
+  const workspace = {settings, workspaceVersion: 1,
+    listFiles: () => documents.map(doc => ({path: doc.path, kind: 'FILE'})),
+    getDocument: (path: string) => documents.find(doc => doc.path === path)! as Document};
+  const session = {activeFilePath: 'main.py', controlEpoch: 1,
+    timer: {status: 'RUNNING', elapsedMs: 1, limitMs: null}} as Session;
+  const passive = buildContext(workspace, session, [], null, [], [], null, undefined, true);
+  assert.deepEqual(passive.documents.map(doc => doc.path), ['challenge.md']);
+  assert.ok(passive.omittedPaths.includes('other.py'), 'JSON escaping counts against the wire budget');
+  assert.ok(Buffer.byteLength(JSON.stringify(passive.documents)) <= 32 * 1024);
+  const recent = [{messageId: 'old', text: 'x'.repeat(32000), author: 'STUDENT' as const, createdAt: '2026-01-01T00:00:00Z'},
+    {messageId: 'new', text: 'Read main.py', author: 'STUDENT' as const, createdAt: '2026-01-01T00:01:00Z'}];
+  const interactive = buildContext(workspace, session, recent, null, []);
+  assert.equal(interactive.documents[0].content, documents[0].content);
+  assert.deepEqual(interactive.messages.map(message => message.messageId), ['new']);
+  assert.deepEqual(interactive.allowedEvidenceIds, ['new']);
+});
+
 test('TEST-025 sensitive files denied before read even under **/* and case variations', () => {
   const denied = ['.env', '.ENV.local', 'src/.env', '.git/config', '.paircoach/snapshot', '.ssh/id_rsa', '.aws/credentials', 'keys/private.pem', 'x.key', 'x.pfx', 'x.p12', 'credentials.json', 'secrets.txt', 'tokens.txt', 'src/../x', 'CON.txt', 'x:y', 'x\\y', 'src/NUL', 'config.'];
   denied.forEach(path => assert.equal(isContextPathAllowed(path), false, path));

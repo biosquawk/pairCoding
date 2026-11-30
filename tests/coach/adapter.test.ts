@@ -205,6 +205,28 @@ test('max1inflight/latest coalescing and unchanged fingerprint is not reanalyzed
   assert.equal(contexts.length, 2); assert.equal(maximum, 1);
 });
 
+test('passive edit bursts share a provider interval and never delay a direct question', async t => {
+  const contexts: Readonly<CoachContext>[] = [];
+  const f = fixture(t, {name: 'metered fixture', decide: async context => {
+    contexts.push(context);
+    return context.trigger?.reason === 'CHAT' ? {kind: 'REPLY', text: 'Latest code reviewed'}
+      : {kind: 'SILENT', reason: 'No hint needed'};
+  }});
+  f.studentWrite('x = 1\n');
+  await until(() => contexts.length === 1);
+  assert.equal(contexts[0].trigger?.reason, 'EDIT');
+  f.studentWrite('x = 2\n');
+  await delay(500); // Longer than the ordinary debounce, shorter than the passive interval.
+  f.studentWrite('x = 3\n');
+  await delay(500);
+  assert.equal(contexts.length, 1, 'neither passive edit starts a second request');
+  f.adapter.trigger('CHAT', chat('explicit-request', 'Review the latest assignment.'));
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' &&
+    event.payload.replyTo === 'explicit-request'));
+  assert.equal(contexts.length, 2);
+  assert.equal(contexts[1].documents.find(doc => doc.path === 'main.py')?.content, 'x = 3\n');
+});
+
 test('TEST-021 protected files and CODE_REVIEW source are rejected before control; notes accepted', async t => {
   const f = fixture(t, { name: 'injected', decide: async ctx => plan(ctx, [insertion], 'tests.py') });
   f.adapter.trigger('START'); await until(() => f.events.some(event => event.type === 'ERROR'));

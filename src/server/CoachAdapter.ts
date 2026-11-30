@@ -32,7 +32,11 @@ export interface CoachOptions {
 }
 type Ready = { requestId: string; workspaceVersion: number; ready: boolean };
 type Rendered = { stepId: string; interventionId: string; documentVersion: number };
-type Pending = { reason: string; message?: ChatEntry; editorRequest?: EditorRequest };
+type Pending = { reason: string; message?: ChatEntry; editorRequest?: EditorRequest; waitForEdit?: boolean };
+
+const EDIT_DEBOUNCE_MS = 350;
+const CHAT_REFRESH_DEBOUNCE_MS = 750;
+const PASSIVE_EDIT_INTERVAL_MS = 8000;
 
 /** Bounded coordinator. Provider outputs are data; only WriteGate can commit mutations. */
 export class CoachAdapter {
@@ -47,6 +51,7 @@ export class CoachAdapter {
   private activeRequest: Pending | null = null;
   private editorRequest: EditorRequest | undefined;
   private editTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastPassiveEditStarted = -Infinity;
   private controller: AbortController | null = null;
   private analysisTimer: ReturnType<typeof setTimeout> | null = null;
   private readyWaiter: { requestId: string; accept: (payload: Ready) => void } | null = null;
@@ -101,7 +106,7 @@ export class CoachAdapter {
   }
 
   private nextRequest(): Pending | null {
-    if (this.pending?.reason === 'CHAT') return this.pending;
+    if (this.pending?.reason === 'CHAT') return this.pending.waitForEdit && this.editTimer ? null : this.pending;
     // A background trigger cannot displace a committed question during debounce.
     if (this.editorRequest) return this.editTimer ? null : { reason: 'EDITOR_REQUEST', editorRequest: this.editorRequest };
     return this.pending;
@@ -168,7 +173,8 @@ export class CoachAdapter {
       if (reason === 'CHAT' || this.pending?.reason !== 'CHAT') this.pending = { reason, message };
       void this.pump();
     };
-    if (reason === 'EDIT') this.editTimer = setTimeout(enqueue, 350);
+    if (reason === 'EDIT') this.editTimer = setTimeout(enqueue,
+      this.pending?.waitForEdit ? CHAT_REFRESH_DEBOUNCE_MS : EDIT_DEBOUNCE_MS);
     else enqueue();
   }
 
@@ -185,6 +191,12 @@ export class CoachAdapter {
   private async pump(): Promise<void> {
     if (this.active || !this.canPump()) return;
     const pending = this.nextRequest()!;
+    const passive = pending.reason === 'EDIT' && !pending.editorRequest;
+    const wait = this.lastPassiveEditStarted + PASSIVE_EDIT_INTERVAL_MS - performance.now();
+    if (passive && wait > 0) {
+      this.editTimer ??= setTimeout(() => { this.editTimer = null; void this.pump(); }, Math.ceil(wait));
+      return;
+    }
     if (pending === this.pending || pending.editorRequest && this.pending?.reason === 'EDIT') this.pending = null;
     const generation = this.generation;
     const controller = new AbortController();
@@ -202,7 +214,7 @@ export class CoachAdapter {
     try {
       // Singleflight/controller are claimed BEFORE the admission hook's first await.
       // Legacy callers still build synchronously here, inside this guarded lifecycle.
-      const read = this.contextReader(generation, controller.signal, pending.editorRequest);
+      const read = this.contextReader(generation, controller.signal, pending.editorRequest, passive);
       const context = this.options.readContext ? await this.options.readContext(read, controller.signal) : read();
       if (!this.fresh(context, generation, controller.signal)) return;
       context.trigger = { reason: pending.reason, messageId: pending.message?.messageId ?? null };
@@ -221,6 +233,7 @@ export class CoachAdapter {
         ? 'CHAT:' + pending.message.messageId : contextFingerprint(context);
       if (!pending.editorRequest && this.fingerprints.has(fingerprint)) return;
       capturing = false;
+      if (passive) this.lastPassiveEditStarted = performance.now();
       // Keep at most one actual provider invocation alive even if an injected provider ignores abort.
       const raw = await this.provider.decide(structuredClone(context), controller.signal);
       clearTimeout(analysisTimeout);
@@ -259,7 +272,7 @@ export class CoachAdapter {
     }
   }
 
-  private contextReader(generation: number, signal: AbortSignal, request?: EditorRequest): () => CoachContext {
+  private contextReader(generation: number, signal: AbortSignal, request?: EditorRequest, passive = false): () => CoachContext {
     // Only freshness metadata is captured before admission, never files/messages/view/run.
     const epoch = this.options.session.getSession().controlEpoch;
     const version = this.options.workspace.workspaceVersion;
@@ -269,7 +282,7 @@ export class CoachAdapter {
           epoch !== this.options.session.getSession().controlEpoch || version !== this.options.workspace.workspaceVersion)
         throw new Error('COACH_CONTEXT_REVOKED');
       const context={...buildContext(this.options.workspace, this.options.session.getSession(), this.messages,
-        this.lastRun, this.interventions, this.sensitive, this.options.session.getEditorView(), request), ...this.options.contextExtras?.()};
+        this.lastRun, this.interventions, this.sensitive, this.options.session.getEditorView(), request, passive), ...this.options.contextExtras?.()};
       if(context.sprint)context.allowedEvidenceIds=[...new Set([...(context.allowedEvidenceIds??[]),...context.sprint.sources.map(s=>s.id)])];
       return context;
     };
@@ -549,16 +562,16 @@ export class CoachAdapter {
       return;
     }
     if (event.actor !== 'COACH') {
-      this.refreshAnalysis();
+      this.refreshAnalysis(true);
       this.trigger('EDIT');
     }
   };
 
-  private refreshAnalysis(): void {
+  private refreshAnalysis(edited = false): void {
     const chat = this.pending?.reason === 'CHAT' ? this.pending :
       this.activeRequest?.reason === 'CHAT' ? this.activeRequest : null;
     this.cancelAnalysis();
-    if (chat) this.pending = chat;
+    if (chat) this.pending = edited ? { ...chat, waitForEdit: true } : chat;
   }
 
   abort(): void {

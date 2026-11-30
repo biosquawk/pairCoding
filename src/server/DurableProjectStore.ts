@@ -7,7 +7,7 @@ import {isLocale, validProjectWorkspace, type DurableProject, type Locale, type 
 import {canonical, canonicalDirectory, privateDirectory, createRecord, replaceRecord, readRecord, sha256} from './runtime-coordinator/storage';
 import {JournalLease} from './runtime-coordinator/JournalLease';
 import {TransportError} from './transport';
-import {redactSecrets} from './coach/context';
+import {recentEvidence, redactSecrets} from './coach/context';
 
 export interface SavedTrainingSession {
   lifecycle: Session['lifecycle']; timer: Session['timer']; activeFilePath: string | null;
@@ -183,7 +183,15 @@ export class DurableProjectStore {
       remember: (note: string) => this.remember(note),
     };
   }
-  coachContext() {const s = this.snapshot(); return {projectId: this.manifest.id, rules: s.rules.map(r => r.text), notes: s.notes.slice(-20),
-    transitions: s.transitions.slice(-20), observations: s.observations.slice(-30)};}
+  coachContext() {
+    const s = this.snapshot();
+    const distinctRules = [...new Set(s.rules.map(r => r.text))];
+    const rules = recentEvidence(distinctRules, 24 * 1024);
+    return {projectId: this.manifest.id, rules,
+      ...(rules.length < distinctRules.length ? {omittedRuleCount: distinctRules.length - rules.length} : {}),
+      notes: recentEvidence(s.notes.slice(-20), 8 * 1024),
+      transitions: recentEvidence(s.transitions.slice(-20), 4 * 1024),
+      observations: recentEvidence(s.observations.slice(-30), 4 * 1024)};
+  }
   close() {if (!this.closed) {this.closed = true; this.lease.close();}}
 }

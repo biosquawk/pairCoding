@@ -193,6 +193,7 @@ test('G3 frozen report facts/consent/AI attribution and allowlisted AI projectio
   assert.equal(received.length,2);assert.deepEqual(received[0],received[1]);const wire=JSON.stringify(received);
   for(const forbidden of ['rawBase64',f.token,'EXCLUDED_CONTEXT','EXCLUDED_KEY','EXCLUDED_ENV','LATER LIVE EDIT'])assert(!wire.includes(forbidden),forbidden);
   assert(wire.includes('FROZEN [REDACTED]'));assert.equal(received[0].systemPrompt,REPORT_SYSTEM_PROMPT+coachLocaleInstruction('pl'));
+  assert.equal(received[0].evidenceTotals.vetoes,1);
 });
 
 test('G3 consent OFF never calls injected report AI; local facts retain real coach-step attribution',async t=>{

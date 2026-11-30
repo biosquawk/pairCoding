@@ -203,6 +203,19 @@ Gotowe wzorce nowych ćwiczeń Java, Spring Boot, JavaScript, TypeScript i Pytho
 
 Dziesięć zagadek z rozdziału Expressive Puzzlers: [java-puzzlers](java-puzzlers/README.md).
 
+### Zużycie w tle
+
+Zwykłe zapisy edytora współdzielą jedno oczekujące sprawdzenie i mogą rozpocząć
+jedno wywołanie na 8 sekund. Pytanie w czacie, jawna prośba z edytora i zakończony
+Run zachowują własną ścieżkę. Do analizy w tle trafia do 32 KiB dokumentów
+liczonych po serializacji. Przy świadomym pytaniu duży aktywny plik pozostaje
+dostępny w całości w dotychczasowym limicie pliku.
+
+Trener wznawia ten sam natywny wątek Codexa i zleca kompakcję jego kontekstu
+przy 48 000 tokenów. Do żądania trafia ograniczony wycinek rozmowy i pamięci.
+Raport AI dostaje zestawienie pełnych liczników oraz ograniczoną próbkę faktów
+z zamrożonej sesji. Pełna historia i materiał raportu pozostają zapisane lokalnie.
+
 ## Konfiguracja modelu Codex
 
 Plik [paircoach.config.json](paircoach.config.json) w katalogu aplikacji:

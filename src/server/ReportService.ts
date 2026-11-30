@@ -8,7 +8,7 @@ import type { RunV2 } from '../shared/runtime-v2';
 import { AppError } from './errors';
 import { validateRequest } from './transport';
 
-export const REPORT_SYSTEM_PROMPT = 'Podsumuj utrwaloną próbę według DATA-007. Oddziel fakty od oceny. Uwzględnij pomoc AI i granice dostępnych dowodów. Nie dopisuj nieprzeprowadzonych testów, diagnoz psychologicznych ani wyniku samodzielności bez danych. Maksymalnie 800 słów, jedna rekomendacja dalszej nauki.';
+export const REPORT_SYSTEM_PROMPT = 'Podsumuj utrwaloną próbę według DATA-007. Oddziel fakty od oceny. Uwzględnij pomoc AI i granice dostępnych dowodów. evidenceTotals opisuje całość utrwalonych faktów, a listy mogą zawierać tylko ostatnie przykłady. Nie dopisuj nieprzeprowadzonych testów, diagnoz psychologicznych ani wyniku samodzielności bez danych. Maksymalnie 800 słów, jedna rekomendacja dalszej nauki.';
 
 export type FrozenFacts = {
   session: Session; snapshot: Snapshot; runs: (Run | RunV2)[]; chat: ChatEntry[]; events: unknown[];

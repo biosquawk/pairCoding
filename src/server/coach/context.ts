@@ -13,12 +13,15 @@ export interface ContextWorkspace {
   listSnapshots?(): Snapshot[];
 }
 export const CONTEXT_DOCUMENT_BYTES = 262144;
+const INTERACTIVE_DOCUMENT_BYTES = 96 * 1024;
+const PASSIVE_DOCUMENT_BYTES = 32 * 1024;
+const CHAT_CONTEXT_BYTES = 24 * 1024;
 export const ALLOWED_PROPOSAL_KINDS = ['RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'] as const;
 export type EditorRequest = SourceRequest & { path: string; documentVersion: number };
 export interface CoachContext {
   sprint?: import("../sprint/sprintFacts").SprintCoachContext;
   locale?: import("../../shared/durable-project").Locale;
-  durableProject?: {projectId:string;rules:string[];notes:string[];transitions:unknown[];observations:unknown[]};
+  durableProject?: {projectId:string;rules:string[];omittedRuleCount?:number;notes:string[];transitions:unknown[];observations:unknown[]};
   availableSnapshots?: {snapshotId:string;label:string;workspaceVersion:number;paths:string[]}[];
   capabilities?: { canGenerateTests: false };
   allowedProposalKinds?: (typeof ALLOWED_PROPOSAL_KINDS)[number][];
@@ -33,6 +36,7 @@ export interface CoachContext {
   timer: { status: Session['timer']['status']; elapsedMs: number; limitMs: number | null };
   documents: { path: string; version: number; content: string }[];
   omittedPaths: string[];
+  omittedPathCount?: number;
   trigger?: { reason: string; messageId: string | null };
   editorRequest?: EditorRequest;
   messages: ChatEntry[];
@@ -127,15 +131,34 @@ function projectView(view: VersionedEditorView | null, workspace: ContextWorkspa
   } catch { return null; }
 }
 
+export function jsonBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value) ?? 'null', 'utf8');
+}
+
+/** Keep the newest complete entries. A direct student question remains verbatim. */
+export function recentEvidence<T>(items: readonly T[], maxBytes: number,
+  preserveLatest = false): T[] {
+  const kept: T[] = [];
+  let bytes = 2; // JSON array delimiters
+  for (let i = items.length - 1; i >= 0; i--) {
+    const size = jsonBytes(items[i]) + (kept.length ? 1 : 0);
+    if (bytes + size > maxBytes && !(preserveLatest && i === items.length - 1)) break;
+    kept.push(items[i]);
+    bytes += size;
+  }
+  return kept.reverse();
+}
+
 export function buildContext(workspace: ContextWorkspace, session: Session, messages: ChatEntry[], lastRun: Run | null,
   previousInterventions: CoachContext['previousInterventions'], sensitiveValues: readonly string[] = [],
-  view: VersionedEditorView | null = null, request?: EditorRequest): CoachContext {
+  view: VersionedEditorView | null = null, request?: EditorRequest, passive = false): CoachContext {
   const settings = workspace.settings;
   if (!settings.aiConsent) throw new Error('AI_CONSENT_REQUIRED');
   const documents: CoachContext['documents'] = [];
   const rawDocuments = new Map<string, Document>();
   const omittedPaths: string[] = [];
-  let bytes = 0;
+  let bytes = 2;
+  const budget = passive ? PASSIVE_DOCUMENT_BYTES : INTERACTIVE_DOCUMENT_BYTES;
   const files=workspace.listFiles();
   const entries = files.filter(entry => entry.kind === 'FILE' && isContextPathAllowed(entry.path) &&
     settings.contextPatterns.some(pattern => matchesContextPattern(entry.path, pattern)));
@@ -146,28 +169,33 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
     try {
       const doc = workspace.getDocument(entry.path);
       const content = redactSecrets(doc.content, sensitiveValues);
-      const size = Buffer.byteLength(content, 'utf8');
-      // Omit entire documents, never silently truncate code mid-file.
-      if (bytes + size > CONTEXT_DOCUMENT_BYTES) { omittedPaths.push(entry.path); continue; }
+      const projected = { path: entry.path, version: doc.version, content };
+      const size = jsonBytes(projected) + (documents.length ? 1 : 0);
+      // Large explicitly inspected files keep their original coordinates and existing support.
+      const largeActive = !passive && entry.path === activePath && documents.length === 0 &&
+        Buffer.byteLength(content, 'utf8') <= CONTEXT_DOCUMENT_BYTES;
+      if (bytes + size > budget && !largeActive) { omittedPaths.push(entry.path); continue; }
       bytes += size;
       rawDocuments.set(entry.path, doc);
-      documents.push({ path: entry.path, version: doc.version, content });
+      documents.push(projected);
     } catch { omittedPaths.push(entry.path); }
   }
   const allowed = (path: string | null) => path && entries.some(entry => entry.path === path) ? path : null;
   const redact = (value: string) => redactSecrets(value, sensitiveValues);
   const context: CoachContext = {
-    availableSnapshots:(workspace.listSnapshots?.()??[]).slice(0,20).map(snapshot=>({
-      snapshotId:snapshot.snapshotId,label:snapshot.label,workspaceVersion:snapshot.workspaceVersion,
-      paths:snapshot.paths.filter(isContextPathAllowed),
-    })).filter(snapshot=>snapshot.paths.length>0),
+    availableSnapshots: recentEvidence((workspace.listSnapshots?.() ?? []).slice(-20).map(snapshot => ({
+      snapshotId: snapshot.snapshotId, label: snapshot.label, workspaceVersion: snapshot.workspaceVersion,
+      paths: snapshot.paths.filter(isContextPathAllowed),
+    })).filter(snapshot => snapshot.paths.length > 0), 16 * 1024),
     workspaceVersion: workspace.workspaceVersion, controlEpoch: session.controlEpoch,
     taskMode: settings.taskMode, taskFilePath: allowed(settings.taskFilePath),
     reviewNotesPath: isContextPathAllowed(settings.reviewNotesPath) ? settings.reviewNotesPath : '[EXCLUDED]',
     activeFilePath: allowed(activePath),
     timer: { status: session.timer.status, elapsedMs: session.timer.elapsedMs, limitMs: session.timer.limitMs },
-    documents, omittedPaths, view: !request || view?.path === request.path ? projectView(view, workspace, session, rawDocuments, sensitiveValues) : null,
-    messages: messages.slice(-20).map(message => ({ ...message, text: redact(message.text) })),
+    documents, omittedPaths: omittedPaths.slice(0, 40),
+    ...(omittedPaths.length > 40 ? { omittedPathCount: omittedPaths.length } : {}), view: !request || view?.path === request.path ? projectView(view, workspace, session, rawDocuments, sensitiveValues) : null,
+    messages: recentEvidence(messages.slice(-20).map(message => ({ ...message, text: redact(message.text) })),
+      CHAT_CONTEXT_BYTES, !passive),
     lastRun: lastRun ? projectRunFacts(lastRun) : null,
     previousInterventions: previousInterventions.slice(-20),
   };

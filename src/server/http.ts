@@ -15,7 +15,7 @@ import { SessionController } from './SessionController';
 import { WriteGate } from './WriteGate';
 import { CoachAdapter, type CoachProvider } from './CoachAdapter';
 import { ReportService, REPORT_SYSTEM_PROMPT, type FrozenFacts, type ReportSummary } from './ReportService';
-import { isContextPathAllowed, matchesContextPattern, redactSecrets } from './coach/context';
+import { isContextPathAllowed, jsonBytes, matchesContextPattern, recentEvidence, redactSecrets } from './coach/context';
 import type { Settings } from '../shared/protocol';
 import {projectRunFacts, type RunFacts} from './coach/runFacts';
 import type { ChatEntry, CoachDecision, Document, Proposal, Report, Run } from '../shared/protocol';
@@ -42,13 +42,17 @@ import { RuntimeNetworkMaintenance, type RuntimeNetworkPrepareRequest } from './
 import { RuntimeClientOwnership } from './runtime-coordinator/RuntimeClientOwnership';
 import {sha256} from './runtime-coordinator/storage';
 import {readLearningPack,installLearningTask,learningTaskPath} from './sprint/LearningPack';
-import {sprintContext,sprintReportFacts} from './sprint/sprintFacts';
+import {localSprintReport,sprintContext,sprintReportFacts,type SprintReportFacts} from './sprint/sprintFacts';
 import {selectTask,currentAttempt,closeAttempt,type SprintState,type SprintView,type SprintCommand} from '../shared/sprint';
 import type { ReconcileMutationRequestV2 } from '../shared/runtime-mutation-v2';
 
 /** Network AI receives structural Run facts, never local stdout/stderr or future Run fields. */
 export type ReportAIFacts = Pick<FrozenFacts, 'session'|'snapshot'|'chat'|'events'> & {
   runs: RunFacts[];
+  evidenceTotals: {
+    runs: number; testOutcomes: Record<string, number>; chatMessages: number;
+    vetoes: number; coachEdits: number; snapshotPaths: number; omittedDocuments: number;
+  };
   [key:string]: unknown;
 };
 export interface ServerOptions {
@@ -547,15 +551,19 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       const settings=frozen.settings as Settings;
       const allowed=(p:string)=>isContextPathAllowed(p) && settings.contextPatterns.some(pattern=>matchesContextPattern(p,pattern));
       const material=frozen.finalMaterial as ReturnType<WorkspaceService['readSnapshot']>;
-      let bytes=0;
+      let bytes=2;
       const omittedPaths:string[]=[];
       const documents: {path:string;content:string}[]=[];
-      for(const file of material.files) {
+      const priority=(path:string)=>path===frozen.session.activeFilePath ? 2 : path===settings.taskFilePath ? 1 : 0;
+      const files=[...material.files].sort((a,b)=>priority(b.path)-priority(a.path));
+      for(const file of files) {
         if(file.rawBase64===null || !allowed(file.path)) continue;
         const content=Buffer.from(file.rawBase64,'base64').toString('utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n');
         const safe=redactSecrets(content,[token,apiKey||'']);
-        if(bytes+Buffer.byteLength(safe)>262144) {omittedPaths.push(file.path);continue;}
-        bytes+=Buffer.byteLength(safe);documents.push({path:file.path,content:safe});
+        const document={path:file.path,content:safe};
+        const size=jsonBytes(document)+(documents.length ? 1 : 0);
+        if(bytes+size>96*1024) {omittedPaths.push(file.path);continue;}
+        bytes+=size; documents.push(document);
       }
       const events=(frozen.events as {type?:string;payload?:any}[]).flatMap(e=>{
         if(e.type==='VETO_EXECUTED') return [e];
@@ -564,20 +572,35 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           version:e.payload.version,workspaceVersion:e.payload.workspaceVersion}}];
         return [];
       });
-      const safe:ReportAIFacts={...(frozen.sprint ? {sprint:clone(frozen.sprint)} : {}),session:clone(frozen.session),snapshot:{...clone(frozen.snapshot),paths:frozen.snapshot.paths.filter(allowed)},
-        runs:frozen.runs.map(projectRunFacts),
-        chat:clone(frozen.chat),events,aiConsent:true,
-        taskMode:settings.taskMode,documents,omittedPaths,locale:reportLocale,systemPrompt:REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale)};
+      const runs=frozen.runs.map(projectRunFacts);
+      const outcomes:Record<string,number>={};
+      for (const run of runs) outcomes[run.testOutcome]=(outcomes[run.testOutcome]??0)+1;
+      const latestRuns=[...runs].sort((a,b)=>(a.finishedAt??'').localeCompare(b.finishedAt??''));
+      const paths=frozen.snapshot.paths.filter(allowed);
+      const sprint=frozen.sprint as SprintReportFacts|undefined;
+      const safe:ReportAIFacts={
+        ...(sprint ? {sprint:jsonBytes(sprint)<=32*1024 ? sprint : {summary:localSprintReport(sprint,reportLocale)}} : {}),
+        session:clone(frozen.session),snapshot:{...clone(frozen.snapshot),paths:paths.slice(0,80)},
+        runs:recentEvidence(latestRuns,16*1024),chat:recentEvidence(frozen.chat,24*1024),
+        events:recentEvidence(events,16*1024),aiConsent:true,
+        evidenceTotals:{runs:runs.length,testOutcomes:outcomes,chatMessages:frozen.chat.length,
+          vetoes:events.filter(e=>e.type==='VETO_EXECUTED').length,
+          coachEdits:events.filter(e=>e.type==='COACH_STEP_EDIT').length,
+          snapshotPaths:paths.length,omittedDocuments:omittedPaths.length},
+        taskMode:settings.taskMode,documents,omittedPaths:omittedPaths.slice(0,40),locale:reportLocale,
+        systemPrompt:REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale)};
       // Metadata and pasted chat can contain the API token too. Raw process output is never projected.
       const projected=JSON.parse(JSON.stringify(safe,(_key,value)=>typeof value==='string'?redactSecrets(value,[token,apiKey||'']):value)) as ReportAIFacts;
       signal.throwIfAborted();
       if(configured) return configured(projected,signal);
+      // The instructions travel out of band in the built-in providers.
+      const {systemPrompt: _systemPrompt, ...evidence}=projected;
       // Invalid provider configuration fails only this report, not exercise startup.
-      if(useCodex) return new CodexCoachProvider().generateReport(projected, REPORT_SYSTEM_PROMPT, signal, reportLocale);
+      if(useCodex) return new CodexCoachProvider().generateReport(evidence, REPORT_SYSTEM_PROMPT, signal, reportLocale);
       const {GoogleGenAI}=await import('@google/genai');
       signal.throwIfAborted();
       const ai=new GoogleGenAI({apiKey:apiKey!});
-      const response=await ai.models.generateContent({model:process.env.GEMINI_MODEL||'gemini-2.5-flash',contents:JSON.stringify(projected),
+      const response=await ai.models.generateContent({model:process.env.GEMINI_MODEL||'gemini-2.5-flash',contents:JSON.stringify(evidence),
         config:{systemInstruction:REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale),abortSignal:signal}});
       signal.throwIfAborted();
       if(!response.text) throw new Error('REPORT_EMPTY_RESPONSE');

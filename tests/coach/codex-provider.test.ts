@@ -35,7 +35,7 @@ test('Codex fakeCLI success: fixed argv, copied isolated character cwd, filtered
   const r=await f.read();assert.deepEqual(r.entries.sort(),['.agents','AGENTS.md']);assert.notEqual(r.cwd,process.cwd());assert.equal(r.cwd.startsWith(f.rootPath+path.sep),false);
   assert.equal(r.argv[0],'exec');for(const a of ['--ephemeral','--ignore-user-config','--ignore-rules','--skip-git-repo-check','--json'])assert(r.argv.includes(a));
   assert.equal(r.argv[r.argv.indexOf('--sandbox')+1],'read-only');assert.equal(r.argv.at(-1),'-');
-  for(const c of ['mcp_servers={}','web_search="disabled"','project_doc_max_bytes=32768','skills.include_instructions=true','features.shell_tool=false','features.apps=false','features.plugins=false','features.hooks=false'])assert(r.argv.includes(c));
+  for(const c of ['mcp_servers={}','web_search="disabled"','project_doc_max_bytes=32768','skills.include_instructions=true','features.shell_tool=false','features.apps=false','features.plugins=false','features.hooks=false','model_auto_compact_token_limit=48000'])assert(r.argv.includes(c));
   const sent=JSON.parse(r.input);assert.equal(sent.documents[0].content,context.documents[0].content);assert.equal(sent.messages[0].text,context.messages[0].text);assert.equal(sent.lastRun.runId,'run-1');
   for(const privateValue of ['PRIVATE_HTTP_TOKEN','PRIVATE_GEMINI_KEY','PRIVATE_ROOT','PRIVATE_FUTURE','PRIVATE_STDOUT'])assert.equal(JSON.stringify(r.argv).includes(privateValue)||r.input.includes(privateValue)||JSON.stringify(r.env).includes(privateValue),false);
   assert.deepEqual(r.schema,CODEX_COACH_SCHEMA);await assert.rejects(fs.stat(path.dirname(r.cwd)),{code:'ENOENT'});

@@ -46,6 +46,7 @@ export function codexCoachArgs(schemaPath:string,instruction=INSTRUCTION,configu
     'features.plugins=false', 'features.hooks=false', 'features.remote_plugin=false', 'features.skill_search=false', 'features.skill_mcp_dependency_install=false',
     'features.browser_use=false', 'features.computer_use=false', 'features.image_generation=false',
     'features.view_image=false', 'features.multi_agent=false', 'features.memories=false',
+    'model_auto_compact_token_limit=48000',
     'model_reasoning_effort='+JSON.stringify(configuration.reasoning_effort), 'shell_environment_policy.inherit="none"',
     'developer_instructions='+JSON.stringify(instruction),
   ];
@@ -72,6 +73,7 @@ function inputContext(c:Readonly<CoachContext>):CoachContext {
       selectedText:c.view.selectedText,selectionTruncated:c.view.selectionTruncated} : null,
     timer:{status:c.timer.status,elapsedMs:c.timer.elapsedMs,limitMs:c.timer.limitMs},
     documents:c.documents.map(d=>({path:d.path,version:d.version,content:d.content})),omittedPaths:[...c.omittedPaths],
+    ...(c.omittedPathCount === undefined ? {} : { omittedPathCount: c.omittedPathCount }),
     messages:c.messages.map(m=>({messageId:m.messageId,author:m.author,text:m.text,createdAt:m.createdAt,...(m.locale ? {locale:m.locale} : {})})),
     lastRun:c.lastRun?projectRunFacts(c.lastRun):null,
     previousInterventions:c.previousInterventions.map(i=>({kind:i.kind,path:i.path,workspaceVersion:i.workspaceVersion}))};
@@ -119,8 +121,8 @@ export class CodexCoachProvider implements CoachProvider {
       {...decisionSchema, properties:{...decisionSchema.properties,memoryNote:{type:'string',maxLength:2000}},required:['decision','memoryNote']} : decisionSchema;
     const contextJson=JSON.stringify(inputContext(context));
     const turnRules = coachTurnRules(context) + (context.sprint ? SPRINT_COACH_RULES : '');
-    const instructions = INSTRUCTION + (native ? NATIVE_LOCALE_POLICY : coachLocaleInstruction(context.locale)) +
-      turnRules;
+    const instructions = INSTRUCTION + (native
+      ? NATIVE_LOCALE_POLICY : coachLocaleInstruction(context.locale) + turnRules);
     return this.invoke(native ? nativeCoachTurn(contextJson,context.locale,turnRules) : contextJson, schema, instructions, wrapper => {
       if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper) || Object.keys(wrapper).some(k=>k!=='decision' && !(k==='memoryNote' && !editor)) ||
           !Object.hasOwn(wrapper, 'decision') || (withMemory && (typeof wrapper.memoryNote !== 'string' || wrapper.memoryNote.length > 2000))) throw Error();
