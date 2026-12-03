@@ -33,7 +33,7 @@ export function hint(context: Readonly<CoachContext>, text = 'G2 anchored hint')
     documentVersion: context.documents.find(d => d.path === 'main.py')!.version,
     range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 6 }, showPointer: true, evidenceIds: [] };
 }
-export type Call = { context: Readonly<CoachContext>; signal: AbortSignal; settled: boolean };
+export type Call = { context: Readonly<CoachContext>; signal: AbortSignal; settled: boolean; startedAt: number };
 export class Provider implements CoachProvider {
   readonly name = 'G2_PROVIDER_ONLY_TEST_DOUBLE';
   readonly mode = 'INJECTED' as const;
@@ -41,7 +41,7 @@ export class Provider implements CoachProvider {
   inFlight = 0; maxInFlight = 0;
   constructor(readonly decideData: (context: Readonly<CoachContext>, signal: AbortSignal) => Promise<unknown> | unknown) {}
   async decide(context: Readonly<CoachContext>, signal: AbortSignal) {
-    const call = { context: structuredClone(context), signal, settled: false };
+    const call = { context: structuredClone(context), signal, settled: false, startedAt: Date.now() };
     this.calls.push(call); this.inFlight++; this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
     try { return await this.decideData(context, signal); }
     finally { this.inFlight--; call.settled = true; }

@@ -8,8 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Peer, id } from '../helpers';
 import { fixture, Provider, deferred, edit, silent, seed, canaries, approved } from './fixture';
 
-async function until(check: () => boolean, message: string) {
-  const end = Date.now() + 5000;
+async function until(check: () => boolean, message: string, timeoutMs = 5000) {
+  const end = Date.now() + timeoutMs;
   while (!check()) { if (Date.now() > end) assert.fail(message); await delay(10); }
 }
 async function connected(t: TestContext, provider: Provider, consent = true) {
@@ -37,7 +37,7 @@ async function connected(t: TestContext, provider: Provider, consent = true) {
   return { ...f, peer, request, command, write, chat };
 }
 
-test('G2 probe TEST007: autonomous delayed analysis, actual autosave, stale plan denied and latest pending serialized', { timeout: 12000 }, async t => {
+test('G2 probe TEST007: autonomous delayed analysis, actual autosave, stale plan denied and latest pending serialized', { timeout: 30000 }, async t => {
   const pending = deferred(); let old: any;
   const provider = new Provider(c => {
     if (c.documents.find(d => d.path === 'main.py')!.content.includes('g2_slow') && !old) { old = c; return pending.promise; }
@@ -47,18 +47,26 @@ test('G2 probe TEST007: autonomous delayed analysis, actual autosave, stale plan
   const f = await connected(t, provider);
   await f.write(seed + '# g2_slow\n'); await until(() => !!old, 'autonomous edit must trigger actual provider');
   const oldCall = provider.calls.at(-1)!;
+  const oldIndex = provider.calls.indexOf(oldCall);
   await f.write(seed + '# g2_slow\n# independent_new_work\n');
   await delay(2100);
-  assert(oldCall.signal.aborted); assert.equal(provider.inFlight, 1); assert.equal(provider.maxInFlight, 1);
+  assert.equal(oldCall.signal.aborted, false, 'passive EDIT remains alive across autosave');
+  assert.equal(provider.inFlight, 1); assert.equal(provider.maxInFlight, 1);
   assert.equal(f.app.session.getSession().writeOwner, 'STUDENT');
   assert.equal(provider.calls.some(c => c.context.messages.length > 0), false, 'no CHAT trigger');
   pending.resolve(edit(old, '# STALE_MUST_NEVER_APPEAR\n'));
-  await until(() => provider.inFlight === 0 && provider.calls.length >= 3, 'latest pending context must be analyzed after old actual call settles');
+  await until(() => provider.inFlight === 0 && provider.calls.length >= oldIndex + 2,
+    'latest pending context must be analyzed after old actual call settles', 11000);
+  const latestCall = provider.calls[oldIndex + 1]!;
+  assert(latestCall.startedAt - oldCall.startedAt >= 8000, 'next passive invocation respects the full cadence');
   assert.equal(f.disk(), seed + '# g2_slow\n# independent_new_work\n');
-  assert.equal(provider.calls.at(-1)!.context.documents.find(d => d.path === 'main.py')!.content, f.disk());
+  assert.equal(latestCall.context.documents.find(d => d.path === 'main.py')!.content, f.disk());
   assert.equal(f.peer.frames.some(m => m.type === 'CONTROL_PREPARE' || m.type === 'COACH_STEP_EDIT'), false);
   // Positive control: the same real adapter/gate must accept a fresh plan, not reject all AI.
   const freshBase = f.disk() + '# g2_fresh\n'; await f.write(freshBase);
+  await until(() => provider.calls.length >= oldIndex + 3, 'fresh passive plan must wait for the next cadence interval', 11000);
+  const freshCall = provider.calls[oldIndex + 2]!;
+  assert(freshCall.startedAt - latestCall.startedAt >= 8000, 'third passive invocation respects the full cadence');
   const prepare = (await f.peer.take(m => m.type === 'CONTROL_PREPARE')).payload;
   await f.peer.ack(f.peer.send('CONTROL_READY', { requestId: prepare.requestId, workspaceVersion: prepare.basedOnWorkspaceVersion, ready: true }));
   const first = (await f.peer.take(m => m.type === 'COACH_STEP_EDIT')).payload;

@@ -562,6 +562,17 @@ export class CoachAdapter {
   private readonly onExternal = () => { this.clearPointer(); this.abort(); };
   private readonly onChanged = (event: { path: string; actor: string }) => {
     if (this.pointer?.path === event.path) this.clearPointer();
+    let documentMissing = false;
+    if (event.path) { try { this.options.workspace.getDocument(event.path); } catch { documentMissing = true; } }
+    const removedEditor = documentMissing && (this.editorRequest?.path === event.path ||
+      this.pending?.editorRequest?.path === event.path || this.activeRequest?.editorRequest?.path === event.path);
+    if (removedEditor) {
+      this.editorRequest = undefined;
+      // Revoke an inline request immediately if its backing document disappears.
+      // refreshAnalysis preserves a concurrently authorized explicit CHAT.
+      if (this.pending?.editorRequest?.path === event.path || this.activeRequest?.editorRequest?.path === event.path)
+        this.refreshAnalysis();
+    }
     if (event.actor === 'SETTINGS') {
       // Consent/policy changes revoke deferred work, never become an edit.
       this.abort();
