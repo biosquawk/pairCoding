@@ -17,4 +17,3 @@ test('report budget trims many short structural values by mutating the actual lo
   assert.ok(Buffer.byteLength(JSON.stringify(output),'utf8')<=256);
   assert.ok(output.events.length<facts.events.length);
 });
-

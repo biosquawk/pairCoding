@@ -104,9 +104,12 @@ const hashFact=(value:unknown)=>createHash('sha256').update(JSON.stringify(value
 export function resumedContext(full:CoachContext,currentThread:string|undefined,prior:ContextCursor|undefined):CoachContext {
   if(!currentThread||prior?.threadId!==currentThread)return full;
   const hashes=new Map(full.documents.map(d=>[d.path,hashFact(d.content)]));
+  // The native thread contains prior chat, but the latest CHAT trigger is the
+  // live authorization/input for this turn and must be present in its payload.
+  const triggerMessageId=full.trigger?.reason==='CHAT'?full.trigger.messageId:null;
   return {...full,documents:full.documents.filter(d=>prior.docs.get(d.path)!==hashes.get(d.path)),
     removedDocumentPaths:[...prior.docs.keys()].filter(p=>!hashes.has(p)),
-    messages:full.messages.filter(m=>!prior.messages.has(m.messageId)),
+    messages:full.messages.filter(m=>!prior.messages.has(m.messageId)||m.messageId===triggerMessageId),
     lastRun:full.lastRun&&hashFact(full.lastRun)!==prior.runHash?full.lastRun:null,contextDelta:true} as CoachContext;
 }
 export class CodexCoachProvider implements CoachProvider {

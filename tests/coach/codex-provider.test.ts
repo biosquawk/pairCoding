@@ -185,10 +185,15 @@ test('native turns carry current explicit locale on fresh and exact-ID resume wi
   const native={directory:f.rootPath,id:()=>sessionId,started:(id:string)=>{sessionId=id;},remember:()=>{}};
   const provider=new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,()=>native);
   for(const locale of ['en','pl','en'] as const){
-    await provider.decide({...context,locale},new AbortController().signal);
+    const resumed=!!sessionId;
+    const turn={...context,locale,messages:[
+      {messageId:'student-old',author:'STUDENT' as const,text:'Old request must not be replayed.',createdAt:'2026-11-09T00:00:00.000Z'},
+      ...context.messages],trigger:{reason:'CHAT',messageId:'student-1'}};
+    await provider.decide(turn,new AbortController().signal);
     const r=await f.read();
     assert.match(r.input,locale==='en'?/ALL future user-facing replies.*MUST be in English/:/Wszystkie przyszłe odpowiedzi.*po polsku/);
     assert.ok(r.input.includes('Dlaczego suma jest błędna?'));
+    if(resumed) assert.equal(r.input.includes('Old request must not be replayed.'),false);
     if(locale==='pl')assert.deepEqual(r.argv.slice(-3),['resume','11111111-1111-4111-8111-111111111111','-']);
   }
 });
