@@ -12,7 +12,7 @@ export interface ContextWorkspace {
   getDocument(path: string): Document;
   listSnapshots?(): Snapshot[];
 }
-export const CONTEXT_DOCUMENT_BYTES = 262144;
+export const CONTEXT_DOCUMENT_BYTES = 65536;
 export const ALLOWED_PROPOSAL_KINDS = ['RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'] as const;
 export type EditorRequest = SourceRequest & { path: string; documentVersion: number };
 export interface CoachContext {
@@ -38,6 +38,9 @@ export interface CoachContext {
   messages: ChatEntry[];
   lastRun: RunFacts | null;
   previousInterventions: { kind: string; path: string | null; workspaceVersion: number }[];
+  /** Present only on a successfully resumed native thread. */
+  contextDelta?: boolean;
+  removedDocumentPaths?: string[];
 }
 
 // Deny before any file read. Case-insensitive on every host, not just Windows.

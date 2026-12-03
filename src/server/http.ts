@@ -51,6 +51,46 @@ export type ReportAIFacts = Pick<FrozenFacts, 'session'|'snapshot'|'chat'|'event
   runs: RunFacts[];
   [key:string]: unknown;
 };
+
+/** Enforce the budget on the complete, final provider serialization (UTF-8 bytes). */
+export const REPORT_AI_BYTES = 96 * 1024;
+export function fitReportPayload<T>(value: T, budget = REPORT_AI_BYTES): T {
+  const result = structuredClone(value) as any;
+  const largest = (node: any, path: (string|number)[] = []): {path:(string|number)[];size:number;value:string}|null => {
+    let best: {path:(string|number)[];size:number;value:string}|null = null;
+    if (typeof node === 'string') return {path,size:Buffer.byteLength(node,'utf8'),value:node};
+    if (node && typeof node === 'object') for (const [key,item] of Object.entries(node)) {
+      const found=largest(item,[...path,Array.isArray(node)?Number(key):key]);
+      if (found && (!best || found.size>best.size)) best=found;
+    }
+    return best;
+  };
+  const parentAt=(path:(string|number)[])=>path.slice(0,-1).reduce((node,key)=>node[key],result);
+  const longestArray=(node:any,path:(string|number)[]=[]):{path:(string|number)[];size:number}|null=>{
+    let best:Array<{path:(string|number)[];size:number}>=[];
+    if(Array.isArray(node))best.push({path,size:node.length});
+    if(node&&typeof node==='object')for(const [key,item] of Object.entries(node)){
+      const found=longestArray(item,[...path,Array.isArray(node)?Number(key):key]);if(found)best.push(found);
+    }
+    return best.sort((a,b)=>b.size-a.size)[0]??null;
+  };
+  let encoded=JSON.stringify(result);
+  while (Buffer.byteLength(encoded,'utf8')>budget) {
+    const item=largest(result);
+    if (!item || item.size<8) {
+      const array=longestArray(result);
+      if(!array||array.size===0)throw new Error('REPORT_AI_BUDGET_UNSATISFIABLE');
+      parentAt(array.path).splice(array.path.at(-1) as number,1);
+      encoded=JSON.stringify(result);continue;
+    }
+    const parent=parentAt(item.path), key=item.path.at(-1)!;
+    const points=Array.from(item.value); let keep=Math.max(0,Math.floor(points.length/2));
+    // Halving a long multibyte string is deterministic and never splits a code point.
+    parent[key]=points.slice(0,keep).join('')+'…';
+    encoded=JSON.stringify(result);
+  }
+  return result as T;
+}
 export interface ServerOptions {
   learningPackPath?:string;
   rootPath?: string; dataDir?: string; token?: string; port?: number;
@@ -569,7 +609,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         chat:clone(frozen.chat),events,aiConsent:true,
         taskMode:settings.taskMode,documents,omittedPaths,locale:reportLocale,systemPrompt:REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale)};
       // Metadata and pasted chat can contain the API token too. Raw process output is never projected.
-      const projected=JSON.parse(JSON.stringify(safe,(_key,value)=>typeof value==='string'?redactSecrets(value,[token,apiKey||'']):value)) as ReportAIFacts;
+      const projected=fitReportPayload(JSON.parse(JSON.stringify(safe,(_key,value)=>typeof value==='string'?redactSecrets(value,[token,apiKey||'']):value)) as ReportAIFacts);
       signal.throwIfAborted();
       if(configured) return configured(projected,signal);
       // Invalid provider configuration fails only this report, not exercise startup.

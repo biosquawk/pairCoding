@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { WorkspaceService } from '../../src/server/WorkspaceService';
 import { SessionController } from '../../src/server/SessionController';
 import { WriteGate } from '../../src/server/WriteGate';
-import { CoachAdapter } from '../../src/server/CoachAdapter';
+import { CoachAdapter, passiveEditWaitMs, PASSIVE_EDIT_INTERVAL_MS } from '../../src/server/CoachAdapter';
 import { LocalFallbackProvider } from '../../src/server/coach/provider';
 import type { CoachProvider } from '../../src/server/CoachAdapter';
 import type { CoachContext } from '../../src/server/coach/context';
@@ -83,6 +83,21 @@ test('TEST-007 slow provider does not own keyboard; real student write makes old
   resolve(plan(captured!)); await delay(30);
   assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'student-new\n');
   assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'), false);
+});
+
+test('passive EDIT cadence keeps sent work alive and enforces the full 8s start interval', async t => {
+  assert.equal(PASSIVE_EDIT_INTERVAL_MS,8000);
+  assert.equal(passiveEditWaitMs(7999,0),1);
+  assert.equal(passiveEditWaitMs(8000,0),0);
+  let signal!:AbortSignal, resolve!: (decision:CoachDecision)=>void, calls=0;
+  const f=fixture(t,{name:'injected',decide:(_ctx,s)=>{calls++;signal=s;return new Promise(done=>resolve=done);}});
+  f.adapter.trigger('EDIT'); await until(()=>!!resolve);
+  f.studentWrite('changed while provider is running\n');
+  await delay(400);
+  assert.equal(signal.aborted,false,'autosave is not cancellation authority');
+  resolve({kind:'SILENT',reason:'stale test'});
+  await delay(100);
+  assert.equal(calls,1,'next passive analysis remains coalesced behind the cadence');
 });
 
 test('TEST-008 real WriteGate commits one step then waits for exact STEP_RENDERED', async t => {

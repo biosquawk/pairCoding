@@ -14,6 +14,10 @@ import { parseCoachDecision } from './coach/schema';
 import { defaultCoachProvider } from './coach/provider';
 import type { CoachProvider } from './coach/provider';
 export type { CoachProvider } from './coach/provider';
+export const PASSIVE_EDIT_INTERVAL_MS=8000;
+export function passiveEditWaitMs(now:number,lastStart:number):number {
+  return Math.max(0,PASSIVE_EDIT_INTERVAL_MS-(now-lastStart));
+}
 
 export interface CoachOptions {
   workspace: WorkspaceService;
@@ -47,6 +51,7 @@ export class CoachAdapter {
   private activeRequest: Pending | null = null;
   private editorRequest: EditorRequest | undefined;
   private editTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastPassiveStart = 0;
   private controller: AbortController | null = null;
   private analysisTimer: ReturnType<typeof setTimeout> | null = null;
   private readyWaiter: { requestId: string; accept: (payload: Ready) => void } | null = null;
@@ -185,8 +190,16 @@ export class CoachAdapter {
   private async pump(): Promise<void> {
     if (this.active || !this.canPump()) return;
     const pending = this.nextRequest()!;
+    if (pending.reason === 'EDIT' && !pending.editorRequest) {
+      const remaining = passiveEditWaitMs(Date.now(),this.lastPassiveStart);
+      if (remaining) {
+        if (!this.editTimer) this.editTimer = setTimeout(() => { this.editTimer = null; void this.pump(); }, remaining);
+        return;
+      }
+    }
     if (pending === this.pending || pending.editorRequest && this.pending?.reason === 'EDIT') this.pending = null;
     const generation = this.generation;
+    if (pending.reason === 'EDIT' && !pending.editorRequest) this.lastPassiveStart = Date.now();
     const controller = new AbortController();
     this.controller = controller;
     this.active = true;
@@ -549,7 +562,6 @@ export class CoachAdapter {
       return;
     }
     if (event.actor !== 'COACH') {
-      this.refreshAnalysis();
       this.trigger('EDIT');
     }
   };

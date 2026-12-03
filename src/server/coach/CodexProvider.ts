@@ -1,4 +1,5 @@
 import {projectSprintContext} from '../sprint/sprintFacts';
+import {createHash} from 'node:crypto';
 import {loadCodexConfig, type CodexConfig} from './codexConfig';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -92,6 +93,21 @@ function childEnvironment(scratch:string):NodeJS.ProcessEnv {
  * Child event/output limits and the 28s budget leave cleanup room inside adapter's30s. */
 export interface NativeCoachSession {directory?:string;enter?():void;leave?():void;id():string|undefined; started(id:string):void; remember(note:string):void}
 export type NativeCoachSessions = (key:string) => NativeCoachSession;
+export type ContextCursor={threadId:string;docs:Map<string,string>;messages:Set<string>;runHash:string|null;turns:number};
+const contextCursors=new Map<string,ContextCursor>();
+export const CODEX_CONTEXT_ROTATION_TURNS=20;
+const contextRotations=new Map<string,number>();
+export const shouldRotateNativeContext=(cursor:Pick<ContextCursor,'turns'>|undefined):boolean=>
+  !!cursor&&cursor.turns>=CODEX_CONTEXT_ROTATION_TURNS;
+const hashFact=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export function resumedContext(full:CoachContext,currentThread:string|undefined,prior:ContextCursor|undefined):CoachContext {
+  if(!currentThread||prior?.threadId!==currentThread)return full;
+  const hashes=new Map(full.documents.map(d=>[d.path,hashFact(d.content)]));
+  return {...full,documents:full.documents.filter(d=>prior.docs.get(d.path)!==hashes.get(d.path)),
+    removedDocumentPaths:[...prior.docs.keys()].filter(p=>!hashes.has(p)),
+    messages:full.messages.filter(m=>!prior.messages.has(m.messageId)),
+    lastRun:full.lastRun&&hashFact(full.lastRun)!==prior.runHash?full.lastRun:null,contextDelta:true} as CoachContext;
+}
 export class CodexCoachProvider implements CoachProvider {
   readonly name='CODEX_CLI';
   readonly mode='CODEX' as const;
@@ -110,18 +126,33 @@ export class CodexCoachProvider implements CoachProvider {
     } catch { return false; }
   }
   async decide(context:Readonly<CoachContext>,signal:AbortSignal):Promise<unknown> {
-    const native = this.nativeSessions?.(`${this.character.name}:${this.configuration.model}:${this.configuration.reasoning_effort}`);
+    const nativeBase=`${this.character.name}:${this.configuration.model}:${this.configuration.reasoning_effort}`;
+    let rotation=0;
+    let native=this.nativeSessions?.(rotation?`${nativeBase}:rotation-${rotation}`:nativeBase);
+    const rotationScope=`${nativeBase}:${native?.directory??'none'}`;
+    rotation=contextRotations.get(rotationScope)??0;
+    if(rotation)native=this.nativeSessions?.(`${nativeBase}:rotation-${rotation}`);
     const editor = context.editorRequest?.intent;
     const withMemory = !!native && !editor;
     const chat = context.trigger?.reason === 'CHAT';
     const decisionSchema = editor === 'EDIT' ? CODEX_EDITOR_EDIT_SCHEMA : editor ? CODEX_EDITOR_REPLY_SCHEMA : chat ? CODEX_CHAT_SCHEMA : CODEX_COACH_SCHEMA;
     const schema = withMemory ?
       {...decisionSchema, properties:{...decisionSchema.properties,memoryNote:{type:'string',maxLength:2000}},required:['decision','memoryNote']} : decisionSchema;
-    const contextJson=JSON.stringify(inputContext(context));
+    const fullContext=inputContext(context);
+    let cursorKey=native?.directory??'';
+    let prior=cursorKey?contextCursors.get(cursorKey):undefined;
+    if(native&&shouldRotateNativeContext(prior)){
+      rotation++;contextRotations.set(rotationScope,rotation);
+      native=this.nativeSessions?.(`${nativeBase}:rotation-${rotation}`);
+      cursorKey=native?.directory??'';prior=cursorKey?contextCursors.get(cursorKey):undefined;
+    }
+    const currentThread=native?.id();
+    const wireContext=native?resumedContext(fullContext,currentThread,prior):fullContext;
+    const contextJson=JSON.stringify(wireContext);
     const turnRules = coachTurnRules(context) + (context.sprint ? SPRINT_COACH_RULES : '');
     const instructions = INSTRUCTION + (native ? NATIVE_LOCALE_POLICY : coachLocaleInstruction(context.locale)) +
       turnRules;
-    return this.invoke(native ? nativeCoachTurn(contextJson,context.locale,turnRules) : contextJson, schema, instructions, wrapper => {
+    const answer=await this.invoke(native ? nativeCoachTurn(contextJson,context.locale,turnRules) : contextJson, schema, instructions, wrapper => {
       if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper) || Object.keys(wrapper).some(k=>k!=='decision' && !(k==='memoryNote' && !editor)) ||
           !Object.hasOwn(wrapper, 'decision') || (withMemory && (typeof wrapper.memoryNote !== 'string' || wrapper.memoryNote.length > 2000))) throw Error();
       const decision = parseCoachDecision(wrapper.decision);
@@ -129,6 +160,13 @@ export class CodexCoachProvider implements CoachProvider {
           editor ? decision.kind !== 'REPLY' || !decision.text.trim() : chat && decision.kind === 'SILENT') throw Error();
       return decision;
     }, signal, native);
+    if(native&&cursorKey){
+      const threadId=native.id();
+      if(threadId)contextCursors.set(cursorKey,{threadId,docs:new Map(fullContext.documents.map(d=>[d.path,hashFact(d.content)])),
+        messages:new Set(fullContext.messages.map(m=>m.messageId)),runHash:fullContext.lastRun?hashFact(fullContext.lastRun):null,
+        turns:(prior?.threadId===threadId?prior.turns:0)+1});
+    }
+    return answer;
   }
 
   async generateReport(facts: unknown, systemPrompt: string, signal: AbortSignal, locale:'pl'|'en'='pl'): Promise<string> {

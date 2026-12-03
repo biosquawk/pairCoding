@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildContext, contextFingerprint, isContextPathAllowed, matchesContextPattern, isCoachWriteAllowed, redactSecrets } from '../../src/server/coach/context';
+import { buildContext, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, matchesContextPattern, isCoachWriteAllowed, redactSecrets } from '../../src/server/coach/context';
 import { parseCoachDecision } from '../../src/server/coach/schema';
 import { applyTextEdit } from '../../src/server/coach/edits';
 import { LocalFallbackProvider } from '../../src/server/coach/provider';
@@ -64,6 +64,19 @@ test('TEST-025 context consent, allowlist, exact token redaction and stable fing
   assert.throws(() => buildContext(workspace, session, [], null, []), /AI_CONSENT_REQUIRED/);
   assert.deepEqual(reads, []);
   assert.equal(redactSecrets('Bearer abcd'), 'Bearer [REDACTED]');
+});
+
+test('coach document payload has a strict 64 KiB cap and omits oversized multibyte files whole', () => {
+  assert.equal(CONTEXT_DOCUMENT_BYTES, 64 * 1024);
+  const contents = new Map([['large.ts', '😀'.repeat(20_000)], ['small.ts', 'ok']]);
+  const workspace = { workspaceVersion: 1, settings: { ...settings, contextPatterns: ['**/*'] },
+    listFiles: () => [...contents.keys()].map(path => ({ path, kind: 'FILE' })),
+    getDocument: (path: string) => ({ path, version: 1, content: contents.get(path)!, readOnly: false } as Document) };
+  const session = { controlEpoch: 1, activeFilePath: 'small.ts', timer: { status: 'RUNNING', elapsedMs: 0, limitMs: null } } as Session;
+  const context = buildContext(workspace, session, [], null, []);
+  assert.ok(context.documents.every(doc => Buffer.byteLength(doc.content, 'utf8') <= CONTEXT_DOCUMENT_BYTES));
+  assert.deepEqual(context.documents.map(doc => doc.path), ['small.ts']);
+  assert.deepEqual(context.omittedPaths, ['large.ts']);
 });
 
 test('TEST-021 immutable task/tests/config; CODE_REVIEW notes only', () => {
