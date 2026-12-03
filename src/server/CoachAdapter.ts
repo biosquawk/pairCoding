@@ -135,6 +135,10 @@ export class CoachAdapter {
       if (request) this.editorRequest = { ...request, path, documentVersion: version };
       else if (previous !== undefined) this.editorRequest = undefined;
     }
+    // Queue the active explicit question immediately, not only after EDIT's
+    // debounce. Its provider result may go stale and settle before that timer.
+    if (this.activeRequest?.reason === 'CHAT' && this.pending?.reason !== 'CHAT')
+      this.pending = this.activeRequest;
     this.trigger('EDIT');
   }
 
@@ -169,8 +173,11 @@ export class CoachAdapter {
     if (!this.locallyAvailable || this.options.session.state.aiStatus === 'FAILED' && !explicitChat) return;
     const enqueue = () => {
       if (reason === 'EDIT') this.editTimer = null;
-      // Explicit chat retains response/mute authorization while newer edits refresh its context.
-      if (reason === 'CHAT' || this.pending?.reason !== 'CHAT') this.pending = { reason, message };
+      // Keep explicit authorization while edits arrive during its active provider
+      // call. The stale call will finish before this queued CHAT rereads context.
+      const activeChat = this.activeRequest?.reason === 'CHAT' ? this.activeRequest : null;
+      if (reason === 'CHAT' || (this.pending?.reason !== 'CHAT' && !activeChat))
+        this.pending = activeChat ?? { reason, message };
       void this.pump();
     };
     if (reason === 'EDIT') this.editTimer = setTimeout(enqueue, 350);
@@ -562,6 +569,9 @@ export class CoachAdapter {
       return;
     }
     if (event.actor !== 'COACH') {
+      // Only an explicit CHAT carries authorization that must be retried against
+      // the new workspace. Passive EDIT work remains alive across student writes.
+      if (this.pending?.reason === 'CHAT' || this.activeRequest?.reason === 'CHAT') this.refreshAnalysis();
       this.trigger('EDIT');
     }
   };
