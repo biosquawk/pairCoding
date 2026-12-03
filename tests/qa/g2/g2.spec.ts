@@ -50,6 +50,7 @@ async function veto(page: Page, f: F) {
 }
 
 test('TEST-007: autonomous delayed provider leaves real typing/ACK available; stale EDIT denied, fresh EDIT works', async ({ page, make }) => {
+  test.setTimeout(40000);
   const old = deferred(); let oldContext: any;
   const provider = new Provider(c => {
     const content = c.documents.find(d => d.path === 'main.py')!.content;
@@ -61,17 +62,27 @@ test('TEST-007: autonomous delayed provider leaves real typing/ACK available; st
   await append(page, '# g2_slow\n'); await saved(f, relay, seed + '# g2_slow\n');
   await expect.poll(() => !!oldContext).toBe(true);
   const oldCall = provider.calls.at(-1)!;
+  const oldIndex = provider.calls.indexOf(oldCall);
   // Actual several-second analysis, no chat request and no fake ACK.
   await append(page, '# typing_while_AI_waits\n');
   const newest = seed + '# g2_slow\n# typing_while_AI_waits\n'; await saved(f, relay, newest);
   await page.waitForTimeout(2100);
   expect(provider.inFlight).toBe(1); expect(provider.maxInFlight).toBe(1);
-  expect(oldCall.signal.aborted).toBe(true);
+  expect(oldCall.signal.aborted).toBe(false);
   expect((await session(page, f)).writeOwner).toBe('STUDENT'); expect(controls(relay)).toHaveLength(0);
   old.resolve(edit(oldContext, '# STALE_MUST_NEVER_APPEAR\n'));
   await expect.poll(() => provider.inFlight).toBe(0);
   expect(f.disk()).toBe(newest); expect(controls(relay)).toHaveLength(0);
+  await expect.poll(() => provider.calls.length, { timeout: 11000 }).toBe(oldIndex + 2);
+  const latestCall = provider.calls[oldIndex + 1]!;
+  expect(latestCall.startedAt - oldCall.startedAt).toBeGreaterThanOrEqual(8000);
+  expect(latestCall.context.documents.find(d => d.path === 'main.py')!.content).toBe(newest);
+  expect(f.disk()).toBe(newest); expect(controls(relay)).toHaveLength(0);
   await append(page, '# g2_fresh\n');
+  const freshBase = newest + '# g2_fresh\n'; await saved(f, relay, freshBase);
+  await expect.poll(() => provider.calls.length, { timeout: 11000 }).toBe(oldIndex + 3);
+  const freshCall = provider.calls[oldIndex + 2]!;
+  expect(freshCall.startedAt - latestCall.startedAt).toBeGreaterThanOrEqual(8000);
   await expect.poll(() => f.disk()).toBe('# g2_coach_second\n# g2_coach_first\n' + newest + '# g2_fresh\n');
   await expect.poll(async () => (await session(page, f)).writeOwner).toBe('STUDENT');
   expect(relay.received.filter(m => m.type === 'COACH_STEP_EDIT')).toHaveLength(2);
