@@ -41,7 +41,8 @@ export class Provider implements CoachProvider {
   inFlight = 0; maxInFlight = 0;
   constructor(readonly decideData: (context: Readonly<CoachContext>, signal: AbortSignal) => Promise<unknown> | unknown) {}
   async decide(context: Readonly<CoachContext>, signal: AbortSignal) {
-    const call = { context: structuredClone(context), signal, settled: false, startedAt: performance.now() };
+    const startedAt = performance.now();
+    const call = { context: structuredClone(context), signal, settled: false, startedAt };
     this.calls.push(call); this.inFlight++; this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
     try { return await this.decideData(context, signal); }
     finally { this.inFlight--; call.settled = true; }

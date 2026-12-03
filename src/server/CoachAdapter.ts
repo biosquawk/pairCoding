@@ -241,8 +241,14 @@ export class CoachAdapter {
       if (!pending.editorRequest && this.fingerprints.has(fingerprint)) return;
       capturing = false;
       // Keep at most one actual provider invocation alive even if an injected provider ignores abort.
-      if (pending.reason === 'EDIT' && !pending.editorRequest) this.lastPassiveStart = performance.now();
-      const raw = await this.provider.decide(structuredClone(context), controller.signal);
+      const providerContext = structuredClone(context);
+      const passive = pending.reason === 'EDIT' && !pending.editorRequest;
+      let invocation: Promise<unknown>;
+      if (passive) {
+        try { invocation = this.provider.decide(providerContext, controller.signal); }
+        finally { this.lastPassiveStart = performance.now(); }
+      } else invocation = this.provider.decide(providerContext, controller.signal);
+      const raw = await invocation;
       clearTimeout(analysisTimeout);
       if (!this.fresh(context, generation, controller.signal)) return;
       const decision = parseCoachDecision(raw);
