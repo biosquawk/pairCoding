@@ -77,16 +77,17 @@ export function fitReportPayload<T>(value: T, budget = REPORT_AI_BYTES): T {
   let encoded=JSON.stringify(result);
   while (Buffer.byteLength(encoded,'utf8')>budget) {
     const item=largest(result);
-    if (!item || item.size<8) {
+    if (!item || item.size===0) {
       const array=longestArray(result);
       if(!array||array.size===0)throw new Error('REPORT_AI_BUDGET_UNSATISFIABLE');
-      parentAt(array.path).splice(array.path.at(-1) as number,1);
+      const target=array.path.reduce((node,key)=>node[key],result);
+      target.pop();
       encoded=JSON.stringify(result);continue;
     }
     const parent=parentAt(item.path), key=item.path.at(-1)!;
-    const points=Array.from(item.value); let keep=Math.max(0,Math.floor(points.length/2));
+    const points=Array.from(item.value); const keep=points.length>2?Math.floor(points.length/2):0;
     // Halving a long multibyte string is deterministic and never splits a code point.
-    parent[key]=points.slice(0,keep).join('')+'…';
+    parent[key]=keep?points.slice(0,keep).join('')+'…':'';
     encoded=JSON.stringify(result);
   }
   return result as T;

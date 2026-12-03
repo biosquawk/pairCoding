@@ -93,12 +93,13 @@ function childEnvironment(scratch:string):NodeJS.ProcessEnv {
  * Child event/output limits and the 28s budget leave cleanup room inside adapter's30s. */
 export interface NativeCoachSession {directory?:string;enter?():void;leave?():void;id():string|undefined; started(id:string):void; remember(note:string):void}
 export type NativeCoachSessions = (key:string) => NativeCoachSession;
-export type ContextCursor={threadId:string;docs:Map<string,string>;messages:Set<string>;runHash:string|null;turns:number};
+export type ContextCursor={threadId:string;docs:Map<string,string>;messages:Set<string>;runHash:string|null;confirmedInputBytes:number};
 const contextCursors=new Map<string,ContextCursor>();
-export const CODEX_CONTEXT_ROTATION_TURNS=20;
+/** Rotate after 128 KiB of confirmed serialized context per thread; conservative proxy for prompt-token accumulation. */
+export const CODEX_CONTEXT_ROTATION_BYTES=128*1024;
 const contextRotations=new Map<string,number>();
-export const shouldRotateNativeContext=(cursor:Pick<ContextCursor,'turns'>|undefined):boolean=>
-  !!cursor&&cursor.turns>=CODEX_CONTEXT_ROTATION_TURNS;
+export const shouldRotateNativeContext=(cursor:Pick<ContextCursor,'confirmedInputBytes'>|undefined):boolean=>
+  !!cursor&&cursor.confirmedInputBytes>=CODEX_CONTEXT_ROTATION_BYTES;
 const hashFact=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export function resumedContext(full:CoachContext,currentThread:string|undefined,prior:ContextCursor|undefined):CoachContext {
   if(!currentThread||prior?.threadId!==currentThread)return full;
@@ -164,7 +165,7 @@ export class CodexCoachProvider implements CoachProvider {
       const threadId=native.id();
       if(threadId)contextCursors.set(cursorKey,{threadId,docs:new Map(fullContext.documents.map(d=>[d.path,hashFact(d.content)])),
         messages:new Set(fullContext.messages.map(m=>m.messageId)),runHash:fullContext.lastRun?hashFact(fullContext.lastRun):null,
-        turns:(prior?.threadId===threadId?prior.turns:0)+1});
+        confirmedInputBytes:(prior?.threadId===threadId?prior.confirmedInputBytes:0)+Buffer.byteLength(contextJson,'utf8')});
     }
     return answer;
   }
