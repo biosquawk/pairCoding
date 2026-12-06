@@ -332,6 +332,8 @@ export default function App() {
           leaseConflict: state.isOffline && state.connectionError?.startsWith('LEASE_CONFLICT:'),
           reason: state.aiStatusReason, lifecycle: state.coachSessionLifecycle, presence: state.windowPresence }}
         onOpenCoachSettings={hasExercise ? () => setIsSettingsModalOpen(true) : undefined}
+        tokenMeter={isLive ? {usage:state.tokenUsage,offline:state.isOffline,receivedAt:state.tokenUsageReceivedAt,
+          projectName:state.durableProject?.name,exerciseOpen:hasExercise} : undefined}
         sessionStatus={state.sessionStatus}
         elapsedMs={state.elapsedMs}
         limitMs={state.limitMs}

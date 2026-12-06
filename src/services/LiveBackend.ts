@@ -13,7 +13,9 @@ import { EditorViewThrottleP2, sameEditorViewP2, type EditorViewObservationP2 } 
 import type { ReportSummary } from './reportHistory';
 import type { ChatEntry, CoachEditStep, EndReason, ProjectSettings, WindowPresence } from '../types/paircoach';
 import type { ClientState, ServerMessage, ServerPayloads, UpdatedFile, ProjectSnapshot, BundleSnapshot } from './liveTypes';
+import type { EditHistoryAction, EditHistoryRequest, EditHistoryStatus } from '../shared/editHistory';
 import type {FolderListing} from '../shared/folders';
+import { tokenUsageSocketProtocol } from '../shared/token-usage';
 import { emptyLiveState, mapDocument, mapProposal, mapReport, mapRun, mapSettings } from './liveMapper';
 
 // Keep the set in step with the server's locale-stamped coach output. Control state
@@ -52,7 +54,7 @@ type Draft = { content: string; baseVersion: number };
 type SaveScope = { projectId: string; sessionId: string; generation: number; controlEpoch: number };
 type Flight = { messageId: string; content: string; scope: SaveScope; baseVersion: number; baseWorkspaceVersion: number;
   timer: ReturnType<typeof setTimeout> };
-type Save = { draft: Draft; flight?: Flight; timer?: ReturnType<typeof setTimeout>; conflict: boolean };
+type Save = { draft: Draft; flight?: Flight; timer?: ReturnType<typeof setTimeout>; conflict: boolean; pasted?: boolean };
 
 type SaveAckDecision = { kind: 'PRESERVE' } | { kind: 'READ_BACK' } |
   { kind: 'RECOVER_EPOCH'; scope: SaveScope; previous: Wire.Document } |
@@ -377,7 +379,7 @@ export class LiveBackend {
     this.baseUrl = (options.baseUrl ?? 'http://127.0.0.1:8080').replace(/\/$/, '');
     this.token = options.token ?? null;
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
-    this.socketFactory = options.socket ?? (url => new WebSocket(url));
+    this.socketFactory = options.socket ?? (url => new WebSocket(url, tokenUsageSocketProtocol));
     this.storage = options.storage;
     try {const saved=this.storage?.getItem('paircoach:locale');if(isLocale(saved))this.state.locale=saved;}catch { /* browser preference is not durable project state */ }
     const maintenanceKey=`paircoach:service-prepare:v1:${this.baseUrl}`;
@@ -583,6 +585,9 @@ export class LiveBackend {
     this.maintenanceStamp();
     this.clearForeignSnapshots(project.projectId);
     const previous=this.project;
+    if (previous && previous.projectId!==project.projectId) {
+      this.state.tokenUsage=undefined;this.state.tokenUsageReceivedAt=undefined;
+    }
     if(previous && (previous.projectId!==project.projectId || JSON.stringify(previous.files)!==JSON.stringify(project.files))) this.wiring.sourceChanged();
     this.project = project;
     this.maintenanceStamp();
@@ -634,7 +639,7 @@ export class LiveBackend {
       this.publish();
     }, 250);
   }
-  private installDocument(doc: Wire.Document, external = true, requireConflict = false) {
+  private installDocument(doc: Wire.Document, external = true, requireConflict = false, historyAction?: EditHistoryAction) {
     const previous = this.documents.get(doc.path);
     if (this.editorView?.path === doc.path && (external || previous?.content !== doc.content || previous?.version !== doc.version)) this.invalidateEditorView();
     this.loadErrors.delete(doc.path);
@@ -649,7 +654,7 @@ export class LiveBackend {
     }
     this.projectState(this.project!);
     const file = this.state.files.find(f => f.path === doc.path);
-    if (file) this.emit('file', { ...file, isExternalOrSnapshot: !this.saves.has(doc.path) });
+    if (file) this.emit('file', { ...file, isExternalOrSnapshot: !this.saves.has(doc.path), ...(historyAction && { historyAction }) });
     this.persist();
   }
   private async loadFile(path: string, external = false, expected?: { version: number; current: () => boolean }) {
@@ -701,10 +706,15 @@ export class LiveBackend {
       d.readOnly===prior.readOnly&&d.languageId===prior.languageId&&d.eol===prior.eol&&d.utf8Bom===prior.utf8Bom;
   }
   private async snapshot(bundle: BundleSnapshot, seq: number) {
+    const applyTokenUsage = () => {
+      this.state.tokenUsage = 'tokenUsage' in bundle ? bundle.tokenUsage : undefined;
+      this.state.tokenUsageReceivedAt = this.state.tokenUsage ? Date.now() : undefined;
+    };
     if(this.neutralEditorSnapshot(bundle)) {
       // No document install/clear, generation change, save replay, or authority event.
       // The public session/runtime/chat projections may still change independently.
       this.lastSeq=seq;this.projectState(bundle.project);this.sessionState(bundle.session);
+      applyTokenUsage();
       this.proposals=new Map(bundle.proposals.map(p=>[p.proposalId,p]));
       this.state.activeProposal=bundle.proposals[0]?mapProposal(bundle.proposals[0]):null;
       this.state.chatEntries=bundle.chat.map(c=>({id:c.messageId,sender:c.author,message:c.text,timestamp:Date.parse(c.createdAt),locale:c.locale}));
@@ -725,6 +735,7 @@ export class LiveBackend {
     this.saves.forEach(save => { clearTimeout(save.timer); clearTimeout(save.flight?.timer); save.flight = undefined; save.timer = undefined; });
     this.documents.clear(); this.loadErrors.clear(); this.projectState(bundle.project); this.restoreDrafts();
     this.sessionState(bundle.session);
+    applyTokenUsage();
     this.installLanguageBootstrap(bundle);this.languagePresentation();
     if (this.vetoPending && this.vetoCutoff && bundle.session.writeOwner === 'STUDENT'
       && (bundle.session.sessionId !== this.vetoCutoff.sessionId || bundle.session.controlEpoch > this.vetoCutoff.epoch)) {
@@ -826,6 +837,13 @@ export class LiveBackend {
       this.wiring.receive(message); return;
     }
     switch (message.type) {
+      case 'TOKEN_USAGE_UPDATED':
+        if (!validateV2WireShape('ServerMessage',message)) throw Error('Invalid token usage update.');
+        if (!this.state.tokenUsage || (this.state.tokenUsage.measurementId===message.payload.measurementId &&
+            this.state.tokenUsage.revision<=message.payload.revision)) {
+          this.state.tokenUsage=message.payload;this.state.tokenUsageReceivedAt=Date.now();
+        }
+        break;
       case 'ACK':
         this.ack(message.payload,message.messageId,message.sessionId,validateV2WireShape('ServerMessage',message));break;
       case 'CONTROL_PREPARE':
@@ -866,7 +884,7 @@ export class LiveBackend {
           this.project.workspaceVersion = p.workspaceVersion;
           this.project.files = this.project.files.filter(f => f.path !== p.path);
           if (p.operation !== 'DELETED') this.project.files.push({ path: p.path, kind: 'FILE', version: p.version });
-          if (p.document) this.installDocument(p.document);
+          if (p.document) this.installDocument(p.document, true, false, p.historyAction);
           else if (this.saves.has(p.path)) { const s = this.saves.get(p.path)!; s.conflict = true; this.documents.delete(p.path); this.state.fileConflict = { path: p.path, diskContent: '', localDraftContent: s.draft.content, diskDeleted: true }; this.projectState(this.project); }
           else { this.documents.delete(p.path); this.projectState(this.project); }
         }
@@ -947,11 +965,15 @@ export class LiveBackend {
     if (!save || !doc || !project || save.flight || save.conflict || !this.synced || this.vetoPending || this.session?.writeOwner !== 'STUDENT') return;
     clearTimeout(save.timer); save.timer = undefined;
     const messageId = id();
+    const editKind = save.pasted ? 'PASTE' : 'TYPING';
     save.flight = { messageId, content: save.draft.content, scope: this.saveScope()!, baseVersion: doc.version,
       baseWorkspaceVersion: project.workspaceVersion, timer: setTimeout(() => {
       this.fail(new Error('Brak ACK zapisu. Draft zachowany; sprawdzam stan serwera.')); this.resync();
     }, 5000) };
-    try { this.send('CODE_CHANGED', { path, baseVersion: doc.version, controlEpoch: this.session.controlEpoch, content: save.flight.content, editKind: 'TYPING' }, messageId); }
+    try {
+      this.send('CODE_CHANGED', { path, baseVersion: doc.version, controlEpoch: this.session.controlEpoch, content: save.flight.content, editKind }, messageId);
+      save.pasted = false;
+    }
     catch (error) { this.wiring.cancelAutosave(messageId);clearTimeout(save.flight?.timer); save.flight = undefined; this.fail(error); }
     this.publish();
   }
@@ -1198,6 +1220,42 @@ export class LiveBackend {
       if (!this.synced || this.savesHasConflict()) throw new Error('Nie można zakończyć: niezapisany draft lub konflikt. Zachowaj pracę i rozstrzygnij konflikt.');
       if (Date.now() >= end) throw new Error('Brak ACK zapisu. Nie zakończono sesji; draft zachowany.');
       await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  }
+  async fileHistory(path: string, signal?: AbortSignal): Promise<EditHistoryStatus | null> {
+    if (!this.synced || path !== this.state.activePath || !this.documents.has(path)) return null;
+    const generation = this.generation;
+    const status = await this.http<EditHistoryStatus>(`/api/file-history?path=${encodeURIComponent(path)}`, 'GET', undefined, true, signal);
+    if (generation !== this.generation || path !== this.state.activePath || status.path !== path ||
+        status.documentVersion !== this.documents.get(path)?.version) return null;
+    return status;
+  }
+
+  noteFilePaste(path: string) {
+    const save = this.saves.get(path);
+    if (save && (!save.flight || save.flight.content !== save.draft.content)) save.pasted = true;
+  }
+
+  async changeFileHistory(path: string, action: EditHistoryAction): Promise<EditHistoryStatus | null> {
+    const generation = this.generation;
+    const sessionId = this.session?.sessionId;
+    const current = () => this.generation === generation && this.synced && this.session?.sessionId === sessionId &&
+      this.session?.writeOwner === 'STUDENT' && path === this.state.activePath && !this.preparing && !this.vetoPending;
+    if (!sessionId || !current()) return null;
+    try {
+      await this.flushAll(current);
+      const document = this.documents.get(path);
+      if (!current() || !document || document.readOnly || this.saves.size) return null;
+      const body: EditHistoryRequest = { requestId: id(), clientId: this.clientId, sessionId,
+        controlEpoch: this.session!.controlEpoch, path, documentVersion: document.version, action };
+      const result = await this.http<EditHistoryStatus>('/api/file-history', 'POST', body);
+      if (!current() || result.path !== path) return null;
+      // The WebSocket normally delivered the committed bytes. An HTTP response can win the race.
+      if (this.documents.get(path)?.version === result.documentVersion) return result;
+      return null;
+    } catch (error) {
+      if (current()) this.fail(error);
+      return null;
     }
   }
   private acceptDurableState(value:DurableProjectState) {

@@ -17,6 +17,7 @@ import { observeMonacoViewP2 } from '../services/editorViewP2';
 import { CoachHintBubble as HintBubble } from './CoachHintBubble';
 import type { HintRect } from './hintBubbleGeometryP2';
 import { client } from '../services/PairCoachClient';
+import type { EditHistoryAction, EditHistoryStatus } from '../shared/editHistory';
 import {
   ActionProposal,
   CoachEditStep,
@@ -31,6 +32,8 @@ import {
   Bot,
   Info,
   ShieldAlert,
+  Undo2,
+  Redo2,
   X,
 } from 'lucide-react';
 
@@ -114,6 +117,73 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   const [selectionNotice, setSelectionNotice] = useState<string | null>(null);
 
   const activeFile = files.find((f) => f.path === activePath);
+  const liveHistory = client.getState().transportMode === 'LIVE_BACKEND';
+  const pendingEdit = pendingPaths.includes(activePath);
+  const [history, setHistory] = useState<EditHistoryStatus | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const historyInFlight = useRef(false);
+  const historyScope = useRef({ projectId, activePath });
+  historyScope.current = { projectId, activePath };
+  const historyEditable = liveHistory && !!activeFile && activeFile.loaded !== false && !activeFile.readOnly &&
+    writeOwner === 'STUDENT' && !isOffline && !fileConflict;
+  const currentHistory = history?.path === activePath && history.documentVersion === activeFile?.version ? history : null;
+  const canUndo = historyEditable && !historyBusy && (pendingEdit || !!currentHistory?.undo);
+  const canRedo = historyEditable && !historyBusy && !pendingEdit && !!currentHistory?.redo;
+  const syncEditorReadOnly = (state: ReturnType<typeof client.getState>) => {
+    const editor = editorRef.current;
+    const path = pathForModel(editor?.getModel() ?? null, state.scenario.id);
+    const file = path ? state.files.find(item => item.path === path) : undefined;
+    editor?.updateOptions({ readOnly: historyInFlight.current || state.writeOwner === 'COACH' ||
+      (state.writeOwner === 'SYNCING' && !state.isOffline) || !file || file.loaded === false || !!file.readOnly });
+  };
+
+  useEffect(() => {
+    if (!historyEditable || pendingEdit) return;
+    const request = new AbortController();
+    void client.fileHistory(activePath, request.signal).then(status => {
+      if (!request.signal.aborted) setHistory(status);
+    }).catch(() => { if (!request.signal.aborted) setHistory(null); });
+    return () => request.abort();
+  }, [projectId, activePath, activeFile?.version, historyEditable, pendingEdit]);
+
+  const changeHistory = async (action: EditHistoryAction) => {
+    if (historyInFlight.current || (action === 'UNDO' ? !canUndo : !canRedo)) return;
+    historyInFlight.current = true;
+    editorRef.current?.updateOptions({ readOnly: true });
+    setHistoryBusy(true);
+    try {
+      const status = await client.changeFileHistory(activePath, action);
+      if (historyScope.current.projectId === projectId && historyScope.current.activePath === activePath) {
+        if (status) setHistory(status);
+        editorRef.current?.focus();
+      }
+    } finally {
+      historyInFlight.current = false;
+      syncEditorReadOnly(client.getState());
+      setHistoryBusy(false);
+    }
+  };
+  const historyShortcut = useRef(changeHistory);
+  historyShortcut.current = changeHistory;
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco || !liveHistory) return;
+    const listener = editor.onKeyDown(event => {
+      if (isOffline || (!event.ctrlKey && !event.metaKey) || event.altKey) return;
+      const undoKey = event.keyCode === monaco.KeyCode.KeyZ;
+      if (!undoKey && event.keyCode !== monaco.KeyCode.KeyY) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void historyShortcut.current(undoKey && !event.shiftKey ? 'UNDO' : 'REDO');
+    });
+    const paste = editor.onDidPaste(() => {
+      const path = pathForModel(editor.getModel(), client.getState().scenario.id);
+      if (path) client.noteFilePaste(path);
+    });
+    return () => { listener.dispose(); paste.dispose(); };
+  }, [editorGeneration, liveHistory, isOffline]);
 
   const modelUri = (monaco: Monaco, path: string) => monaco.Uri.parse(toModelUri(projectId,path));
   const pathForModel = (model: monacoType.editor.ITextModel | null, scope = projectId) => {
@@ -398,10 +468,13 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     // A recreate/rename-back file read belongs to the NEW lifetime. Never overwrite the
     // retired model's recoverable bytes before the layout phase archives and replaces it.
     if (model && !retiredModelsRef.current.has(model) && normalizeContent(model.getValue()) !== normalizeContent(file.content)) {
+      const editor = editorRef.current;
+      const view = file.historyAction && editor && editor.getModel() === model ? editor.saveViewState() : null;
       isApplyingCoachStepRef.current = true;
       try {
         const mutate=()=>model.setValue(normalizeContent(file.content));
         if (languageBridgeRef.current) languageBridgeRef.current.withMutationReason(model,'EXTERNAL_FILE_SYNC',mutate); else mutate();
+        if (view) editor?.restoreViewState(view);
       } finally { isApplyingCoachStepRef.current = false; }
     }
   }), [projectId]);
@@ -484,6 +557,10 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
 
         if (languageBridgeRef.current) languageBridgeRef.current.withMutationReason(model,'COACH_STEP_EDIT',mutate); else mutate();
 
+        // A multiline insertion can land below the last visible line.
+        const insertedEndLine = step.range.startLine + step.text.split('\n').length - 1;
+        editor.revealLineInCenterIfOutsideViewport(insertedEndLine, monaco.editor.ScrollType.Immediate);
+
         // Only the actual Monaco mutation may acknowledge STEP_RENDERED. Never echo CODE_CHANGED.
         client.stepRendered(step, model.getValue());
       } finally {
@@ -496,10 +573,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
 
   // Transport events lock Monaco synchronously; React rerender is not the write barrier.
   useEffect(() => client.onStateChanged(state => {
-    const model = editorRef.current?.getModel();
-    const path = pathForModel(model ?? null,state.scenario.id);
-    const file = path ? state.files.find(f => f.path === path) : undefined;
-    editorRef.current?.updateOptions({ readOnly: state.writeOwner === 'COACH' || (state.writeOwner === 'SYNCING' && !state.isOffline) || !file || file.loaded === false || !!file.readOnly });
+    syncEditorReadOnly(state);
     if (state.writeOwner !== 'COACH') closeInterventions();
   }), []);
 
@@ -509,8 +583,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     const editor = editorRef.current;
     if (!editor) return;
 
-    editor.updateOptions({ readOnly: writeOwner === 'COACH' || (writeOwner === 'SYNCING' && !isOffline) || !activeFile || activeFile.loaded === false || !!activeFile.readOnly, domReadOnly: false });
-  }, [writeOwner, isOffline, activeFile?.readOnly, activeFile?.loaded, activePath, editorGeneration]);
+    editor.updateOptions({ readOnly: historyBusy || writeOwner === 'COACH' || (writeOwner === 'SYNCING' && !isOffline) || !activeFile || activeFile.loaded === false || !!activeFile.readOnly, domReadOnly: false });
+  }, [historyBusy, writeOwner, isOffline, activeFile?.readOnly, activeFile?.loaded, activePath, editorGeneration]);
 
   // Handle Coach Pointer highlighting
   useEffect(() => {
@@ -619,6 +693,16 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
           })}
         </div>
 
+        {liveHistory && activeFile && (
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <button type="button" aria-label={t('Cofnij zmianę')} title={t('Cofnij zmianę') + ' (Ctrl/Cmd+Z)'}
+              aria-keyshortcuts="Control+Z Meta+Z" disabled={!canUndo} onClick={() => void changeHistory('UNDO')}
+              className="rounded p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"><Undo2 size={16} /></button>
+            <button type="button" aria-label={t('Ponów zmianę')} title={t('Ponów zmianę') + ' (Ctrl+Y / Cmd+Shift+Z)'}
+              aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled={!canRedo} onClick={() => void changeHistory('REDO')}
+              className="rounded p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"><Redo2 size={16} /></button>
+          </div>
+        )}
         {/* Right Tab Status Label */}
         <div className="text-[11px] px-2 py-0.5 font-mono hidden sm:flex items-center gap-2">
           {activeFile && (
@@ -704,7 +788,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
             }}
             options={{
               ...SAFE_SUGGEST_OPTIONS,
-              readOnly: !editorRef.current || writeOwner === 'COACH' || (writeOwner === 'SYNCING' && !isOffline) || !activeFile || activeFile.loaded === false || !!activeFile.readOnly,
+              readOnly: historyBusy || !editorRef.current || writeOwner === 'COACH' || (writeOwner === 'SYNCING' && !isOffline) || !activeFile || activeFile.loaded === false || !!activeFile.readOnly,
               ariaLabel: activeFile && activeFile.loaded !== false ? t("Edytor pliku {0}",{0: activeFile.path}) : t("Edytor bez otwartego pliku"),
               quickSuggestions: false,
               suggestOnTriggerCharacters: false,

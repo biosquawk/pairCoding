@@ -1,0 +1,76 @@
+import { useId } from 'react';
+import type { TokenCounts, TokenUsageReason, TokenUsageView } from '../shared/token-usage';
+
+const reasons: Record<TokenUsageReason, [string, string]> = {
+  CHAT: ['Czat', 'Chat'], EDITOR: ['Prośba w edytorze', 'Editor request'],
+  EDIT: ['Analiza po zapisie', 'Analysis after save'], HISTORY: ['Odczyt historii', 'History lookup'],
+  RUN: ['Wynik uruchomienia', 'Run result'], START: ['Start treningu', 'Training start'],
+  OVERTIME: ['Przekroczenie czasu', 'Time limit'], REPORT: ['Raport', 'Report'], REPORT_RETRY: ['Ponowienie raportu', 'Report retry'],
+};
+
+export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offline, receivedAt }: {
+  usage?: TokenUsageView; locale: 'pl' | 'en'; projectName?: string; exerciseOpen: boolean; offline: boolean; receivedAt?: number;
+}) {
+  const panel = useId();
+  const text = (pl: string, en: string) => locale === 'pl' ? pl : en;
+  const localeTag = locale === 'pl' ? 'pl-PL' : 'en-US';
+  const number = new Intl.NumberFormat(localeTag);
+  const compact = new Intl.NumberFormat(localeTag, { notation: 'compact', maximumFractionDigits: 1 });
+  const time = new Intl.DateTimeFormat(localeTag, { dateStyle: 'short', timeStyle: 'medium' });
+  const format = (count: number | null) => count === null ? '—' : number.format(count);
+  const label = text('Tokeny sesji', 'Session tokens');
+  const pending = usage?.session.pending ?? 0;
+  const missing = usage?.session.unmeasured ?? 0;
+  const lowerBound = pending > 0 || missing > 0 || usage?.storageError;
+  const total = usage?.session.totalTokens ?? (projectName && !exerciseOpen && !offline ? 0 : null);
+  const caption = (f: Intl.NumberFormat) => total === null ? '—' : (lowerBound ? '≥ ' : '') + f.format(total);
+  const inFlight = usage?.recent.find(call=>call.status === 'PENDING');
+  const callLabel = (reason: TokenUsageReason) => text(...reasons[reason]);
+  const status = pending > 0 && inFlight ? text('W toku', 'In progress')+' · '+callLabel(inFlight.reason) : '';
+  const unmeasured = missing ? format(missing)+' '+text('bez pomiaru', 'unmeasured') : '';
+  function breakdown(counts: TokenCounts) {
+    const uncached = counts.inputTokens === null || counts.cachedInputTokens === null ? null : counts.inputTokens - counts.cachedInputTokens;
+    return text('Wejście', 'Input')+' '+format(counts.inputTokens)+' · '+text('z cache', 'cached')+' '+format(counts.cachedInputTokens)+
+      ' · '+text('poza cache', 'uncached')+' '+format(uncached)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens);
+  }
+  return <>
+    <button type="button" id="session-token-meter" popoverTarget={panel}
+      aria-label={[label+' '+caption(number), status, unmeasured].filter(Boolean).join(', ')}
+      className="shrink-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs tabular-nums hover:border-zinc-400">
+      <span className="hidden text-zinc-400 sm:inline">{label}</span><span className="text-zinc-400 sm:hidden">{text('Tokeny', 'Tokens')}</span>{' '}
+      <strong className="hidden lg:inline">{caption(number)}</strong><strong className="lg:hidden">{caption(compact)}</strong>
+      {(status || unmeasured) && <span className="ml-1.5 hidden text-amber-300 sm:inline">{status || unmeasured}</span>}
+    </button>
+    <section id={panel} popover="auto" aria-label={label}
+      className="fixed top-12 right-3 bottom-auto left-auto m-0 w-96 max-w-[calc(100vw-1.5rem)] max-h-[75vh] overflow-y-auto whitespace-normal rounded-md border border-zinc-700 bg-zinc-950 p-3 text-xs text-zinc-100 shadow-xl">
+      {projectName && <h2 className="font-semibold break-words">{projectName}</h2>}
+      {usage && <p className="text-zinc-400">{text('Pomiar od', 'Tracking since')} {time.format(new Date(usage.startedAt))}</p>}
+      {!usage && (exerciseOpen || !projectName) && !offline && <p className="text-zinc-400">
+        {exerciseOpen ? text('Brak danych pomiarowych dla tej sesji.', 'Usage is unavailable for this session.') :
+          text('Otwórz projekt, aby zobaczyć pomiar.', 'Open a project to see usage.')}
+      </p>}
+      {(offline || usage?.storageError) && <p className="my-1 text-amber-300">
+        {usage?.storageError ? text('Błąd zapisu pomiaru. Suma może być niepełna.', 'Usage storage error. The total may be incomplete.') :
+          text('Brak połączenia. Ostatnia synchronizacja', 'Disconnected. Last synced')+' '+(receivedAt ? time.format(receivedAt) : '—')}
+      </p>}
+      {usage && <div className="mt-2 space-y-3">
+        {([[text('Ta sesja','This session'),usage.session],[text('Ten projekt od początku pomiaru','This project since tracking began'),usage.project]] as const).map(([title, total])=>
+          <div key={title}>
+            <h3 className="font-semibold">{title} · {total.pending || total.unmeasured || usage.storageError ? '≥ ' : ''}{format(total.totalTokens)}</h3>
+            <p>{format(total.calls)} {text('wywołań', 'calls')} · {format(total.pending)} {text('w toku', 'in progress')} · {format(total.unmeasured)} {text('bez pomiaru', 'unmeasured')}</p>
+            <p className="text-zinc-400">{breakdown(total)}</p>
+          </div>)}
+        {usage.recent.length>0 && <div>
+          <h3 className="font-semibold">{text('Ostatnie wywołania w projekcie','Recent project calls')}</h3>
+          <ol className="mt-1 space-y-2">
+            {usage.recent.map(call=><li key={call.callId}>
+              <p>{time.format(new Date(call.startedAt))} · {callLabel(call.reason)} · {call.provider} {call.model}</p>
+              <p className="text-zinc-400">{call.counts ? '+'+format(call.counts.totalTokens)+' · '+breakdown(call.counts) :
+                call.status==='PENDING' ? text('W toku','In progress') : text('Bez pomiaru','Unmeasured')}</p>
+            </li>)}
+          </ol>
+        </div>}
+      </div>}
+    </section>
+  </>;
+}

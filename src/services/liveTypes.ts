@@ -16,6 +16,8 @@ export type ClientState = import('../shared/durable-project').DurableProjectStat
   pendingPaths: string[];
   storageError: string | null;
   snapshotsError: string | null;
+  tokenUsage?: import('../shared/token-usage').TokenUsageView;
+  tokenUsageReceivedAt?: number;
   aiStatusReason?: Wire.AiStatusReason;
   coachSessionLifecycle?: Wire.Session['lifecycle'];
   runtime?: RuntimeClientV2State;
@@ -23,16 +25,18 @@ export type ClientState = import('../shared/durable-project').DurableProjectStat
   languageDiagnostics?: 'OFF'|'INDEXING'|'ON'|'FAILED'|'N/A';
   languageProblem?: string | null;
 };
-export type UpdatedFile = ProjectFile & { isExternalOrSnapshot?: boolean };
+export type UpdatedFile = ProjectFile & { isExternalOrSnapshot?: boolean; historyAction?: import('../shared/editHistory').EditHistoryAction };
 export type CoachStep = CoachEditStep;
 export interface ServerPayloads {
   DURABLE_PROJECT_STATE: import('../shared/durable-project').DurableProjectState;
   SESSION_SNAPSHOT: BundleSnapshot;
+  TOKEN_USAGE_UPDATED: import('../shared/token-usage').TokenUsageView;
   ACK: { replyTo: string; status: 'OK' | 'DUPLICATE' | 'REJECTED'; documentVersion: number | null; workspaceVersion: number; controlEpoch: number; error: Wire.ApiError | null };
   CONTROL_PREPARE: { requestId: string; purpose: string; path: string; basedOnWorkspaceVersion: number };
   CONTROL_STATE: Pick<Wire.Session, 'writeOwner' | 'controlEpoch' | 'coachMode' | 'cooldownAfterVeto' | 'interventionId'> & { purpose: string | null };
   COACH_STEP_EDIT: { stepId: string; interventionId: string; controlEpoch: number; path: string; baseVersion: number; version: number; workspaceVersion: number; range: Wire.Range; textBlock: string; contentHash: string };
-  EXTERNAL_FILE_SYNC: { operation: 'CREATED' | 'UPDATED' | 'DELETED'; path: string; version: number; workspaceVersion: number; document: Wire.Document | null };
+  EXTERNAL_FILE_SYNC: { operation: 'CREATED' | 'UPDATED' | 'DELETED'; path: string; version: number; workspaceVersion: number;
+    document: Wire.Document | null; historyAction?: import('../shared/editHistory').EditHistoryAction };
   COACH_POINTER: { id: string; path: string; documentVersion: number; range: Wire.Range | null; clear: boolean };
   COACH_HINT_BUBBLE: { source?: 'EDITOR_REQUEST'; locale?: import('../shared/durable-project').Locale;createdAt?:string; id: string; severity: 'POSITIVE' | 'NEUTRAL' | 'WARNING'; text: string; path: string | null; documentVersion: number | null; range: Wire.Range | null; evidenceIds: string[] };
   ACTION_PROPOSAL: Wire.Proposal;

@@ -38,10 +38,10 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   const [folderPath, setFolderPath] = useState(rootPath ?? '');
   const [opening, setOpening] = useState(false);
   const [folderError, setFolderError] = useState('');
-  const [profilesJson, setProfilesJson] = useState('[]');
-  const [patternsJson, setPatternsJson] = useState('[]');
+  const [profilesJson, setProfilesJson] = useState(() => JSON.stringify(settings.wireRunProfiles ?? [], null, 2));
+  const [patternsJson, setPatternsJson] = useState(() => JSON.stringify(settings.contextPatterns ?? [], null, 2));
   const [settingsError, setSettingsError] = useState('');
-  const wasOpen=useRef(false),openingVersion=useRef(settingsVersion);
+  const [openingVersion, setOpeningVersion] = useState<number | null>(isOpen && connected ? settingsVersion : null);
   const [saving, setSaving] = useState(false);
   useEffect(() => { if (isOpen) { setFolderPath(rootPath ?? ''); setFolderError(''); } }, [isOpen, rootPath]);
   useEffect(() => {
@@ -66,27 +66,28 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   const [reviewNotesPath, setReviewNotesPath] = useState(settings.reviewNotesPath);
 
 
-  // Sync internal state whenever modal opens or external settings change
+  // Seed the draft from the first connected state. Keep edits across reconnects.
   useEffect(() => {
-    if (isOpen && !wasOpen.current) {
-      openingVersion.current=settingsVersion;
-      setAiConsent(settings.aiConsent);
-      setTaskMode(settings.taskMode);
-      setTaskFilePath(settings.taskFilePath);
-      setReviewNotesPath(settings.reviewNotesPath);
-      setProfilesJson(JSON.stringify(settings.wireRunProfiles ?? [], null, 2));
-      setPatternsJson(JSON.stringify(settings.contextPatterns ?? [], null, 2));
-      setSettingsError('');
-
+    if (!isOpen) {
+      setOpeningVersion(null);
+      return;
     }
-    wasOpen.current=isOpen;
-  }, [isOpen, settings,settingsVersion]);
+    if (!connected || openingVersion !== null) return;
+    setOpeningVersion(settingsVersion);
+    setAiConsent(settings.aiConsent);
+    setTaskMode(settings.taskMode);
+    setTaskFilePath(settings.taskFilePath);
+    setReviewNotesPath(settings.reviewNotesPath);
+    setProfilesJson(JSON.stringify(settings.wireRunProfiles ?? [], null, 2));
+    setPatternsJson(JSON.stringify(settings.contextPatterns ?? [], null, 2));
+    setSettingsError('');
+  }, [isOpen, connected, settings, settingsVersion, openingVersion]);
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault(); setSettingsError('');
-    if(saving || !connected || !canSave || openingVersion.current!==settingsVersion) {setSettingsError(t("Sesja, uprawnienia lub wersja zmieniły się. Zachowano formularz."));return;}
+    if(saving || !connected || !canSave || openingVersion!==settingsVersion) {setSettingsError(t("Sesja, uprawnienia lub wersja zmieniły się. Zachowano formularz."));return;}
     try {
       const wireRunProfiles = onOpenRuntimeSettings ? settings.wireRunProfiles : parseRunProfiles(profilesJson);
       const contextPatterns = parseContextPatterns(patternsJson);
@@ -111,8 +112,9 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
           </button>
         </div>
 
+        {openingVersion === null ? <p className="py-4 text-xs" role="status">{t("Oczekiwanie na ustawienia z sesji…")}</p> :
         <form onSubmit={handleSubmit} className="py-4 space-y-4 text-xs">
-          {onOpenProject && <fieldset disabled={opening || saving || !connected || !canSave || openingVersion.current!==settingsVersion} className="p-3 rounded bg-zinc-950 border border-zinc-800 space-y-2">
+          {onOpenProject && <fieldset disabled={opening || saving || !connected || !canSave || openingVersion!==settingsVersion} className="p-3 rounded bg-zinc-950 border border-zinc-800 space-y-2">
             <label htmlFor="project-folder" className="block font-semibold">{t("Lokalny folder zadania")}</label>
             <input id="project-folder" value={folderPath} onChange={event => setFolderPath(event.target.value)} className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1" placeholder="C:/Zadania/kata" />
             <p className="text-zinc-400">{t("Podaj ścieżkę folderu na komputerze serwera. W nowym ćwiczeniu AI jest domyślnie włączone. Przy zmianie folderu najpierw potwierdzimy zapis.")}</p>
@@ -268,7 +270,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
             )}
           </div>
 
-          {(!connected || !canSave || openingVersion.current!==settingsVersion) && <p role="alert">{t("Zapis niedostępny: offline, brak uprawnienia lub konflikt wersji. Zachowano formularz; skopiuj pola przed odświeżeniem.")}</p>}
+          {(!connected || !canSave || openingVersion!==settingsVersion) && <p role="alert">{t("Zapis niedostępny: offline, brak uprawnienia lub konflikt wersji. Zachowano formularz; skopiuj pola przed odświeżeniem.")}</p>}
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-800">
             <button
               type="button"
@@ -278,13 +280,13 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
               {t("Anuluj")}{' '}</button>
             <button
               type="submit"
-              disabled={opening || saving || !connected || !canSave || openingVersion.current!==settingsVersion}
+              disabled={opening || saving || !connected || !canSave || openingVersion!==settingsVersion}
               className="px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-sm"
             >
               {saving ? t("Zapisywanie…") : t("Zapisz Ustawienia")}
             </button>
           </div>
-        </form>
+        </form>}
       </div>
     </div>
   );

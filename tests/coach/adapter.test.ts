@@ -85,6 +85,89 @@ test('TEST-007 slow provider does not own keyboard; real student write makes old
   assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'), false);
 });
 
+test('ordinary edits, Run and timer events do not requeue an in-flight Codex editor request', async t => {
+  let calls = 0;
+  let activeSignal: AbortSignal | undefined;
+  let resolve!: (decision: CoachDecision) => void;
+  const f = fixture(t, { name: 'synthetic Codex', mode: 'CODEX', decide: (_context, signal) => {
+    calls++;
+    activeSignal = signal;
+    return new Promise(done => resolve = done);
+  } });
+  f.session.state.activeFilePath = 'main.py';
+  const initial = f.workspace.getDocument('main.py').content;
+  const explicit = f.studentWrite(initial + '# Please give me a brief hint.\n');
+  f.adapter.savedEdit(explicit, initial);
+  await until(() => calls === 1);
+  for (const reason of ['START', 'RUN', 'OVERTIME'] as const) f.adapter.trigger(reason);
+  const ordinary = f.studentWrite(explicit.content + 'print(1)\n');
+  assert.equal(activeSignal?.aborted, true);
+  f.adapter.savedEdit(ordinary, explicit.content);
+  resolve({ kind: 'REPLY', text: 'Stale hint' });
+  await delay(500);
+  assert.equal(calls, 1);
+  assert.equal(f.events.some(event => event.type === 'COACH_HINT_BUBBLE'), false);
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), ordinary.content);
+});
+
+test('new editor request retries a failed network provider, while ordinary edits and muted or paused requests stay local', async t => {
+  let attempts = 0, admissions = 0;
+  const f = fixture(t, { name: 'synthetic Codex', mode: 'CODEX', locallyAvailable: () => { admissions++; return true; },
+    async decide() {
+      if (++attempts === 1) throw new Error('simulated outage');
+      return { kind: 'REPLY', text: 'Recovered answer' };
+    },
+  });
+  f.session.state.activeFilePath = 'main.py';
+  const append = (text: string) => {
+    const previous = f.workspace.getDocument('main.py').content;
+    f.adapter.savedEdit(f.studentWrite(previous + text + '\n'), previous);
+  };
+  append('# Please give me a hint for the first line.');
+  await until(() => f.session.state.aiStatus === 'FAILED');
+  append('ordinary = 1');
+  assert.equal(attempts, 1);
+  const failedAdmissions = admissions;
+  f.session.timerAction('PAUSE');
+  append('# Please give me a hint for the second line.');
+  await delay(400);
+  assert.equal(admissions, failedAdmissions);
+  assert.equal(attempts, 1);
+  f.session.timerAction('RESUME');
+  append('# Please give me a different hint for the third line.');
+  await until(() => f.events.some(event => event.type === 'COACH_HINT_BUBBLE'));
+  assert.equal(attempts, 2);
+  assert.ok(admissions > failedAdmissions);
+  f.session.mute(60);
+  append('# Please give me a hint while muted.');
+  await delay(400);
+  assert.equal(attempts, 2);
+});
+
+test('history preview receives a fresh 30-second deadline on the same permitted chat turn', async t => {
+  const calls: { context: Readonly<CoachContext>; signal: AbortSignal; respond: (decision: CoachDecision) => void }[] = [];
+  const f = fixture(t, {name:'synthetic Codex',mode:'CODEX', decide: (context, signal) =>
+    new Promise(respond => calls.push({context,signal,respond}))});
+  f.session.state.activeFilePath = 'main.py';
+  f.studentWrite('new content\n');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  f.adapter.trigger('CHAT', chat('history-preview', 'Pokaż poprzednią wersję.'));
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(29_000);
+  calls[0].respond({kind:'HISTORY_READ', action:'UNDO', steps:1});
+  await flush();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].context.fileHistory?.preview?.content, 'a\n');
+  t.mock.timers.tick(29_000);
+  assert.equal(calls[1].signal.aborted, false);
+  calls[1].respond({kind:'REPLY',text:'Previous code was a.'});
+  await flush();
+  assert.ok(f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'history-preview'));
+  assert.equal(calls.length, 2);
+  assert.equal(f.workspace.getDocument('main.py').content,'new content\n');
+});
+
 test('passive EDIT cadence keeps sent work alive and enforces the full 8s start interval', async t => {
   assert.equal(PASSIVE_EDIT_INTERVAL_MS,8000);
   assert.equal(passiveEditWaitMs(7999,0),1);

@@ -1,13 +1,15 @@
-import type { CoachContext } from './context';
+import { serializeCoachContext, type CoachContext } from './context';
+import { coachTokenReason, geminiTokenUsage, type ModelBudget } from './ModelBudget';
 import { CodexCoachProvider, type NativeCoachSessions } from './CodexProvider';
-import { COACH_CHAT_SCHEMA, COACH_DECISION_SCHEMA, COACH_EDITOR_EDIT_SCHEMA, COACH_REPLY_SCHEMA } from './schema';
-import { COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, coachLocaleInstruction, coachTurnRules, SPRINT_COACH_RULES } from './prompt';
+import { coachResponseSchema } from './schema';
+import { APPLICATION_TURN_POLICY, COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, coachLocaleInstruction, coachTurnRules, SPRINT_COACH_RULES } from './prompt';
 
 export interface CoachProvider {
   readonly name: string;
   readonly mode?: 'GEMINI' | 'CODEX' | 'LOCAL_FALLBACK' | 'INJECTED';
   locallyAvailable?(): boolean;
   decide(context: Readonly<CoachContext>, signal: AbortSignal): Promise<unknown>;
+  generateReport?(facts: unknown, systemPrompt: string, signal: AbortSignal, locale?: 'pl' | 'en'): Promise<string>;
 }
 
 /** Deliberately silent; never presented as a successful real AI response. */
@@ -22,39 +24,44 @@ export class LocalFallbackProvider implements CoachProvider {
 export class GeminiCoachProvider implements CoachProvider {
   readonly name = 'GEMINI';
   readonly mode = 'GEMINI' as const;
-  constructor(private readonly apiKey: string, private readonly model = process.env.GEMINI_MODEL || 'gemini-2.5-flash') {}
+  constructor(private readonly apiKey: string, private readonly model = process.env.GEMINI_MODEL || 'gemini-2.5-flash', private readonly budget?: ModelBudget) {}
   async decide(context: Readonly<CoachContext>, signal: AbortSignal): Promise<unknown> {
     signal.throwIfAborted();
     // Loaded only on the server and only when a configured, consented request occurs.
     const { GoogleGenAI } = await import('@google/genai');
     signal.throwIfAborted();
     const ai = new GoogleGenAI({ apiKey: this.apiKey });
-    const editor = context.editorRequest?.intent;
+    const contents = serializeCoachContext(context, coachTurnRules(context) + (context.sprint ? SPRINT_COACH_RULES : ''));
+    const recordUsage = this.budget?.start({ provider: 'GEMINI', model: this.model, reason: coachTokenReason(context) });
+    recordUsage?.markStarted();
     const response = await ai.models.generateContent({
       model: this.model,
-      contents: JSON.stringify(context),
+      contents,
       config: {
-        systemInstruction: COACH_SYSTEM_PROMPT + COACH_CONVERSATION_RULES + coachLocaleInstruction(context.locale) + coachTurnRules(context) + (context.sprint ? SPRINT_COACH_RULES : ''),
+        systemInstruction: COACH_SYSTEM_PROMPT + COACH_CONVERSATION_RULES + APPLICATION_TURN_POLICY + coachLocaleInstruction(context.locale),
         responseMimeType: 'application/json',
-        responseJsonSchema: editor === 'EDIT' ? COACH_EDITOR_EDIT_SCHEMA : editor ? COACH_REPLY_SCHEMA :
-          context.trigger?.reason === 'CHAT' ? COACH_CHAT_SCHEMA : COACH_DECISION_SCHEMA,
+        responseJsonSchema: coachResponseSchema(context),
         abortSignal: signal,
       },
+    }).catch(error => {
+      recordUsage?.abort();
+      throw error;
     });
+    recordUsage?.complete(geminiTokenUsage(response.usageMetadata));
     signal.throwIfAborted();
     if (!response.text) throw new Error('COACH_EMPTY_RESPONSE');
     return response.text;
   }
 }
 
-export function defaultCoachProvider(nativeSessions?:NativeCoachSessions): CoachProvider {
+export function defaultCoachProvider(nativeSessions?:NativeCoachSessions, budget?: ModelBudget): CoachProvider {
   const selected=process.env.PAIRCOACH_COACH_PROVIDER?.trim().toLowerCase();
   if (selected === 'codex') {
-    try { return new CodexCoachProvider(undefined, undefined, undefined, undefined, nativeSessions); }
+    try { return new CodexCoachProvider(undefined, undefined, undefined, undefined, nativeSessions, budget); }
     catch { return unavailableProvider('CODEX'); } // Never substitute a different provider.
   }
   if (selected && selected !== 'gemini') return unavailableProvider();
-  return process.env.GEMINI_API_KEY ? new GeminiCoachProvider(process.env.GEMINI_API_KEY) : new LocalFallbackProvider();
+  return process.env.GEMINI_API_KEY ? new GeminiCoachProvider(process.env.GEMINI_API_KEY, undefined, budget) : new LocalFallbackProvider();
 }
 
 function unavailableProvider(mode?: 'CODEX'): CoachProvider {

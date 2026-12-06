@@ -17,13 +17,15 @@ test('durable project restores all chat, original time/locale, rules, notes, tra
  const at='2026-11-14T10:00:00.000Z';
  const chat=Array.from({length:105},(_,i)=>({messageId:randomUUID(),author:'STUDENT' as const,text:i===0?'/rule Use Java 21 without streams.':'question '+i,createdAt:at,locale:'en' as const}));
  p.recordExercise(path.join(dir,'external-A'));p.capture(chat,null);p.remember('Next: finish the condition, then explicitly Run Tests.');
+ p.remember('Use Java 21.');
+ p.remember('  Next:  finish the condition, then explicitly Run Tests.  ');
  p.recordExercise(path.join(dir,'external-B'));p.setWorkspace({openTabs:['Main.java','challenge.md'],activePath:'Main.java',sidebarTab:'chat',bottomTab:'report'});
  const nativeId=randomUUID();p.nativeSession('default:gpt-6.1-sol:high').started(nativeId);p.close();
  const reopened=DurableProjectStore.open(file);t.after(()=>{reopened.close();fs.rmSync(dir,{recursive:true,force:true});});
  assert.equal(reopened.view().id,id);assert.equal(reopened.view().locale,'en');assert.equal(reopened.view().exercisePath,path.join(dir,'external-B'));
  assert.deepEqual(reopened.snapshot().chat,chat);assert.equal(reopened.snapshot().chat.length,105,'no historical 100-message truncation');
- assert.equal(reopened.coachContext().rules[0],'Use Java 21 without streams.');assert.match(reopened.coachContext().notes[0],/Next:/);
- assert.equal(reopened.coachContext().transitions.length,2);assert.equal(reopened.view().workspace.sidebarTab,'chat');
+ assert.equal(reopened.coachContext().rules[0],'Use Java 21 without streams.');assert.match(reopened.coachContext().notes[0],/Next:/);assert.equal(reopened.coachContext().notes.length,2);
+ assert.equal(reopened.snapshot().transitions.length,2);assert.deepEqual(reopened.coachContext().transitions,[]);assert.equal(reopened.view().workspace.sidebarTab,'chat');
  assert.equal(reopened.nativeSession('default:gpt-6.1-sol:high').id(),nativeId);
  assert.throws(()=>reopened.nativeSession('default:gpt-6.1-sol:high').started(randomUUID()),/silent replacement/);
  assert.equal(fs.readdirSync(path.join(dir,'.pairCoding','codex')).some(n=>/auth|reasoning|token/.test(n)),false);

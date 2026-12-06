@@ -6,7 +6,8 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {CodexCoachProvider,CODEX_COACH_SCHEMA} from '../../src/server/coach/CodexProvider';
 import {defaultCoachProvider} from '../../src/server/coach/provider';
-import {parseCoachDecision,COACH_DECISION_SCHEMA} from '../../src/server/coach/schema';
+import {ModelBudget} from '../../src/server/coach/ModelBudget';
+import {parseCoachDecision,COACH_DECISION_SCHEMA,coachResponseSchema} from '../../src/server/coach/schema';
 import type {CoachContext} from '../../src/server/coach/context';
 import {workspaceFiles} from '../qa/helpers';
 
@@ -21,8 +22,15 @@ async function fake(t:TestContext,body:string,timeoutMs=5000) {
   return {...dirs,closeBeforeCleanup(close:()=>Promise<void>){closeOwner=close;},record,provider:new CodexCoachProvider(exe,timeoutMs),read:async()=>JSON.parse(await fs.readFile(record,'utf8'))};
 }
 const success=`emit({type:'thread.started',thread_id:'synthetic'});emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'preview_sum odejmuje zamiast dodawać.'}})}});emit({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}});`;
-async function until<T>(read:()=>Promise<T>) {
-  for(let i=0;i<100;i++){try{return await read();}catch{await delay(10);}}throw Error('fixture not ready');
+async function until<T>(read:()=>Promise<T>, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try { return await read(); }
+    catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await delay(10);
+    }
+  }
 }
 
 test('Codex fakeCLI success: fixed argv, copied isolated character cwd, filtered env and context only stdin; scratch removed',async t=>{
@@ -38,7 +46,10 @@ test('Codex fakeCLI success: fixed argv, copied isolated character cwd, filtered
   for(const c of ['mcp_servers={}','web_search="disabled"','project_doc_max_bytes=32768','skills.include_instructions=true','features.shell_tool=false','features.apps=false','features.plugins=false','features.hooks=false'])assert(r.argv.includes(c));
   const sent=JSON.parse(r.input);assert.equal(sent.documents[0].content,context.documents[0].content);assert.equal(sent.messages[0].text,context.messages[0].text);assert.equal(sent.lastRun.runId,'run-1');
   for(const privateValue of ['PRIVATE_HTTP_TOKEN','PRIVATE_GEMINI_KEY','PRIVATE_ROOT','PRIVATE_FUTURE','PRIVATE_STDOUT'])assert.equal(JSON.stringify(r.argv).includes(privateValue)||r.input.includes(privateValue)||JSON.stringify(r.env).includes(privateValue),false);
-  assert.deepEqual(r.schema,CODEX_COACH_SCHEMA);await assert.rejects(fs.stat(path.dirname(r.cwd)),{code:'ENOENT'});
+  const {decision}=CODEX_COACH_SCHEMA.properties;
+  assert.deepEqual(r.schema,{...CODEX_COACH_SCHEMA,properties:{decision:{anyOf:
+    decision.anyOf.filter((branch:any)=>!branch.properties.kind.const.startsWith('HISTORY_'))}}});
+  await assert.rejects(fs.stat(path.dirname(r.cwd)),{code:'ENOENT'});
 });
 
 for(const [label,body,code] of [
@@ -72,6 +83,36 @@ test('Codex fakeCLI timeout and already-aborted input fail closed',async t=>{
   const c=new AbortController();c.abort();await assert.rejects(f.provider.decide(context,c.signal),{name:'AbortError'});
 });
 
+test('Codex records completed usage and counts unmeasured aborts only after dispatch', async t => {
+  const fresh = new AbortController().signal;
+  const before = await fake(t,'');
+  const budget = new ModelBudget();
+  const provider = () => new CodexCoachProvider(path.join(before.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget);
+  await assert.rejects(provider().decide(context,fresh), {message:'COACH_CODEX_INCOMPLETE'});
+  assert.equal(budget.snapshot().calls,0);
+  await fs.chmod(path.join(before.base,'fake codex.cjs'),0o600);
+  await assert.rejects(provider().decide(context,fresh), {message:'COACH_CODEX_START_FAILED'});
+  assert.equal(budget.snapshot().calls,0);
+  for (const dispatched of [false,true]) {
+    const f = await fake(t,`${dispatched ? "emit({type:'turn.started'});" : ''}setInterval(()=>{},1000);`);
+    const controller = new AbortController();
+    const codex = new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget);
+    const failed = assert.rejects(codex.decide(context,controller.signal),{message:'COACH_CODEX_ABORTED'});
+    await until(f.read);
+    await delay(50); // Allow the local stub's turn.started frame to reach the parser.
+    controller.abort();
+    await failed;
+    assert.equal(budget.snapshot().unmeasuredAborts,dispatched ? 1 : 0);
+  }
+  const zero = await fake(t,success.replace('input_tokens:1,output_tokens:1','input_tokens:0,cached_input_tokens:0,output_tokens:0'));
+  await new CodexCoachProvider(path.join(zero.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget).decide(context,fresh);
+  const measured = await fake(t,success.replace('input_tokens:1,output_tokens:1','input_tokens:100,cached_input_tokens:64,output_tokens:5'));
+  await new CodexCoachProvider(path.join(measured.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget).decide(context,fresh);
+  assert.deepEqual(budget.snapshot(), {
+    calls:3,inputTokens:100,cachedInputTokens:64,outputTokens:5,unmeasuredAborts:1,
+  });
+});
+
 test('Codex schema preserves original Ajv oracle and provider selection preserves Gemini/fallback',async t=>{
   assert('oneOf'in COACH_DECISION_SCHEMA);assert.equal(JSON.stringify(CODEX_COACH_SCHEMA).includes('oneOf'),false);assert.equal(JSON.stringify(CODEX_COACH_SCHEMA).includes('(?!'),false);
   assert.throws(()=>parseCoachDecision({kind:'HINT',severity:'WARNING',text:'x',path:'../foreign',documentVersion:1,range:null,showPointer:false,evidenceIds:[]}));
@@ -86,15 +127,34 @@ test('Codex schema preserves original Ajv oracle and provider selection preserve
 test('Codex projection types all constant discriminators without changing the Ajv decision oracle',()=>{
   const variants=CODEX_COACH_SCHEMA.properties.decision.anyOf;
   assert.deepEqual(variants.map((branch:any)=>branch.properties.kind),
-    ['SILENT','HINT','EDIT','PROPOSE','REPLY','MUTE'].map(kind=>({type:'string',const:kind})));
+    ['SILENT','HISTORY_APPLY','HISTORY_READ','HINT','EDIT','PROPOSE','REPLY','MUTE'].map(kind=>({type:'string',const:kind})));
   assert.deepEqual(variants.find((branch:any)=>branch.properties.kind.const==='PROPOSE').properties.resetTimer,
     {type:'boolean',const:false});
   const original=(COACH_DECISION_SCHEMA.oneOf as any[]);
   assert.deepEqual(original[0].properties.kind,{const:'SILENT'});
-  assert.deepEqual(original[3].properties.resetTimer,{const:false});
+  assert.deepEqual(original.find(branch=>branch.properties.kind.const==='PROPOSE').properties.resetTimer,{const:false});
   const proposal={kind:'PROPOSE',proposalKind:'FINISH_EXERCISE',questionText:'Finish?',snapshotId:null,paths:[],resetTimer:false};
   assert.deepEqual(parseCoachDecision(proposal),proposal);
   for(const resetTimer of [true,'false',null]) assert.throws(()=>parseCoachDecision({...proposal,resetTimer}));
+});
+
+test('history commands appear only for chat with a current admitted file and previews require a reply', () => {
+  const fileHistory = { path: 'main.py', documentVersion: 2, undo: 1, redo: 0 };
+  const chat: CoachContext = { ...context, trigger: { reason: 'CHAT', messageId: 'student-1' } };
+  const kinds = (value: CoachContext) => coachResponseSchema(value).oneOf?.map(branch=>branch.properties?.kind.const);
+  assert.ok(!kinds(chat)?.includes('HISTORY_APPLY'));
+  assert.ok(!kinds({ ...chat, fileHistory })?.includes('HISTORY_APPLY'));
+  assert.ok(kinds({ ...chat, fileHistory })?.includes('HISTORY_READ'));
+  assert.ok(!kinds({ ...chat, fileHistory: { ...fileHistory, undo: 0 } })?.includes('HISTORY_READ'));
+  for (const text of ['cofnij zmiany','cofnij ostatnie zmiany','cofnij kod','wróć do poprzedniej wersji','undo changes','revert changes','ponów zmiany']) {
+    assert.ok(kinds({ ...chat, fileHistory, messages: [{ ...context.messages[0], text }] })?.includes('HISTORY_APPLY'), text);
+  }
+  for (const text of ['cofnij zmiany, tylko pokaż podgląd', 'nie cofaj zmian', 'do not undo', 'undo changes? only show me the diff']) {
+    assert.ok(!kinds({ ...chat, fileHistory, messages: [{ ...context.messages[0], text }] })?.includes('HISTORY_APPLY'), text);
+  }
+  assert.ok(!kinds({ ...chat, fileHistory, trigger: { reason: 'EDIT', messageId: null } })?.includes('HISTORY_READ'));
+  const preview = { action: 'UNDO' as const, steps: 1, content: 'old', truncated: false };
+  assert.equal(coachResponseSchema({ ...chat, fileHistory: { ...fileHistory, preview } }).properties?.kind.const, 'REPLY');
 });
 
 test('Codex selection reaches real backend/WS consented chat via fakeCLI, not a provider injection',async t=>{
@@ -133,12 +193,15 @@ test('Codex report uses report schema/instruction and preserves bounded isolated
   assert(r.argv.some((a:string)=>a.includes('developer_instructions=')&&a.includes('REPORT_INSTRUCTION')));
   assert.equal(JSON.parse(r.input).runs[0].testCount,3);
   assert.equal(r.env.GEMINI_API_KEY,undefined);
-  assert.deepEqual(r.entries.sort(),['.agents','AGENTS.md']);
+  assert.deepEqual(r.entries,[]);
+  for(const flag of ['--ephemeral','project_doc_max_bytes=0','skills.include_instructions=false']) assert.ok(r.argv.includes(flag));
   await assert.rejects(fs.stat(r.cwd));
 });
 
-test('public Finish selects Codex report without Gemini key and filters private context',async t=>{
+for (const mode of ['codex', 'disabled', 'injected', 'factory', 'injected-report'] as const)
+test('public Finish report source and projection: '+mode,async t=>{
   const {createPairCoachServer}=await import('../../src/server/http');
+  const {CoachAdapter}=await import('../../src/server/CoachAdapter');
   const {Peer,settings}=await import('../qa/helpers');
   const f=await fake(t,`emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({markdown:'# Raport AI Codex\\nZachowano kod próby.'})}});emit({type:'turn.completed'});`);
   await fs.writeFile(path.join(f.rootPath,'main.js'),'module.exports = 0;');
@@ -147,7 +210,16 @@ test('public Finish selects Codex report without Gemini key and filters private 
   process.env.PAIRCOACH_COACH_PROVIDER='codex';process.env.PAIRCOACH_CODEX_EXE=path.join(f.base,'fake codex.cjs');delete process.env.GEMINI_API_KEY;
   t.after(()=>{for(const [key,value] of Object.entries({PAIRCOACH_COACH_PROVIDER:old.provider,PAIRCOACH_CODEX_EXE:old.exe,GEMINI_API_KEY:old.key})){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
   const token='PRIVATE_TEST_HTTP_TOKEN';
-  const app=createPairCoachServer({...f,dataDir:path.join(f.rootPath,'.paircoach'),port:0,token,enableCoach:false,enableExecution:true});
+  const mock = {name:'mock', mode:'CODEX' as const, async decide(){throw new Error('Coach must stay paused');}};
+  let captured: any;
+  const custom = mode === 'injected-report' ? {...mock, async generateReport(facts:unknown) {
+    captured = facts;
+    return '# Synthetic injected report';
+  }} : mock;
+  const app=createPairCoachServer({...f,dataDir:path.join(f.rootPath,'.paircoach'),port:0,token,enableCoach:mode!=='disabled',enableExecution:true,
+    ...(mode.startsWith('injected') ? {coachProvider:custom} : {}),
+    ...(mode === 'factory' ? {coachFactory: (options: ConstructorParameters<typeof CoachAdapter>[0]) => new CoachAdapter({...options,provider:mock})} : {}),
+  });
   const peers=new Set<{close():void}>();
   f.closeBeforeCleanup(async()=>{for(const peer of peers)peer.close();await app.close();});
   const port=await app.listen();
@@ -156,13 +228,35 @@ test('public Finish selects Codex report without Gemini key and filters private 
   // Consent/context is an explicit V2 SAVE by the authenticated, bound student.
   const saved=await fetch(`http://127.0.0.1:${port}/api/project/settings`,{method:'PUT',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({requestId:'report-settings',clientId,sessionId:state.sessionId,expectedWorkspaceVersion:app.workspace.workspaceVersion,settings:{...settings,schemaVersion:2,aiConsent:true,contextPatterns:['**/*']}})});
   assert.equal(saved.status,200);
+  if (mode === 'injected-report') {
+    app.session.start(null,true);
+    app.session.timerAction('PAUSE');
+    for (let i=0;i<30;i++) await peer.ack(peer.send('CHAT_MESSAGE',{text:'Archived message '+i,path:null,documentVersion:null,selection:null}));
+  }
   const response=await fetch(`http://127.0.0.1:${port}/api/session/finish`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({requestId:'report-request',clientId,sessionId:state.sessionId,expectedWorkspaceVersion:app.workspace.workspaceVersion,reason:'COMPLETED'})});
   assert.equal(response.status,202);
   const deadline=Date.now()+5000;let report:any;
   do {await delay(10);report=await fetch(`http://127.0.0.1:${port}/api/session/report?sessionId=${state.sessionId}`,{headers:{Authorization:`Bearer ${token}`}}).then(r=>r.json());}while(report.status==='PENDING'&&Date.now()<deadline);
-  assert.equal(report.status,'READY');assert.match(report.markdown,/Raport AI Codex/);
-  const record=await f.read();assert.doesNotMatch(record.input,/NEVER_SEND_PRIVATE_FILE|PRIVATE_TEST_HTTP_TOKEN|rawBase64|outputTail/);
-  assert.equal(record.schema.required[0],'markdown');
+  assert.equal(report.status,'READY');
+  if (mode === 'codex') {
+    assert.match(report.markdown,/Raport AI Codex/);
+    const record=await f.read();
+    assert.doesNotMatch(record.input,/NEVER_SEND_PRIVATE_FILE|PRIVATE_TEST_HTTP_TOKEN|rawBase64|outputTail|systemPrompt/);
+    assert.deepEqual(record.entries,[]);
+    assert.equal(record.schema.required[0],'markdown');
+  } else {
+    await assert.rejects(fs.stat(f.record),{code:'ENOENT'});
+    assert.doesNotMatch(report.markdown,/Raport AI Codex/);
+    if (mode === 'injected-report') {
+      assert.match(report.markdown,/Synthetic injected report/);
+      assert.equal(captured.chat.length,24);
+      assert.equal(captured.chat.filter((entry:any)=>entry.author==='STUDENT').at(-1).text,'Archived message 29');
+      assert.doesNotMatch(JSON.stringify(captured),/Archived message 0"/);
+      const [reportDir] = await fs.readdir(path.join(f.rootPath,'.paircoach','reports'));
+      const original = JSON.parse(await fs.readFile(path.join(f.rootPath,'.paircoach','reports',reportDir,'facts.json'),'utf8'));
+      assert.equal(JSON.parse(original.serialized).chat.filter((entry:any)=>entry.author==='STUDENT').length,30);
+    }
+  }
 });
 
 test('coach and report subprocesses receive identical pinned config; API credentials stay outside child',async t=>{
@@ -179,22 +273,37 @@ test('coach and report subprocesses receive identical pinned config; API credent
   }
 });
 
-test('native turns carry current explicit locale on fresh and exact-ID resume without rewriting project data',async t=>{
-  const f=await fake(t,`emit({type:'thread.started',thread_id:'11111111-1111-4111-8111-111111111111'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'ok'},memoryNote:''})}});emit({type:'turn.completed'});`);
-  let sessionId:string|undefined;
-  const native={directory:f.rootPath,id:()=>sessionId,started:(id:string)=>{sessionId=id;},remember:()=>{}};
-  const provider=new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,()=>native);
+test('native calls start fresh even after reopening a project with an existing thread',async t=>{
+  const f=await fake(t,`emit({type:'thread.started',thread_id:require('node:crypto').randomUUID()});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'ok'},memoryNote:''})}});emit({type:'turn.completed'});`);
+  const { DurableProjectStore } = await import('../../src/server/DurableProjectStore');
+  const project = DurableProjectStore.create(f.base, 'Restored');
+  const projectFile = project.view().projectFile;
+  const legacy = '11111111-1111-4111-8111-111111111111';
+  project.nativeSession('default:gpt-6.1-sol:medium').started(legacy);
+  project.close();
+  let latest = legacy;
   for(const locale of ['en','pl','en'] as const){
-    const resumed=!!sessionId;
     const turn={...context,locale,messages:[
       {messageId:'student-old',author:'STUDENT' as const,text:'Old request must not be replayed.',createdAt:'2026-11-09T00:00:00.000Z'},
       ...context.messages],trigger:{reason:'CHAT',messageId:'student-1'}};
-    await provider.decide(turn,new AbortController().signal);
+    const reopened = DurableProjectStore.open(projectFile);
+    try {
+      const provider = new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,key=>reopened.nativeSession(key));
+      await provider.decide(turn,new AbortController().signal);
+      const sessions = reopened.snapshot().nativeSessions;
+      assert.equal(sessions['default:gpt-6.1-sol:medium'],legacy);
+      assert.notEqual(sessions['default:gpt-6.1-sol:medium:latest'],latest);
+      latest = sessions['default:gpt-6.1-sol:medium:latest'];
+      assert.match(latest,/^[a-f0-9-]{36}$/u);
+    } finally {
+      reopened.close();
+    }
     const r=await f.read();
     assert.match(r.input,locale==='en'?/ALL future user-facing replies.*MUST be in English/:/Wszystkie przyszłe odpowiedzi.*po polsku/);
     assert.ok(r.input.includes('Dlaczego suma jest błędna?'));
-    if(resumed) assert.equal(r.input.includes('Old request must not be replayed.'),false);
-    if(locale==='pl')assert.deepEqual(r.argv.slice(-3),['resume','11111111-1111-4111-8111-111111111111','-']);
+    assert.ok(r.input.includes('Old request must not be replayed.'));
+    assert.equal(r.argv.includes('resume'),false);
+    assert.equal(r.argv.includes('--ephemeral'),false);
   }
 });
 
@@ -282,10 +391,10 @@ test('local Codex readiness rejects absent or non-file executables without a pro
   await assert.rejects(fs.stat(f.record),{code:'ENOENT'});
 });
 
-test('editor autosave uses a reply-only Codex turn, appears in LiveBackend chat and resumes same ID for ordinary CHAT',async t=>{
+test('plain saves skip Codex, an explicit editor question produces a bubble, and chat uses a fresh call',async t=>{
   const thread='11111111-1111-4111-8111-111111111111';
   const f=await fake(t,`
-    const context=JSON.parse(input.slice(input.indexOf('\\n{')+1));
+    const context=JSON.parse(input.split('\\n')[1]);
     const isEditor=context.trigger?.reason==='EDITOR_REQUEST';
     emit({type:'thread.started',thread_id:${JSON.stringify(thread)}});
     const decision=isEditor?{kind:'REPLY',text:'Check the bounds before indexing.'}:
@@ -311,30 +420,54 @@ test('editor autosave uses a reply-only Codex turn, appears in LiveBackend chat 
   assert.equal(await live.openProject(f.rootPath),true);
   await until(async()=>assert.equal(live.getState().isOffline,false));
   await live.selectFile('main.py');
-  const content=baseContent+'# Please give me a brief hint.\n';
+  live.startTimer();
+  await until(async()=>assert.equal(app.session.state.lifecycle,'RUNNING'));
+  const plainEdit = baseContent + '\nprint(first([1]))\n';
+  live.saveFileContent('main.py',plainEdit);
+  await until(async()=>assert.equal(await fs.readFile(path.join(f.rootPath,'main.py'),'utf8'),plainEdit));
+  app.session.timerAction('PAUSE');
+  live.reconnect();
+  await until(async()=>assert.equal(live.getState().isOffline,false,live.getState().connectionError??undefined));
+  await delay(400);
+  assert.equal(app.session.state.timer.manualPaused,true);
+  await assert.rejects(fs.stat(f.record),{code:'ENOENT'});
+  app.session.timerAction('RESUME');
+  const projectFile = live.getState().durableProject!.projectFile;
+  const savedState = () => fs.readFile(path.join(path.dirname(projectFile),'.pairCoding','codex','state.json'),'utf8').then(JSON.parse);
+
+  const content=plainEdit+'# Please give me a brief hint.\n';
   live.saveFileContent('main.py',content);
   live.updateEditorView({projectId:app.workspace.projectId,path:'main.py',content,cursor:{line:2,column:5},
     selection:{startLine:2,startColumn:5,endLine:2,endColumn:11}});
-  await until(async()=>assert.equal(live.getState().activeHintBubble?.text,'Check the bounds before indexing.'));
+  await until(async()=>assert.equal(live.getState().activeHintBubble?.text,'Check the bounds before indexing.'),5000);
   assert.deepEqual(live.getState().chatEntries,[]);
   assert.equal(live.getState().pendingPaths.length,0);assert.equal(await fs.readFile(path.join(f.rootPath,'main.py'),'utf8'),content);
   const first=await f.read();
   assert.equal(first.argv.includes('resume'),false);
   assert.deepEqual(first.schema.required,['decision']);assert.deepEqual(first.schema.properties.decision.properties.kind,{const:'REPLY',type:'string'});
-  assert.match(first.input.split('\n{')[0],/Tylko w tej turze/);
-  const projection=JSON.parse(first.input.slice(first.input.indexOf('\n{')+1));
+  assert.equal(first.argv.includes('--ephemeral'),true);
+  assert.deepEqual((await savedState()).nativeSessions,{});
+  const projection=JSON.parse(first.input.split('\n')[1]);
   assert.deepEqual(Object.keys(projection.editorRequest).sort(),['documentVersion','intent','line','path','text']);
+  assert.equal(projection.applicationTurnRules,undefined);
+  assert.match(first.input.split('Application turn rules:')[1],/Tylko w tej turze/);
+  const keys=Object.keys(projection);
+  assert.deepEqual(keys.slice(0,7),['locale','taskMode','taskFilePath','reviewNotesPath','capabilities','documents','omittedPaths']);
+  assert.equal(first.input.split('Tylko w tej turze').length,2);
   assert.equal(projection.editorRequest.intent,'HINT');
   assert.equal(projection.editorRequest.text,'Please give me a brief hint.');
   assert.equal(await live.sendChatMessage('Which line indexes the collection?'),true,live.getState().connectionError??undefined);
   await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.message,'Distinct chat answer.'));
   const second=await f.read();
-  assert.deepEqual(second.argv.slice(-3),['resume',thread,'-']);
+  assert.ok(Object.values((await savedState()).nativeSessions).includes(thread));
+  assert.equal(second.argv.includes('resume'),false);
   assert.deepEqual(second.schema.required,['decision','memoryNote']);
   assert.equal(second.schema.properties.decision.anyOf.some((branch:any)=>branch.properties.kind.const==='SILENT'),false);
-  assert.doesNotMatch(second.input.split('\n{')[0],/Tylko w tej turze/);
+  const instructions = (record: {argv:string[]}) => record.argv.find(arg=>arg.startsWith('developer_instructions='));
+  assert.equal(instructions(first),instructions(second));
+  assert.doesNotMatch(instructions(first)!,/Tylko w tej turze/);
   assert.match(second.input,/Which line indexes the collection/);
-  assert.equal(JSON.parse(second.input.slice(second.input.indexOf('\n{')+1)).view.selectedText,'return');
+  assert.equal(JSON.parse(second.input.split('\n')[1]).view.selectedText,'return');
 });
 
 for(const [label,decision,memory,reason] of [

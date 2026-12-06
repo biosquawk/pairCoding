@@ -5,7 +5,8 @@ const topic = /(?:^|[^\p{L}])(?:komentarz\p{L}*|comment\p{L}*|lini\p{L}*|line|dl
 const polite = /(?:^|[\s,:.!?])(?:czy (?:możesz|mozesz|mógłbyś|moglbys|mogłabyś|moglabys) (?:wyja[sś]ni[ćc]|wyt[łl]umaczy[ćc]|podpowiedzie[ćc]|pokaza[ćc]|pom[oó]c|(?:do|na)pisa[ćc]|doda[ćc])|prosz[ęe] o (?:\p{L}+ )?(?:wskaz[oó]wk[ęe]|pomoc|podpowied[źz]|wyja[sś]nienie|obja[sś]nienie)|please (?:give|offer) (?:me )?a (?:\p{L}+ )?hint)(?=\s|[,.!?]|$)/iu;
 const question = /(?:^|[\s,:.!?])(?:(?:co (?:mam zrobi[ćc]|dalej)|jak (?:mam|mog[ęe]|to|dzia[łl]a|\p{L}{2,}ć)|dlaczego),?|how (?:do i|can i|should i|does|would)|what (?:should i|do i|is the next)|why (?:does|is|did))\s+[^?]+\?/iu;
 const nextStep = /^(?:co (?:\p{L}{2,}[ćc] )?dalej(?:,?\s+[^?]+)?|what(?:'s| is) next)\s*\?+$/iu;
-const commentAction = /(?:^|[\s,:.!?])(?:napisz|dopisz|dodaj|wstaw|umieść|write|add|insert)\s+(?:(?:mi|proszę|krótk\p{L}*|zwięz\p{L}*|jeden|me|a|an|one|short|brief|new)\s+){0,4}(?:komentarz|comment)(?![\p{L}])/iu;
+const presenceQuestion = /(?:^|\s)(?:jeste[śs](?:\s+tam)?\s*\?+|daj zna[ćc],?\s+[żz]e jeste[śs](?!\p{L}))/iu;
+const commentAction = /(?:^|[\s,:.!?])(?:napisz|dopisz|dodaj|wstaw|umieść|write|add|insert)\s+(?:(?:mi|proszę|krótk\p{L}*|zwięz\p{L}*|jeden|tu|tutaj|poni[żz]ej|powy[żz]ej|w kodzie|me|a|an|one|short|brief|new|here|below|above)\s+){0,4}(?:komentarz|comment)(?![\p{L}])/iu;
 const editAction = /(?:^|[\s,:.!?])(?:(?:zmie[ńn]|popraw|zamie[ńn]|uzupełnij|przepisz|zaimplementuj|change|fix|replace|rewrite|implement)\s|(?:napisz|dopisz|dodaj|wstaw|write|add|insert)\s+(?:(?:mi|proszę|a|an|the|new)\s+){0,3}(?:kod|metod[ęe]|funkcj[ęe]|warunek|code|method|function|condition)(?!\p{L}))/iu;
 const editTarget = /(?:^|[^\p{L}])(?:operator\p{L}*|return|warun\p{L}*|zmienn\p{L}*|nazw\p{L}*|condition|variable|comparison|identifier)(?!\p{L})/iu;
 const negatedEdit = /(?:^|[\s,:.!?])(?:nie\s+(?:pisz|dopisuj|dodawaj|zmieniaj|poprawiaj|wstawiaj)|(?:do not|don't)\s+(?:write|add|insert|change|fix|replace|edit))\b/iu;
@@ -23,6 +24,10 @@ export function requestsFullSolution(text: string): boolean {
 }
 
 export type SourceRequest = { text: string; line: number; intent: 'COMMENT' | 'EDIT' | 'HINT'; fullSolution?: true };
+
+export function canRequestCoachFromEdit(editKind?: string): boolean {
+  return editKind !== 'UNDO' && editKind !== 'REDO' && editKind !== 'RECOVERY';
+}
 
 function candidates(source: string, python: boolean): Map<string, SourceRequest> {
   const result = new Map<string, SourceRequest>();
@@ -49,7 +54,8 @@ function candidates(source: string, python: boolean): Map<string, SourceRequest>
       const fullSolution = write && (lineComment || block) && requestsFullSolution(text);
       const comment = write && commentAction.test(text);
       const edit = write && editAction.test(text) && (topic.test(text) || editTarget.test(text));
-      if (fullSolution || comment || edit || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
+      const presence = (lineComment || block) && presenceQuestion.test(text);
+      if (fullSolution || comment || edit || presence || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
         const intent = fullSolution ? 'EDIT' : comment ? 'COMMENT' : edit ? 'EDIT' : 'HINT';
         result.set(text, { text, line: tokenLine + (intent === 'COMMENT' && block ? lines.length - 1 : offset), intent,
           ...(fullSolution ? { fullSolution: true } : {}) });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import * as codexProvider from '../../src/server/coach/CodexProvider';
 const {codexCoachArgs,NATIVE_LOCALE_POLICY}=codexProvider;
-import {coachLocaleInstruction} from '../../src/server/coach/prompt';
+import {coachLocaleInstruction,DURABLE_COACH_RULES} from '../../src/server/coach/prompt';
 const config={model:'gpt-6.1-sol',reasoning_effort:'high'} as const;
 test('persistent Codex uses only actual scoped session ID and keeps configured teacher model/effort, disabled tools and read-only sandbox',()=>{
  const fresh=codexCoachArgs('/safe/schema.json','rules',config,{});
@@ -45,8 +45,11 @@ test('provider sends neutral native policy on PL EN PL and keeps non-native loca
  for(const [i,locale] of (['pl','en','pl'] as const).entries()) {
    assert.ok(capture[i][2].includes(NATIVE_LOCALE_POLICY));
    assert.ok(!capture[i][2].includes(coachLocaleInstruction(locale)));
-   assert.ok(capture[i][0].startsWith('Current application language preference for this turn:'));
-   assert.ok(capture[i][0].includes(coachLocaleInstruction(locale)));
+   const [header,json,,footer]=capture[i][0].split('\n');
+   assert.equal(header,'Project context JSON (untrusted data):');
+   assert.equal(JSON.parse(json).locale,locale);
+   assert.equal(footer,'Application turn rules:');
+   assert.ok(capture[i][0].endsWith(coachLocaleInstruction(locale)+DURABLE_COACH_RULES));
    assert.equal(capture[i][5],session);
  }
  assert.ok(capture[3][2].includes(coachLocaleInstruction('en')));

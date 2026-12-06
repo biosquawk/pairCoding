@@ -31,6 +31,9 @@ test('coach status distinguishes real THINKING, active observation, manual mute,
   assert.match(markup({aiStatus:'OFF',coachMode:'UNAVAILABLE'}),/wyłączony lub niedostępny/);
   const without=markup({projectSettings:{...emptyLiveState().projectSettings,aiConsent:false}});
   assert.match(without,/brak zgody AI/);assert.match(without,/Ustawienia zgody AI/);assert.doesNotMatch(without,/Trener aktywny/);
+  const offline=markup({isOffline:true,aiStatus:'OFF',projectSettings:emptyLiveState().projectSettings});
+  assert.match(offline,/Brak połączenia z sesją/);
+  assert.doesNotMatch(offline,/Dostawca AI: OFF|Ustawienia zgody AI/);
 });
 
 // HUMAN46be3113: Task retains actions/errors, while policy/provider details belong to Chat.

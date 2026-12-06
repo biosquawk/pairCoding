@@ -31,11 +31,11 @@ export function TrainingControls({client,state,onSettings,showDetails=true}:{cli
   const showStatus=showDetails||state.isOffline||!state.projectSettings.aiConsent||paused||state.aiStatus==='FAILED'||state.aiStatus==='OFF';
   if(!showStatus&&!paused&&!stopped&&state.projectSettings.aiConsent&&state.runtime?.pending!=='RUN'&&!notice)return null;
   return <section aria-label={text('Trening i trener','Training and coach')} className="p-2 border-b border-zinc-700 text-xs space-y-2 shrink-0">
-    {showStatus&&<p role="status">{status}</p>}{showDetails&&<p className="text-zinc-400">{provider}</p>}
+    {showStatus&&<p role="status">{status}</p>}{showDetails&&!state.isOffline&&<p className="text-zinc-400">{provider}</p>}
     {(paused||stopped)&&<button type="button" className="pc-training-action pc-training-primary" disabled={pending||state.isOffline||state.writeOwner!=='STUDENT'} aria-busy={pending}
       onClick={()=>{if(pending)return;setPending(true);setNotice('');if(paused)client.resumeTimer();else client.startTimer();}}>
       {pending?text('Oczekiwanie na potwierdzenie…','Waiting for confirmation…'):paused?text('Wznów trening','Resume training'):text('Rozpocznij trening','Start training')}</button>}
-    {!state.projectSettings.aiConsent&&<button type="button" className="pc-training-action" onClick={onSettings}>{text('Ustawienia zgody AI','AI consent settings')}</button>}
+    {!state.isOffline&&!state.projectSettings.aiConsent&&<button type="button" className="pc-training-action" onClick={onSettings}>{text('Ustawienia zgody AI','AI consent settings')}</button>}
     {state.runtime?.pending==='RUN'&&<p role="status">{text('Run/Test: przygotowanie potwierdzonego wejścia i oczekiwanie na przyjęcie. Nie ponawiaj uruchomienia.','Run/Test: preparing acknowledged input and awaiting admission. Do not start another run.')}</p>}
     {notice&&<p role="alert">{notice}</p>}
   </section>;

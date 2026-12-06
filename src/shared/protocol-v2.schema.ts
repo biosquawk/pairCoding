@@ -2,7 +2,8 @@
 import legacy from './ws.schema.json';
 import { ExecutionViewSchema, RunProfileV2Schema, RunRequestV2Schema, RunV2Schema, SettingsV2Schema, UpdateSettingsRequestV2Schema } from './runtime-v2.schema';
 import { LanguageClientMessageSchema, LanguageServerMessageSchema, LanguageViewSchema } from './language-v2.schema';
-import { id, nullable, object, enumeration, bool } from './schema-v2';
+import { id, nullable, object, enumeration, bool, integer } from './schema-v2';
+import { TokenUsageViewSchema } from './token-usage';
 import { MutationOutcomeV2Schema, ReconcileMutationRequestV2Schema } from './runtime-mutation-v2.schema';
 export const ProtocolV2Schema = {
   ...legacy, $id: 'urn:paircoach:runtime-language:v2', title: 'PairCoach runtime/language V2 migration boundary',
@@ -13,6 +14,7 @@ export const ProtocolV2Schema = {
       properties: { ...legacy.$defs.SessionBundle.properties,
         languageBootstrap: nullable({ ...object({ connectionGeneration: id, shadowGeneration: id, provider: enumeration('builtin','remote','off'),
           features: object({ completion: bool, diagnostics: bool }) }), required: ['connectionGeneration','shadowGeneration','provider'] }),
+        tokenUsage: TokenUsageViewSchema,
       },
       required: [...legacy.$defs.SessionBundle.required, 'languageBootstrap'],
     },
@@ -29,6 +31,8 @@ export const ProtocolV2Schema = {
     Capabilities: object({ execution: ExecutionViewSchema, language: LanguageViewSchema }),
     RunRequest: RunRequestV2Schema, UpdateSettingsRequest: UpdateSettingsRequestV2Schema,
     ClientMessage: { oneOf: [...legacy.$defs.ClientMessage.oneOf, LanguageClientMessageSchema] },
-    ServerMessage: { oneOf: [...legacy.$defs.ServerMessage.oneOf, LanguageServerMessageSchema] },
+    ServerMessage: { oneOf: [...legacy.$defs.ServerMessage.oneOf, LanguageServerMessageSchema,
+      object({ protocolVersion: enumeration('3.0'), sessionId: id, messageId: id, seq: integer(1),
+        type: enumeration('TOKEN_USAGE_UPDATED'), payload: TokenUsageViewSchema })] },
   },
 };

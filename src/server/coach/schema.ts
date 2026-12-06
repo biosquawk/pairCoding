@@ -1,6 +1,8 @@
 import Ajv2020 from 'ajv/dist/2020.js';
 import { CoachResponseRejected } from './authorization';
 import type { CoachDecision, Range } from '../../shared/protocol';
+import type { CoachContext } from './context';
+import { requestedHistoryAction } from './historyIntent';
 
 // One schema for provider constraints AND application-side validation. No coercion.
 type Schema = {
@@ -24,6 +26,8 @@ export const COACH_REPLY_SCHEMA = object({ kind: { const: 'REPLY' }, text: str(1
 export const COACH_DECISION_SCHEMA: Schema = {
   oneOf: [
     object({ kind: { const: 'SILENT' }, reason: str(200) }),
+    object({ kind: { const: 'HISTORY_APPLY' }, action: choices('UNDO', 'REDO') }),
+    object({ kind: { const: 'HISTORY_READ' }, action: choices('UNDO', 'REDO'), steps: integer(1, 20) }),
     object({ kind: { const: 'HINT' }, severity: choices('POSITIVE', 'NEUTRAL', 'WARNING'), text: str(400),
       path: nullable(path), documentVersion: nullable(integer(1)), range: nullable(range),
       showPointer: { type: 'boolean' }, evidenceIds: array(id, 20) }),
@@ -41,6 +45,30 @@ export const COACH_CHAT_SCHEMA: Schema = {
   oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch => branch.properties?.kind.const !== 'SILENT'),
 };
 export const COACH_EDITOR_EDIT_SCHEMA = COACH_DECISION_SCHEMA.oneOf!.find(branch => branch.properties?.kind.const === 'EDIT')!;
+const passiveSchema = {
+  oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch => !String(branch.properties?.kind.const).startsWith('HISTORY_')),
+};
+const chatWithoutHistory = {
+  oneOf: passiveSchema.oneOf.filter(branch => branch.properties?.kind.const !== 'SILENT'),
+};
+
+export function coachResponseSchema(context: Readonly<CoachContext>): Schema {
+  if (context.editorRequest?.intent === 'EDIT') return COACH_EDITOR_EDIT_SCHEMA;
+  if (context.editorRequest || context.fileHistory?.preview) return COACH_REPLY_SCHEMA;
+  if (context.trigger?.reason === 'CHAT') {
+    const history = context.fileHistory;
+    if (!history || history.undo === 0 && history.redo === 0) return chatWithoutHistory;
+    const message = context.messages.find(entry => entry.author === 'STUDENT' && entry.messageId === context.trigger?.messageId);
+    const action = message && requestedHistoryAction(message.text);
+    return { oneOf: COACH_CHAT_SCHEMA.oneOf!.flatMap(branch => {
+      switch (branch.properties?.kind.const) {
+        case 'HISTORY_APPLY': return action ? [object({ kind: { const: 'HISTORY_APPLY' }, action: choices(action) })] : [];
+        default: return [branch];
+      }
+    }) };
+  }
+  return passiveSchema;
+}
 
 // Reuse the project's established JSON Schema engine; do not coerce or strip fields.
 const validate = new Ajv2020({ strict: false, coerceTypes: false, removeAdditional: false }).compile(COACH_DECISION_SCHEMA);

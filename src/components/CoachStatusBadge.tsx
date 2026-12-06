@@ -29,7 +29,7 @@ export function coachStatusDetails(context: CoachStatusContext, ai: AiStatus, mo
     'Dostawca AI nie zwrócił prawidłowej odpowiedzi. Zadaj nowe pytanie; jeśli problem wraca, poproś operatora o sprawdzenie logowania i dostępności dostawcy.';
   const unavailable = blocking || (ai === 'FAILED' ? failure : null);
   const engine = unavailable || (ai === 'THINKING' ?
-    'AI analizuje bieżące zgłoszenie. Poczekaj na wynik; nadal możesz pisać.' :
+    'AI analizuje bieżące zgłoszenie. Zmiana kodu lub fokusu przerywa analizę prośby z edytora. Odpowiedź na czacie może nadal dotrzeć.' :
     'Silnik AI może przyjąć zgłoszenie. Zadaj pytanie w czacie, aby sprawdzić odpowiedź dostawcy.');
   const coach = unavailable ||
     (context.lifecycle === 'FINISHED' ? 'Sesja została zakończona. Otwórz nowe ćwiczenie, aby skorzystać z trenera.' :

@@ -199,6 +199,23 @@
         }
       }
     },
+    "/file-history": {
+      "get": {
+        "operationId": "getFileHistory",
+        "parameters": [
+          { "name": "path", "in": "query", "required": true, "schema": { "$ref": "#/components/schemas/Path" } }
+        ],
+        "responses": { "200": { "$ref": "#/components/responses/EditHistoryStatus" } }
+      },
+      "post": {
+        "operationId": "changeFileHistory",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EditHistoryRequest" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/EditHistoryStatus" } }
+      }
+    },
     "/session": {
       "get": {
         "operationId": "getSession",
@@ -665,6 +682,12 @@
     }
   },
   "components": {
+    "responses": {
+      "EditHistoryStatus": {
+        "description": "Liczba dostępnych operacji cofania i ponawiania dla bieżącej wersji pliku.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EditHistoryStatus" } } }
+      }
+    },
     "securitySchemes": {
       "LocalBearer": {
         "type": "http",
@@ -1714,6 +1737,22 @@
         "oneOf": [
           {
             "type": "object",
+            "properties": { "kind": { "const": "HISTORY_APPLY" }, "action": { "enum": ["UNDO", "REDO"] } },
+            "required": ["kind", "action"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": { "const": "HISTORY_READ" },
+              "action": { "enum": ["UNDO", "REDO"] },
+              "steps": { "type": "integer", "minimum": 1, "maximum": 20 }
+            },
+            "required": ["kind", "action", "steps"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
             "properties": {
               "kind": {
                 "const": "SILENT"
@@ -2004,6 +2043,31 @@
           "expectedWorkspaceVersion",
           "settings"
         ],
+        "additionalProperties": false
+      },
+      "EditHistoryStatus": {
+        "type": "object",
+        "properties": {
+          "path": { "$ref": "#/components/schemas/Path" },
+          "documentVersion": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "undo": { "type": "integer", "minimum": 0, "maximum": 20 },
+          "redo": { "type": "integer", "minimum": 0, "maximum": 20 }
+        },
+        "required": ["path", "documentVersion", "undo", "redo"],
+        "additionalProperties": false
+      },
+      "EditHistoryRequest": {
+        "type": "object",
+        "properties": {
+          "requestId": { "$ref": "#/components/schemas/Id" },
+          "clientId": { "$ref": "#/components/schemas/Id" },
+          "sessionId": { "$ref": "#/components/schemas/Id" },
+          "controlEpoch": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "path": { "$ref": "#/components/schemas/Path" },
+          "documentVersion": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "action": { "enum": ["UNDO", "REDO"] }
+        },
+        "required": ["requestId", "clientId", "sessionId", "controlEpoch", "path", "documentVersion", "action"],
         "additionalProperties": false
       },
       "FileOperationRequest": {

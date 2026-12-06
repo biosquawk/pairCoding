@@ -78,6 +78,27 @@ test('comment syntax follows the file, and code edit requests are distinct from 
   assert.equal(committedEditorRequest('', '// Do not write a comment. Explain this.', undefined, false)?.intent, 'HINT');
 });
 
+test('location before the word comment still requests a write in the editor', () => {
+  for (const text of ['Dopisz poniżej komentarz o zmiennej.', 'Dopisz mi w kodzie krótki komentarz.',
+    'Add here a brief comment.']) {
+    assert.equal(committedEditorRequest('', '// ' + text, undefined, false)?.intent, 'COMMENT', text);
+  }
+  const source = '// Wstaw powyżej komentarz o zmiennej.\nint size = 0;\n';
+  const request = committedEditorRequest('', source, undefined, false)!;
+  assert.equal(applyTextEdit(source, commentInsertion(source, request, false, 'Początkowy rozmiar.')),
+    '// Początkowy rozmiar.\n' + source);
+});
+
+test('a newly added presence question in an existing comment requests a hint', () => {
+  const before = '// Drzewo Fenwicka przechowuje liczniki.';
+  for (const text of ['jesteś?', 'jestes?? daj znac ze jestes AI']) {
+    const after = before + ' ' + text;
+    assert.equal(committedEditorRequest(before, after, undefined, false)?.intent, 'HINT');
+    assert.equal(committedEditorRequest(after, after + '\nint size = 0;', undefined, false), undefined);
+  }
+  assert.equal(committedEditorRequest('', 'String label = "Jesteś?";', undefined, false), undefined);
+});
+
 test('an explicit request for the complete solution in a new comment asks for a source edit', () => {
   for (const text of [
     'TODO: pokaz cale rozwiazanie zaimplementuu j tu',

@@ -100,6 +100,18 @@ Zachowaj cały folder projektu, w tym `.pairCoding/codex/`; po rzeczywistym wywo
 Codexa plik `.pairCoding/codex/resume.json` zawiera ID i argumenty wznowienia
 z terminala, wymagające tego samego konta/CODEX_HOME. Nie kopiuj danych logowania.
 
+Trener sieciowy uruchamia się po pytaniu na czacie lub po zapisaniu prośby
+w komentarzu w edytorze. Zwykła edycja, Run/Test i zegar wykonują swoją pracę
+lokalnie. IDE rozpoczyna każdą turę Codexa od bieżącego kodu i ograniczonego
+kontekstu projektu. Zapisany identyfikator z końcówką zakresu `:latest` służy
+do ręcznego wznowienia ostatniej zakończonej tury w terminalu.
+
+Trener i raporty AI dzielą budżet bieżącego procesu serwera. W ruchomej godzinie
+obowiązuje 16 wywołań i 300 000 tokenów. Dostęp jest sprawdzany przed wywołaniem
+z rezerwą 32 000 tokenów. Po otrzymaniu pomiaru serwer rozlicza faktyczny wynik,
+więc jedna odpowiedź może zużyć więcej niż rezerwa. Po wyczerpaniu limitu IDE
+pokazuje komunikat. Zmiana projektu w tym samym serwerze zachowuje limit.
+
 Przycisk motywu przełącza **Darcula** (domyślna dla nowego wyboru),
 **Solarized Dark** i **Solarized Light**. Obok niego przycisk z ikoną wampira
 włącza **Vampire**: grafitowe powierzchnie i czerwone odcienie tekstu, obramowań

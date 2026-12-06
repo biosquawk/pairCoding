@@ -1,0 +1,177 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createPairCoachServer } from '../../src/server/http';
+import { ModelBudget } from '../../src/server/coach/ModelBudget';
+import { TokenUsageStore } from '../../src/server/coach/TokenUsageStore';
+import { LiveBackend } from '../../src/services/LiveBackend';
+import { httpRunFixture } from '../backend-cutover/http-run-report-fixture';
+
+async function until(predicate: () => boolean) {
+  const deadline=Date.now()+10000;
+  while (!predicate()) {
+    assert.ok(Date.now()<deadline,'Expected token usage state before deadline');
+    await delay(20);
+  }
+}
+
+test('durable receipts deduplicate, recover interrupted calls, and accept a late result in its original attempt', t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-receipts-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const project=randomUUID(), first=randomUUID(), second=randomUUID();
+  const initial=new TokenUsageStore(directory,project);
+  const budget=new ModelBudget((call, scope)=>initial.record(scope!,call));
+  const call=budget.start({provider:'CODEX',model:'test-model',reason:'CHAT'},first);
+  call.markStarted();
+  assert.equal(initial.snapshot(first).session.pending,1);
+  const reopened=new TokenUsageStore(directory,project);
+  assert.equal(reopened.snapshot(first).session.unmeasured,1);
+  call.complete({inputTokens:100,cachedInputTokens:64,outputTokens:7});
+  call.complete({inputTokens:900,cachedInputTokens:64,outputTokens:7});
+  call.abort();
+  const result=new TokenUsageStore(directory,project);
+  assert.deepEqual(result.snapshot(first).session,{
+    totalTokens:107,inputTokens:100,cachedInputTokens:64,outputTokens:7,calls:1,pending:0,unmeasured:0,
+  });
+  assert.equal(result.snapshot(second).session.totalTokens,0);
+  assert.equal(result.snapshot(second).project.totalTokens,107);
+  assert.equal(result.snapshot(second).recent[0].reason,'CHAT');
+  const bytes=fs.readFileSync(result.file,'utf8');
+  fs.writeFileSync(result.file,'invalid receipt');
+  assert.equal(new TokenUsageStore(directory,project).snapshot(first).storageError,true);
+  assert.equal(fs.readFileSync(result.file,'utf8'),'invalid receipt');
+  fs.writeFileSync(result.file,bytes);
+});
+
+test('PairCoach streams one receipt per real CLI dispatch and restores totals across backend restart', {timeout:30000}, async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-streamed-tokens-'));
+  const directory=path.join(root,'training'),exercise=path.join(root,'exercise'),next=path.join(root,'next');
+  for(const entry of [directory,exercise,next]) fs.mkdirSync(entry);
+  for(const entry of [exercise,next]) fs.writeFileSync(path.join(entry,'challenge.md'),'# Exercise');
+  const file=path.join(exercise,'main.js');
+  fs.writeFileSync(file,'const sample = 1;\n');
+  const executable=path.join(root,'fake-codex');
+  fs.writeFileSync(executable,`#!${process.execPath}
+const {randomUUID}=require('node:crypto');
+const emit=value=>process.stdout.write(JSON.stringify(value)+'\\n');
+let input='';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data',chunk=>input+=chunk);
+process.stdin.on('end',()=>{
+  if(process.argv.includes('resume'))throw Error('Test expects a fresh thread');
+  const context=JSON.parse(input.startsWith('Project context JSON') ? input.split('\\n')[1] : input);
+  const activeMessage=context.messages.find(message=>message.messageId===context.trigger?.messageId);
+  emit({type:'thread.started',thread_id:randomUUID()});
+  emit({type:'turn.started'});
+  setTimeout(()=>{
+    const decision=activeMessage?.text==='Inspect edit history' && !context.fileHistory?.preview ?
+      {kind:'HISTORY_READ', action:'UNDO', steps:1} : {kind:'REPLY',text:'Local fixture reply.'};
+    const text=JSON.stringify({decision,...(context.editorRequest ? {} : {memoryNote:''})});
+    emit({type:'item.completed',item:{type:'agent_message',text}});
+    emit({type:'turn.completed',usage: activeMessage?.text==='Missing usage' ? undefined : {
+      input_tokens: process.argv.includes('--ephemeral') ? 150 : 100, cached_input_tokens:64, output_tokens:7,
+    }});
+  },300);
+});
+`,{mode:0o700});
+  const oldProvider=process.env.PAIRCOACH_COACH_PROVIDER,oldExecutable=process.env.PAIRCOACH_CODEX_EXE;
+  process.env.PAIRCOACH_COACH_PROVIDER='codex';process.env.PAIRCOACH_CODEX_EXE=executable;
+  let app:ReturnType<typeof createPairCoachServer>|undefined,tab:LiveBackend|undefined;
+  const start=async()=>{
+    app=createPairCoachServer({port:0,devBootstrap:true,enableCoach:true,runtimeEnvironment:{}});
+    tab=new LiveBackend({baseUrl:`http://127.0.0.1:${await app.listen()}`});
+    await tab.connect();
+    await until(()=>!tab!.getState().isOffline);
+    return tab;
+  };
+  t.after(async()=>{
+    tab?.close();await app?.close();
+    if(oldProvider===undefined)delete process.env.PAIRCOACH_COACH_PROVIDER;else process.env.PAIRCOACH_COACH_PROVIDER=oldProvider;
+    if(oldExecutable===undefined)delete process.env.PAIRCOACH_CODEX_EXE;else process.env.PAIRCOACH_CODEX_EXE=oldExecutable;
+    fs.rmSync(root,{recursive:true,force:true});
+  });
+  let client=await start();
+  assert.equal(await client.createDurableProject(directory,'Fixture'),true);
+  const projectFile=client.getState().durableProject!.projectFile;
+  assert.equal(await client.openProject(exercise),true);
+  const usage=()=>client.getState().tokenUsage!;
+  await until(()=>!!usage()&&!client.getState().isOffline);
+  const measurement=usage().measurementId;
+  assert.equal(usage().project.totalTokens,0);
+  client.sendWindowState('FOCUSED');
+  assert.equal(await client.sendChatMessage('One measured question'),true);
+  await until(()=>usage().session.pending===1);
+  assert.equal(usage().recent[0].reason,'CHAT');
+  assert.equal(usage().session.totalTokens,0);
+  await until(()=>usage().session.totalTokens===107);
+  assert.equal(usage().session.cachedInputTokens,64);
+  assert.equal(await client.sendChatMessage('Another measured question'),true);
+  await until(()=>usage().session.totalTokens===214);
+  await client.selectFile('main.js');
+  client.saveFileContent('main.js','const sample = 2;\n');
+  await until(()=>fs.readFileSync(file,'utf8').includes('sample = 2') && client.getState().pendingPaths.length===0);
+  assert.equal(usage().session.calls,2,'a plain save does not dispatch the current Codex coach');
+  await client.selectFile('main.js');
+  assert.equal(await client.sendChatMessage('Inspect edit history'),true,client.getState().connectionError ?? undefined);
+  await until(()=>usage().recent.some(call=>call.reason==='HISTORY'&&call.status==='MEASURED'));
+  assert.equal(usage().session.totalTokens,428);
+  client.saveFileContent('main.js','const sample = 2;\n// Could you explain why lookup fails?\n');
+  await until(()=>usage().recent.some(call=>call.reason==='EDITOR'&&call.status==='MEASURED'));
+  assert.equal(usage().session.totalTokens,585);
+  await client.selectFile('main.js');
+  assert.equal(await client.sendChatMessage('Missing usage'),true,client.getState().connectionError ?? undefined);
+  await until(()=>usage().session.unmeasured===1);
+  assert.equal(usage().session.calls,6);
+  assert.equal(usage().session.totalTokens,585);
+  tab!.close();await app!.close();
+  client=await start();
+  assert.equal(await client.openDurableProject(projectFile),true);
+  await until(()=>!!usage()&&!client.getState().isOffline);
+  assert.equal(usage().measurementId,measurement);
+  assert.equal(usage().session.totalTokens,585);
+  assert.equal(usage().session.unmeasured,1);
+  assert.equal(await client.openProject(next),true);
+  await until(()=>!!usage()&&!client.getState().isOffline);
+  assert.notEqual(usage().measurementId,measurement);
+  assert.equal(usage().session.totalTokens,0);
+  assert.equal(usage().project.totalTokens,585);
+});
+
+test('report receipts include a failed response with valid usage and a separately measured retry', {timeout:30000}, async t=>{
+  const f=await httpRunFixture(t,{server:{coachProvider:undefined,reportGenerate:undefined}});
+  const executable=path.join(f.root,'fake-report-codex'), first=path.join(f.root,'report-dispatched');
+  fs.writeFileSync(executable,`#!${process.execPath}
+const fs=require('node:fs'), file=${JSON.stringify(first)};
+const emit=value=>process.stdout.write(JSON.stringify(value)+'\\n');
+process.stdin.resume();
+process.stdin.on('end',()=>{
+  const retry=fs.existsSync(file);
+  fs.writeFileSync(file,'started');
+  emit({type:'turn.started'});
+  emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({markdown:retry?'# Fixture report':''})}});
+  emit({type:'turn.completed',usage:{input_tokens:55,cached_input_tokens:0,output_tokens:5}});
+});
+`,{mode:0o700});
+  const originalProvider=process.env.PAIRCOACH_COACH_PROVIDER,originalExecutable=process.env.PAIRCOACH_CODEX_EXE;
+  process.env.PAIRCOACH_COACH_PROVIDER='codex';process.env.PAIRCOACH_CODEX_EXE=executable;
+  let client:LiveBackend|undefined;
+  t.after(()=>{
+    client?.close();
+    if(originalProvider===undefined)delete process.env.PAIRCOACH_COACH_PROVIDER;else process.env.PAIRCOACH_COACH_PROVIDER=originalProvider;
+    if(originalExecutable===undefined)delete process.env.PAIRCOACH_CODEX_EXE;else process.env.PAIRCOACH_CODEX_EXE=originalExecutable;
+  });
+  const app=f.app(),port=await app.listen();
+  client=new LiveBackend({baseUrl:`http://127.0.0.1:${port}`,token:f.token,clientId:'tab'});
+  const state=()=>client!.getState();
+  await client.connect();await until(()=>!!state().tokenUsage&&!state().isOffline);
+  await client.finishSession('COMPLETED');
+  await until(()=>state().report?.status==='FAILED'&&state().tokenUsage?.session.totalTokens===60);
+  assert.equal(state().tokenUsage!.recent[0].reason,'REPORT');
+  await client.retryReport();
+  await until(()=>state().report?.status==='READY'&&state().tokenUsage?.session.totalTokens===120);
+  assert.deepEqual(state().tokenUsage!.recent.map(call=>call.reason),['REPORT_RETRY','REPORT']);
+});

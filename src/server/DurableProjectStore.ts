@@ -11,6 +11,7 @@ import {redactSecrets} from './coach/context';
 
 export interface SavedTrainingSession {
   lifecycle: Session['lifecycle']; timer: Session['timer']; activeFilePath: string | null;
+  tokenMeasurementId?: string;
 }
 interface State {
   sprint?: SprintState;
@@ -105,7 +106,8 @@ export class DurableProjectStore {
     if (saved && (!['READY','RUNNING','FINISHED'].includes(saved.lifecycle) || !saved.timer || !Number.isSafeInteger(saved.timer.elapsedMs) || saved.timer.elapsedMs < 0 ||
       !(saved.timer.limitMs === null || Number.isSafeInteger(saved.timer.limitMs) && saved.timer.limitMs >= 1000 && saved.timer.limitMs <= 86400000) ||
       typeof saved.timer.pauseOnHidden !== 'boolean' || typeof saved.timer.manualPaused !== 'boolean' ||
-      !(saved.activeFilePath === null || typeof saved.activeFilePath === 'string'))) fail('PROJECT_SESSION_INVALID', 'Invalid saved timer/session.');
+      !(saved.activeFilePath === null || typeof saved.activeFilePath === 'string') ||
+      saved.tokenMeasurementId !== undefined && !uuid(saved.tokenMeasurementId))) fail('PROJECT_SESSION_INVALID', 'Invalid saved timer/session.');
   }
   private encode(s: State): Buffer {
     this.validate(s);
@@ -135,13 +137,14 @@ export class DurableProjectStore {
     s.exercisePath = exercisePath; s.workspace = {openTabs: [], activePath: null}; s.session = null;
     s.transitions = [...s.transitions, {path: exercisePath, at: new Date().toISOString()}].slice(-1000);
   });}
-  commitExercise(exercisePath:string,chat:ChatEntry[],session:Session,sprint?:SprintState):void {this.update(s=>{
+  commitExercise(exercisePath:string,chat:ChatEntry[],session:Session,sprint?:SprintState,tokenMeasurementId?:string):void {this.update(s=>{
     if(s.exercisePath!==exercisePath){s.exercisePath=exercisePath;s.workspace={openTabs:[],activePath:null};s.transitions=[...s.transitions,{path:exercisePath,at:new Date().toISOString()}].slice(-1000);}
     if(sprint)s.sprint=copy(sprint);
     else if(s.sprint?.status==='ACTIVE')s.sprint.status='SUSPENDED';
-    s.chat=copy(chat);s.session={lifecycle:session.lifecycle,timer:copy(session.timer),activeFilePath:session.activeFilePath};
+    s.chat=copy(chat);s.session={lifecycle:session.lifecycle,timer:copy(session.timer),activeFilePath:session.activeFilePath,
+      ...(tokenMeasurementId ? {tokenMeasurementId} : {})};
   });}
-  capture(chat: ChatEntry[], session: Session | null, observations: State['observations'] = []) {this.update(s => {
+  capture(chat: ChatEntry[], session: Session | null, observations: State['observations'] = [], tokenMeasurementId?: string) {this.update(s => {
     s.observations = [...s.observations,...copy(observations)].slice(-1000);
     s.chat = copy(chat);
     // Same atomic project capture; no second per-keystroke sprint write/pack scan.
@@ -152,12 +155,20 @@ export class DurableProjectStore {
       const match=/^(?:\/rule\s+|Project rule:\s*|Zasada projektu:\s*)([^\r\n][\s\S]{0,1999})$/i.exec(message.text.trim());
       if(match)s.rules.push({text:redactSecrets(match[1]),sourceMessageId:message.messageId,at:message.createdAt});
     }
-    if (session) s.session = {lifecycle: session.lifecycle, timer: copy(session.timer), activeFilePath: session.activeFilePath};
+    if (session) s.session = {lifecycle: session.lifecycle, timer: copy(session.timer), activeFilePath: session.activeFilePath,
+      ...(tokenMeasurementId ? {tokenMeasurementId} : {})};
   });}
   observe(kind: string, path: string | null, workspaceVersion: number | null) {this.update(s => {
     s.observations = [...s.observations, {kind, path, workspaceVersion, at: new Date().toISOString()}].slice(-1000);
   });}
-  remember(note: string) {if (note.trim()) this.update(s => {s.notes = [...s.notes, redactSecrets(note).slice(0, 2000)].slice(-100);});}
+  remember(note: string) {
+    const safe = redactSecrets(note).trim().slice(0, 2000).trimEnd();
+    if (safe) this.update(state => {
+      const normalized = (text: string) => text.trim().replace(/\s+/gu, ' ');
+      if (!state.notes.slice(-5).some(previous => normalized(previous) === normalized(safe)))
+        state.notes = [...state.notes, safe].slice(-100);
+    });
+  }
   nativeSession(key: string) {
     if (!/^[a-zA-Z0-9._:/-]{1,150}$/.test(key) || ['__proto__','constructor','prototype'].includes(key)) fail('INVALID_NATIVE_SCOPE', 'Invalid native session scope.');
     const directory=path.join(this.desk,'teacher-'+sha256(key).slice(0,24));
@@ -167,10 +178,11 @@ export class DurableProjectStore {
       enter:()=>{this.assertCurrent();if(this.nativeBusy.has(key))fail('NATIVE_SESSION_BUSY','Previous native invocation is still settling. Retry after it has closed.');this.nativeBusy.add(key);},
       leave:()=>{this.nativeBusy.delete(key);},
       id: () => this.snapshot().nativeSessions[key],
-      started: (id: string) => {
+      started: (id: string, replaceLatest = false) => {
         if (!uuid(id)) fail('INVALID_NATIVE_SESSION', 'The CLI did not return a valid native session ID.');
         this.update(s => {
-          if (s.nativeSessions[key] && s.nativeSessions[key] !== id) fail('NATIVE_SESSION_CHANGED', 'Native resume returned another session; refusing silent replacement.');
+          if (s.nativeSessions[key] && s.nativeSessions[key] !== id && !(replaceLatest && key.endsWith(':latest')))
+            fail('NATIVE_SESSION_CHANGED', 'Native resume returned another session; refusing silent replacement.');
           s.nativeSessions[key] = id;
         });
         const resumeFile=path.join(this.desk,'resume.json');
@@ -183,7 +195,13 @@ export class DurableProjectStore {
       remember: (note: string) => this.remember(note),
     };
   }
-  coachContext() {const s = this.snapshot(); return {projectId: this.manifest.id, rules: s.rules.map(r => r.text), notes: s.notes.slice(-20),
-    transitions: s.transitions.slice(-20), observations: s.observations.slice(-30)};}
+  coachContext() {
+    const state = this.snapshot();
+    return {
+      projectId: this.manifest.id, rules: state.rules.slice(-20).map(rule => rule.text), notes: state.notes.slice(-4),
+      transitions: [],
+      observations: state.observations.filter(item => !item.kind.startsWith('EDIT_')).slice(-6),
+    };
+  }
   close() {if (!this.closed) {this.closed = true; this.lease.close();}}
 }

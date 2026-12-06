@@ -36,7 +36,7 @@ export class ReportService {
   constructor(private options: {
     dataDir: string; projectId?: string; emit: (type: string, payload: unknown) => void;
     locale?: () => 'pl'|'en';
-    generate?: (facts: FrozenFacts, signal: AbortSignal) => Promise<string>;
+    generate?: (facts: FrozenFacts, signal: AbortSignal, retry: boolean) => Promise<string>;
   }) {
     mkdirSync(options.dataDir, { recursive: true, mode: 0o700 });
     this.directory = path.join(realpathSync(options.dataDir), 'reports');
@@ -121,7 +121,7 @@ export class ReportService {
     entry.report = { ...entry.report, status: 'PENDING', error: null, generatedAt: null, markdown: null };
     this.persist(entry);
     this.options.emit('SESSION_REPORT', copy(entry.report));
-    this.schedule(entry);
+    this.schedule(entry, true);
     return copy(entry.report);
   }
   cancelLocale(): void {
@@ -237,16 +237,16 @@ export class ReportService {
     if (report.status === 'PENDING') this.fail(entry, 'REPORT_INTERRUPTED', 'Przerwano poprzednią próbę generowania. Fakty zachowano; wybierz Ponów.');
     return entry;
   }
-  private schedule(entry: Entry): void {
+  private schedule(entry: Entry, retry = false): void {
     const generation = Symbol('report generation');
     const abort = new AbortController();
     entry.generation = generation; entry.abort = abort;
     queueMicrotask(() => {
       if (this.closed || entry.generation !== generation) return;
-      void this.generate(entry, generation, abort);
+      void this.generate(entry, generation, abort, retry);
     });
   }
-  private async generate(entry: Entry, generation: symbol, abort: AbortController): Promise<void> {
+  private async generate(entry: Entry, generation: symbol, abort: AbortController, retry: boolean): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
     try {
@@ -260,7 +260,7 @@ export class ReportService {
       // Consent is captured in frozen facts, never re-read from mutable project settings.
       // The injected provider must apply REPORT_SYSTEM_PROMPT and context/secret filtering.
       const generationWork = this.options.generate && entry.facts.aiConsent === true
-        ? this.options.generate(entry.facts, abort.signal)
+        ? this.options.generate(entry.facts, abort.signal, retry)
         : Promise.resolve(this.localReport(entry));
       const markdown = await Promise.race([generationWork, timeout, cancelled]);
       if (this.closed || entry.generation !== generation) return;
@@ -272,8 +272,10 @@ export class ReportService {
       this.options.emit('SESSION_REPORT', copy(entry.report));
     } catch {
       if (!this.closed && entry.generation === generation) {
-        try { this.fail(entry, 'REPORT_GENERATION_FAILED',
-          'Nie udało się wygenerować raportu (błąd providera, limit czasu lub formatu). Fakty zachowano; wybierz Ponów.'); }
+        try {
+          this.fail(entry, 'REPORT_GENERATION_FAILED',
+            'Nie udało się wygenerować raportu (błąd providera, limit czasu lub formatu). Fakty zachowano; wybierz Ponów.');
+        }
         catch {
           // Disk may become unavailable after facts were committed. Never leak a raw fs/provider error.
           entry.report.error = { code: 'REPORT_PERSIST_FAILED', message: 'Nie zapisano stanu raportu. Niezmienne fakty zachowano; sprawdź magazyn danych.', retryable: true, requestId: null, currentVersion: null };

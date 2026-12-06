@@ -4,6 +4,8 @@ import { SessionController } from './SessionController';
 import { AppError } from './errors';
 import type { AcknowledgedRunInput, InputFile } from './execution/ports';
 import type { SettingsTransactionIdentity, SettingsWriteLease } from './settings-v2';
+import { EditHistory } from './EditHistory';
+import type { EditHistoryAction, EditHistoryStatus } from '../shared/editHistory';
 
 export type MutationAuth = { clientId: string; sessionId: string; controlEpoch: number; actor: 'STUDENT' | 'COACH' };
 export type FileMutation = MutationAuth & { operation: 'CREATE' | 'RENAME' | 'DELETE'; path: string;
@@ -18,6 +20,8 @@ export interface LanguageSourceLease {
 }
 
 export class WriteGate {
+  private readonly history = new EditHistory();
+
   constructor(private readonly workspace: WorkspaceService, private readonly session: SessionController) {
     this.workspace._recoverSnapshots();
   }
@@ -61,8 +65,34 @@ export class WriteGate {
     return this.workspace._withMutation(() => this.writeAuthorized(input).document);
   }
 
+  historyStatus(path: string): EditHistoryStatus {
+    return this.history.status(this.workspace.getDocument(path));
+  }
+
+  readHistory(path: string, version: number, action: EditHistoryAction, steps: number): string {
+    const document = this.workspace.getDocument(path);
+    if (document.version !== version) throw new AppError(409, 'VERSION_CONFLICT', 'Document version is stale.', document.version);
+    return this.history.read(document, action, steps);
+  }
+
+  changeHistory(input: MutationAuth & { path: string; baseVersion: number; action: EditHistoryAction },
+      assertCurrent: () => void, publish: (document: Document) => void): Promise<EditHistoryStatus> {
+    const accepted = { ...input };
+    return this.workspace._withQueuedMutation(async () => {
+      assertCurrent();
+      this.authorize(accepted);
+      this.workspace._safePath(accepted.path);
+      if (accepted.actor === 'COACH') this.coachPath(accepted.path);
+      const { document } = this.workspace._fresh(accepted.path, accepted.baseVersion);
+      const saved = this.history.execute(document!, accepted.action, content =>
+        this.writeAuthorized({ ...accepted, content }, assertCurrent, false).document);
+      publish(saved);
+      return this.history.status(saved);
+    });
+  }
+
   /** Ordered server admission path, including writes queued before a Run capture. */
-  writeAsync(input: MutationAuth & { path: string; baseVersion: number; content: string }, assertScopeCurrent:()=>void = ()=>{},
+  writeAsync(input: MutationAuth & { path: string; baseVersion: number; content: string; editKind?: string }, assertScopeCurrent:()=>void = ()=>{},
       onCommitted?: (document: Readonly<Document>, previousContent: string) => void): Promise<Document> {
     const accepted = structuredClone(input);
     return this.workspace._withQueuedMutation(async () => {
@@ -170,11 +200,18 @@ export class WriteGate {
     }, true);
   }
 
-  private writeAuthorized(input: MutationAuth & { path: string; baseVersion: number; content: string }, assertScopeCurrent:()=>void = ()=>{}): { document: Document; previousContent: string } {
+  private writeAuthorized(input: MutationAuth & { path: string; baseVersion: number; content: string; editKind?: string },
+      assertScopeCurrent:()=>void = ()=>{}, recordHistory = true): { document: Document; previousContent: string } {
     assertScopeCurrent();this.authorize(input);
     this.workspace._safePath(input.path);
     if (input.actor === 'COACH') this.coachPath(input.path);
     const result = this.workspace._replace(input.path, input.baseVersion, input.content, input.actor, () => {assertScopeCurrent();this.authorize(input);});
+    if (recordHistory) {
+      const interventionId = this.session.state.interventionId;
+      this.history.record(result.document, result.previousContent, input.baseVersion,
+        input.actor === 'COACH' && interventionId ? { kind: 'COACH', interventionId } :
+          input.editKind === 'TYPING' ? { kind: 'TYPING' } : undefined);
+    }
     if (input.actor === 'STUDENT') this.session.noteStudentEdit(input.path, result.document.content);
     return result;
   }

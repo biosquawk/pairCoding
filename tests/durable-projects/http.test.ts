@@ -71,7 +71,9 @@ test('locale change aborts/invalidate ignored-abort AI; only new-language reply 
  const output=f.frames.find(m=>m.type==='CHAT_REPLY'&&m.payload.text==='English reply');assert.equal(output.payload.locale,'en');assert.ok(validateV2WireShape('ServerMessage',output));
  assert.equal(calls.at(-1).context.locale,'en');assert.ok(calls.at(-1).context.durableProject.rules.includes('Use Java 21.'));
  await f.exercise(f.B);await f.chat('What project rule remains?');await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.text==='English reply');
- assert.equal(calls.at(-1).context.durableProject.transitions.length,2);assert.ok(calls.at(-1).context.messages.some((m:any)=>m.text.includes('Use Java 21')));
+ assert.deepEqual(calls.at(-1).context.durableProject.transitions,[]);
+ assert.equal(JSON.parse(fs.readFileSync(path.join(f.P,'.pairCoding','codex','state.json'),'utf8')).transitions.length,2);
+ assert.ok(calls.at(-1).context.messages.some((m:any)=>m.text.includes('Use Java 21')));
 });
 
 
@@ -198,6 +200,56 @@ test('a code edit request cannot redirect its plan to a different file',async t=
  await f.wait(m=>m.type==='ERROR'&&m.payload.code==='COACH_RESPONSE_REJECTED');
  assert.equal(f.frames.some(noWriteEffect),false);
  assert.equal(fs.readFileSync(path.join(f.A,'other.js'),'utf8'),"const other = 'A';\n");
+});
+
+test('versioned file history is shared by HTTP and coach commands on the normal WriteGate', async t => {
+  const before = "const identity = 'A';\n";
+  const after = "const identity = 'edited';\n";
+  const f = await fixture(t, {name: 'history-fixture', async decide(context) {
+    if (context.trigger?.reason !== 'CHAT') return {kind:'SILENT', reason:'ordinary'};
+    if (context.fileHistory?.preview) {
+      assert.equal(context.fileHistory.preview.content, before);
+      return {kind:'REPLY', text:'The previous file used A.'};
+    }
+    if (context.messages.at(-1)?.text === 'Pokaż poprzednią wersję.') {
+      assert.equal(context.fileHistory?.undo, 1);
+      return {kind:'HISTORY_READ', action:'UNDO', steps:1};
+    }
+    assert.equal(context.fileHistory?.redo, 1);
+    return {kind:'HISTORY_APPLY', action:'REDO'};
+  }});
+  await f.command('create', {directory: f.P, name: 'File history'});
+  await f.exercise(f.A);
+  const save = await saveEdit(f, after);
+  const disk = () => fs.readFileSync(path.join(f.A, 'main.js'), 'utf8');
+  assert.equal(disk(), after);
+  const viewId = f.send('VIEW_CHANGED', {path:'main.js', documentVersion:save.ack.payload.documentVersion, cursor:null, selection:null});
+  assert.equal((await f.wait(m => m.type==='ACK' && m.payload.replyTo===viewId)).payload.status, 'OK');
+  const readId = await f.chat('Pokaż poprzednią wersję.');
+  assert.equal((await f.wait(m => m.type==='CHAT_REPLY' && m.payload.replyTo===readId)).payload.text, 'The previous file used A.');
+  assert.equal(disk(), after);
+  const state = f.app.session.state;
+  const request = {requestId:randomUUID(), clientId:'durable-tab', sessionId:state.sessionId,
+    controlEpoch:state.controlEpoch, path:'main.js', documentVersion:save.ack.payload.documentVersion, action:'UNDO'};
+  const undone = await f.request('POST','/api/file-history',request);
+  assert.equal(undone.status, 200, JSON.stringify(undone.body));
+  assert.equal(undone.body.redo, 1);
+  assert.equal(disk(), before);
+  const frame = await f.wait(m => m.type==='EXTERNAL_FILE_SYNC' && m.payload.historyAction==='UNDO');
+  assert.ok(validateV2WireShape('ServerMessage', frame));
+  assert.deepEqual((await f.request('POST','/api/file-history',request)).body, undone.body, 'duplicate returns its original receipt');
+  assert.equal((await f.request('POST','/api/file-history',{...request,requestId:randomUUID()})).status,409);
+  const redoId = await f.chat('Ponów cofniętą zmianę.');
+  const prepare = await f.wait(m => m.type==='CONTROL_PREPARE');
+  const readyId = f.send('CONTROL_READY',{requestId:prepare.payload.requestId,workspaceVersion:prepare.payload.basedOnWorkspaceVersion,ready:true});
+  await f.wait(m => m.type==='ACK' && m.payload.replyTo===readyId);
+  const reply = await f.wait(m => m.type==='CHAT_REPLY' && m.payload.replyTo===redoId);
+  assert.match(reply.payload.text, /Ponowiono/);
+  assert.equal(disk(), after);
+  const status = (await f.request('GET','/api/file-history?path=main.js')).body;
+  assert.equal(status.undo, 1);
+  assert.equal(status.redo, 0);
+  assert.deepEqual((await f.request('GET','/api/file-history?path=other.js')).body.undo, 0);
 });
 
 test('focus refresh cannot publish a late editor reply, and same question can retry with current version',async t=>{

@@ -22,6 +22,7 @@ import type { EditorViewObservationP2 } from './editorViewP2';
 import { simulator } from './simulator';
 import { LiveBackend, type LiveOptions } from './LiveBackend';
 import type { ClientState, TransportMode, UpdatedFile } from './liveTypes';
+import type { EditHistoryAction } from '../shared/editHistory';
 
 export type StateListener = (state: ClientState) => void;
 export type CoachStepListener = (step: CoachEditStep) => void;
@@ -129,6 +130,18 @@ export class PairCoachClient {
   public saveFileContent(path: string, content: string) {
     if (this.transportMode === 'LIVE_BACKEND') return this.live.saveFileContent(path, content);
     simulator.updateFileContent(path, content, true);
+  }
+
+  public fileHistory(path: string, signal?: AbortSignal) {
+    return this.transportMode === 'LIVE_BACKEND' ? this.live.fileHistory(path, signal) : Promise.resolve(null);
+  }
+
+  public changeFileHistory(path: string, action: EditHistoryAction) {
+    return this.transportMode === 'LIVE_BACKEND' ? this.live.changeFileHistory(path, action) : Promise.resolve(null);
+  }
+
+  public noteFilePaste(path: string) {
+    if (this.transportMode === 'LIVE_BACKEND') this.live.noteFilePaste(path);
   }
 
   public createFile(path: string, content = '') {

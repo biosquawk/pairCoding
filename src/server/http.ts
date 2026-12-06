@@ -4,6 +4,10 @@ import { isLocale, validProjectWorkspace, type Locale, type DurableProjectState 
 import { defaultCoachProvider } from './coach/provider';
 import { coachLocaleInstruction } from './coach/prompt';
 import { CodexCoachProvider } from './coach/CodexProvider';
+import { geminiTokenUsage, ModelBudget } from './coach/ModelBudget';
+import { TokenUsageStore } from './coach/TokenUsageStore';
+import { tokenUsageSocketProtocol } from '../shared/token-usage';
+import { canRequestCoachFromEdit } from './coach/editorRequest';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
@@ -15,7 +19,7 @@ import { SessionController } from './SessionController';
 import { WriteGate } from './WriteGate';
 import { CoachAdapter, type CoachProvider } from './CoachAdapter';
 import { ReportService, REPORT_SYSTEM_PROMPT, type FrozenFacts, type ReportSummary } from './ReportService';
-import { isContextPathAllowed, matchesContextPattern, redactSecrets } from './coach/context';
+import { isContextPathAllowed, matchesContextPattern, redactSecrets, REPORT_AI_BYTES } from './coach/context';
 import type { Settings } from '../shared/protocol';
 import {projectRunFacts, type RunFacts} from './coach/runFacts';
 import type { ChatEntry, CoachDecision, Document, Proposal, Report, Run } from '../shared/protocol';
@@ -53,7 +57,7 @@ export type ReportAIFacts = Pick<FrozenFacts, 'session'|'snapshot'|'chat'|'event
 };
 
 /** Enforce the budget on the complete, final provider serialization (UTF-8 bytes). */
-export const REPORT_AI_BYTES = 96 * 1024;
+export { REPORT_AI_BYTES };
 export function fitReportPayload<T>(value: T, budget = REPORT_AI_BYTES): T {
   const result = structuredClone(value) as any;
   const largest = (node: any, path: (string|number)[] = []): {path:(string|number)[];size:number;value:string}|null => {
@@ -121,7 +125,7 @@ export interface ServiceContext {
 }
 export interface CoachService {
   trigger(reason: 'EDIT'|'CHAT'|'RUN'|'START'|'OVERTIME', message?: ChatEntry): void;
-  savedEdit?(document: Readonly<Document>, previousContent: string): void;
+  savedEdit?(document: Readonly<Document>, previousContent: string, editKind?: string): void;
   updateRun?(run:Run):void;
   presenceChanged?(): void;
   resetAttempt?():void;
@@ -135,7 +139,9 @@ function fail(status: number, code: string, message: string): never { throw new 
 const clone = <T>(value:T):T => structuredClone(value);
 
 export function createPairCoachServer(options: ServerOptions = {}) {
+  const usageStores = new Map<string, WeakRef<TokenUsageStore>>();
   const token = options.token || randomBytes(32).toString('hex');
+  const sensitiveValues = [token, process.env.GEMINI_API_KEY || ''];
   const devBootstrap = options.devBootstrap ?? process.env.NODE_ENV !== 'production';
   const port = options.port ?? 8080;
   if(!Number.isInteger(port) || port<0 || port>65535) fail(400,'INVALID_PORT','Use a valid loopback port.');
@@ -178,6 +184,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   let reports:ExecutionServices['reports']|undefined;
   let runtimeExecution: ReturnType<typeof createRuntimeExecution> | undefined;
   const peers = new Map<WebSocket,{id:string;clientId:string|null; authenticated:boolean; refreshing:boolean; readinessDeferred:boolean; alive:boolean; count:number; since:number; queued:number; queue:Promise<void>; handshakeGeneration:string|null;leaseSession:SessionController|null}>();
+  const projectHandoffMs = 3000;
+  let projectHandoff: { session: SessionController; timer: NodeJS.Timeout } | undefined;
   const server = http.createServer((req,res) => { void handleHttp(req,res); });
   server.requestTimeout = 10000; server.headersTimeout = 10000; server.maxHeadersCount = 64;
   const wss = new WebSocketServer({ noServer:true, maxPayload: 6*1024*1024, perMessageDeflate:false });
@@ -191,11 +199,17 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   // All authenticated peers see every seq, including targeted ACKs. Payloads contain no credentials.
   function emit(type:string,payload:unknown,messageId?:string) {
     if (closing) return;
+    const usageUpdate=type==='TOKEN_USAGE_UPDATED';
+    const usagePeers=(usageUpdate || type==='SESSION_SNAPSHOT') &&
+      [...peers].some(([ws,peer])=>peer.authenticated && ws.protocol===tokenUsageSocketProtocol);
+    if (usageUpdate && !usagePeers) return;
     if (type==='SESSION_REPORT' && (payload as Report).sessionId!==session.state.sessionId) return;
     if(type==='CONTROL_PREPARE')controlPreparing=true;
     if(type==='CONTROL_STATE')controlPreparing=false;
     if(['CHAT_REPLY','COACH_HINT_BUBBLE','COACH_POINTER','ACTION_PROPOSAL','COACH_STEP_EDIT','CONTROL_PREPARE'].includes(type))payload={...(payload as object),locale,...(['CHAT_REPLY','COACH_HINT_BUBBLE'].includes(type)?{createdAt:new Date().toISOString()}:{})};
     const message = envelope(type,payload,messageId), encoded = JSON.stringify(message);
+    const usageSnapshot = type==='SESSION_SNAPSHOT' && usagePeers && binding
+      ? JSON.stringify({...message,payload:{...(payload as SessionBundleV2),tokenUsage:binding.usage()}}) : null;
     if (['COACH_STEP_EDIT','CONTROL_STATE'].includes(type)) facts.push(clone(message));
     if(durable && type==='COACH_STEP_EDIT' && durable.snapshot().sprint && sprintOwnsCurrent(durable.snapshot().sprint!))durable.update(s=>{currentAttempt(s.sprint!).help=true;});
     if(durable && ['COACH_STEP_EDIT','RUN_STATE'].includes(type))observeProject(type,(payload as {path?:string}).path??null);
@@ -209,7 +223,9 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if (type==='CHAT_REPLY' || chatHint || type==='ACTION_PROPOSAL') { chat.push({messageId:chatHint?(payload as {id:string}).id:message.messageId,author:'COACH',text:type==='ACTION_PROPOSAL'?(payload as Proposal).questionText:(payload as {text:string}).text,createdAt:(payload as {createdAt?:string}).createdAt??new Date().toISOString(),locale});if(!durable)chat=chat.slice(-100); persistProject(); }
     for (const [ws,p] of peers) if (p.authenticated && ws.readyState===WebSocket.OPEN) {
       if (ws.bufferedAmount > 8*1024*1024) { ws.close(1013,'Slow consumer'); continue; }
-      ws.send(encoded);
+      if (ws.protocol===tokenUsageSocketProtocol) ws.send(usageSnapshot ?? encoded);
+      else if (usageUpdate) ws.send(JSON.stringify({...message,type:'SESSION_STATE',payload:session.getSession()}));
+      else ws.send(encoded);
     }
     // A full snapshot resets the existing client's PREPARE/step cache. Publish readiness
     // only after the actual control handoff has settled, never over an in-flight intervention.
@@ -460,8 +476,19 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   }
   type Core = ReturnType<typeof currentCore>;
   // Preparation owns its core, listeners and services. Nothing may publish to the old binding.
-  async function prepareBinding(core:Core, owner:RuntimeStartup, desk:DurableProjectStore|null=durable) {
+  async function prepareBinding(core:Core, owner:RuntimeStartup, desk:DurableProjectStore|null=durable, restoredMeasurement?: string) {
     const {workspace:boundWorkspace,session:boundSession}=core;
+    const usageDirectory = desk?.desk ?? boundWorkspace.dataDir;
+    const usageProjectId = desk?.view().id ?? boundWorkspace.projectId;
+    const usageKey = usageDirectory + '\0' + usageProjectId;
+    const usageStore = usageStores.get(usageKey)?.deref() ?? new TokenUsageStore(usageDirectory, usageProjectId);
+    usageStores.set(usageKey, new WeakRef(usageStore));
+    let measurementId = restoredMeasurement ?? (desk ? boundSession.state.sessionId : boundWorkspace.projectId);
+    const modelBudget = new ModelBudget((call, scope) => {
+      if (!scope) return;
+      usageStore.record(scope, call);
+      if (binding?.usageStore === usageStore && !transitioning && !closing) emit('TOKEN_USAGE_UPDATED', binding.usage());
+    }, () => measurementId);
     let active=false, disposed=false;
     let boundCoach:CoachService|undefined, boundExecution:ExecutionServices|undefined;
     let boundReports:ExecutionServices['reports']|undefined;
@@ -543,18 +570,24 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         // Reports are independent from Run availability; NEVER instantiate the legacy host Runner.
         boundReports=new ReportService({dataDir:desk ? desk.desk : boundWorkspace.dataDir,projectId:boundWorkspace.projectId,emit:(type,payload)=>{
           if(!persistingFinish)publish(type,payload);
-        },generate:reportGenerator(),locale:()=>locale});
+        },generate:reportGenerator(modelBudget),locale:()=>locale});
       }
       boundCoach=options.enableCoach ? (options.coachFactory?.(boundContext) ??
-        new CoachAdapter({...boundContext,provider:options.coachProvider ?? defaultCoachProvider(desk ? key=>desk.nativeSession(key) : undefined),restoredMessages:desk?.snapshot().chat,contextExtras:()=>({locale, ...(desk ? {durableProject:desk.coachContext(),sprint:sprintContext(learningPack(),desk.snapshot().sprint,boundWorkspace.workspaceVersion)} : {})}),sensitiveValues:[token,process.env.GEMINI_API_KEY||'']})) : undefined;
+        new CoachAdapter({...boundContext,provider:options.coachProvider ?? defaultCoachProvider(desk ? key=>desk.nativeSession(key) : undefined, modelBudget),restoredMessages:desk?.snapshot().chat,contextExtras:()=>({locale, ...(desk ? {durableProject:desk.coachContext(),sprint:sprintContext(learningPack(),desk.snapshot().sprint,boundWorkspace.workspaceVersion)} : {})}),sensitiveValues,editorRequestDebounceMs:1200})) : undefined;
       on(boundWorkspace,'external',(payload:unknown)=>{boundCoach?.abort();publish('EXTERNAL_FILE_SYNC',payload);publish('SESSION_STATE',boundSession.getSession());});
       on(boundSession,'state',()=>{publish('SESSION_STATE',boundSession.getSession());if(active) scheduleProjectSave();});
-      on(boundWorkspace,'changed',(change:{actor?:string;path?:string})=>{if(active) {observeProject('EDIT_'+(change.actor??'UNKNOWN'),change.path??null);scheduleProjectSave();}});
+      on(boundWorkspace,'changed',(change:{actor?:string;path?:string})=>{
+        if (!active) return;
+        if (change.actor !== 'STUDENT') observeProject('EDIT_'+(change.actor??'UNKNOWN'),change.path??null);
+        scheduleProjectSave();
+      });
       on(boundSession,'overtime',()=>{publish('CHAT_REPLY',{replyTo:null,text:locale==='en'?'Time limit reached. You can continue editing and finish the attempt yourself.':'Limit czasu minął. Możesz dalej pisać i samodzielnie zakończyć próbę.'});if(active)boundCoach?.trigger('OVERTIME');});
       on(boundWorkspace,'watcherError',(error:unknown)=>publish('ERROR',apiError(error)));
       on(boundSession,'control',(payload:unknown)=>publish('CONTROL_STATE',payload));
       on(boundSession,'veto',()=>boundCoach?.abort());
-      return {execution:boundExecution,runtime:boundRuntime,runtimeError,bootstrap:()=>clone(localBootstrap),connectLocal(connectionGeneration:string){
+      return {execution:boundExecution,runtime:boundRuntime,runtimeError,usageStore,usage:()=>usageStore.snapshot(measurementId),
+        get measurementId(){return measurementId;}, setMeasurementId(value:string){measurementId=value;},
+        bootstrap:()=>clone(localBootstrap),connectLocal(connectionGeneration:string){
         const resolved=owner.configuration.resolved??owner.configuration.local;
         localBootstrap=resolved && ['builtin','off'].includes(resolved.profile.language.provider) ? {
           connectionGeneration,shadowGeneration:randomUUID(),provider:resolved.profile.language.provider as 'builtin'|'off',
@@ -576,13 +609,15 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     } catch(error) { value.close();return {error}; }
   }, error => ({error}));
   async function ready() { const result=await initialized; if(result.error) throw result.error; }
-  function reportGenerator():((facts:FrozenFacts,signal:AbortSignal)=>Promise<string>)|undefined {
+  function reportGenerator(modelBudget: ModelBudget):((facts:FrozenFacts,signal:AbortSignal,retry:boolean)=>Promise<string>)|undefined {
     const configured=options.reportGenerate;
-    const apiKey=process.env.GEMINI_API_KEY;
-    const useCodex=process.env.PAIRCOACH_COACH_PROVIDER?.trim().toLowerCase()==='codex';
-    if(!configured && !useCodex && !apiKey) return undefined; // ReportService's explicit local-facts fallback.
+    const injected = options.coachProvider?.generateReport?.bind(options.coachProvider);
+    const allowEnvironment = options.enableCoach !== false && !options.coachProvider && !options.coachFactory;
+    const apiKey = allowEnvironment ? process.env.GEMINI_API_KEY : undefined;
+    const useCodex = allowEnvironment && process.env.PAIRCOACH_COACH_PROVIDER?.trim().toLowerCase()==='codex';
+    if (!configured && !injected && !useCodex && !apiKey) return undefined;
 
-    return async (frozen,signal)=>{
+    return async (frozen,signal,retry)=>{
       const reportLocale=locale;
       if(frozen.aiConsent!==true) throw new Error('AI_CONSENT_REQUIRED');
       const settings=frozen.settings as Settings;
@@ -594,7 +629,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       for(const file of material.files) {
         if(file.rawBase64===null || !allowed(file.path)) continue;
         const content=Buffer.from(file.rawBase64,'base64').toString('utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n');
-        const safe=redactSecrets(content,[token,apiKey||'']);
+        const safe=redactSecrets(content,sensitiveValues);
         if(bytes+Buffer.byteLength(safe)>262144) {omittedPaths.push(file.path);continue;}
         bytes+=Buffer.byteLength(safe);documents.push({path:file.path,content:safe});
       }
@@ -607,19 +642,31 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       });
       const safe:ReportAIFacts={...(frozen.sprint ? {sprint:clone(frozen.sprint)} : {}),session:clone(frozen.session),snapshot:{...clone(frozen.snapshot),paths:frozen.snapshot.paths.filter(allowed)},
         runs:frozen.runs.map(projectRunFacts),
-        chat:clone(frozen.chat),events,aiConsent:true,
-        taskMode:settings.taskMode,documents,omittedPaths,locale:reportLocale,systemPrompt:REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale)};
+        chat:clone(frozen.chat.slice(-24)),events,aiConsent:true,
+        taskMode:settings.taskMode,documents,omittedPaths,locale:reportLocale,
+        ...(configured ? {systemPrompt:REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale)} : {})};
       // Metadata and pasted chat can contain the API token too. Raw process output is never projected.
-      const projected=fitReportPayload(JSON.parse(JSON.stringify(safe,(_key,value)=>typeof value==='string'?redactSecrets(value,[token,apiKey||'']):value)) as ReportAIFacts);
+      const projected=fitReportPayload(JSON.parse(JSON.stringify(safe,(_key,value)=>typeof value==='string'?redactSecrets(value,sensitiveValues):value)) as ReportAIFacts);
       signal.throwIfAborted();
       if(configured) return configured(projected,signal);
+      if(injected) return injected(projected,REPORT_SYSTEM_PROMPT,signal,reportLocale);
+      const measurementId = typeof frozen.tokenMeasurementId === 'string' ? frozen.tokenMeasurementId : frozen.session.sessionId;
+      const reason = retry ? 'REPORT_RETRY' : 'REPORT';
       // Invalid provider configuration fails only this report, not exercise startup.
-      if(useCodex) return new CodexCoachProvider().generateReport(projected, REPORT_SYSTEM_PROMPT, signal, reportLocale);
+      if(useCodex) return new CodexCoachProvider(undefined, undefined, undefined, undefined, undefined, modelBudget)
+        .generateReport(projected, REPORT_SYSTEM_PROMPT, signal, reportLocale, reason, measurementId);
       const {GoogleGenAI}=await import('@google/genai');
       signal.throwIfAborted();
       const ai=new GoogleGenAI({apiKey:apiKey!});
-      const response=await ai.models.generateContent({model:process.env.GEMINI_MODEL||'gemini-2.5-flash',contents:JSON.stringify(projected),
-        config:{systemInstruction:REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale),abortSignal:signal}});
+      const model=process.env.GEMINI_MODEL||'gemini-2.5-flash';
+      const recordUsage = modelBudget.start({ provider:'GEMINI', model, reason }, measurementId);
+      recordUsage.markStarted();
+      const response = await ai.models.generateContent({model,contents:JSON.stringify(projected),
+        config:{systemInstruction:REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale),abortSignal:signal}}).catch(error => {
+        recordUsage.abort();
+        throw error;
+      });
+      recordUsage.complete(geminiTokenUsage(response.usageMetadata));
       signal.throwIfAborted();
       if(!response.text) throw new Error('REPORT_EMPTY_RESPONSE');
       return response.text;
@@ -703,7 +750,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       let frozenSprint;
       const sprint=durable?.snapshot().sprint;
       if(sprint && sprintOwnsCurrent(sprint)){closeAttempt(currentAttempt(sprint),workspace.workspaceVersion,'next');sprint.elapsedMs=finalSession.timer.elapsedMs;sprint.status='FINISHED';durable!.update(s=>{s.sprint=sprint;});frozenSprint=sprintReportFacts(learningPack(),sprint);}
-      const frozen:FrozenFacts={session:finalSession,snapshot:clone(finalSnapshot),finalMaterial:clone(finalMaterial),
+      const frozen:FrozenFacts={session:finalSession,snapshot:clone(finalSnapshot),finalMaterial:clone(finalMaterial),tokenMeasurementId:binding!.measurementId,
         ...(frozenSprint?{sprint:frozenSprint}:{}),settings:clone(workspace.settings),aiConsent:workspace.settings.aiConsent,locale,
         runs:clone(execution?.runner.list() ?? runtimeExecution?.runner.list(session.state.sessionId) ?? []),chat:clone(chat),events:clone(facts)};
       persistingFinish=true;
@@ -717,7 +764,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   function persistProject():void {
     clearTimeout(projectSaveTimer);projectSaveTimer=undefined;
     if(!durable)return;
-    try {durable.capture(chat,startup?.core ? session.getSession() : null,pendingProjectObservations);pendingProjectObservations.length=0;projectError=null;}
+    try {durable.capture(chat,startup?.core ? session.getSession() : null,pendingProjectObservations,binding?.measurementId);pendingProjectObservations.length=0;projectError=null;}
     catch(error){projectError='PROJECT_SAVE_FAILED: '+((error as {code?:string}).code??'STORAGE_UNAVAILABLE');throw error;}
   }
   function saveProjectVisible():void {try {persistProject();} catch {if(startup?.core)emit('ERROR',{code:'PROJECT_SAVE_FAILED',message:locale==='en'?'Project autosave failed. Keep the application open and preserve your work.':'Nie udało się zapisać projektu. Nie zamykaj aplikacji; zachowaj pracę.',retryable:true,requestId:null,currentVersion:null});}}
@@ -739,13 +786,29 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(persistingFinish)fail(409,'SESSION_TRANSITION','Session finish is still pending.');
   }
   function closePeers():void {for(const [ws,p] of peers){p.authenticated=false;p.handshakeGeneration=null;ws.close(1012,'Project changed; reconnect');}}
+  function clearProjectHandoff(): void {
+    if (projectHandoff) clearTimeout(projectHandoff.timer);
+    projectHandoff = undefined;
+  }
+  function awaitProjectHello(session: SessionController, clientId: string): void {
+    clearProjectHandoff();
+    if ([...peers.values()].some(peer => peer.leaseSession === session && peer.clientId === clientId && peer.handshakeGeneration !== null)) return;
+    // HTTP open grants a short lease for the browser to attach to the published session.
+    // If the caller disappears before HELLO, no socket close handler can revoke it.
+    const timer = setTimeout(() => {
+      projectHandoff = undefined;
+      if (startup.core?.session === session) session.releaseLease(clientId);
+    }, projectHandoffMs);
+    timer.unref();
+    projectHandoff = { session, timer };
+  }
   async function clearExercise():Promise<void> {
     const empty=await constructStartup(undefined,true);
     const prior=binding,old=startup;
     if(prior)await prior.dispose();else old.close();
     startup=empty;binding=undefined;coach=undefined;execution=undefined;reports=undefined;runtimeExecution=undefined;
     ledger.retire();proposalOutcomes.retire();({ledger,proposalOutcomes}=makeLedgers());
-    chat=[];proposals=[];report=null;lastRun=null;facts.length=0;controlPreparing=false;closePeers();
+    chat=[];proposals=[];report=null;lastRun=null;facts.length=0;controlPreparing=false;clearProjectHandoff();closePeers();
   }
   const learningPack=()=>readLearningPack(options.learningPackPath);
   function sprintView():SprintView {
@@ -950,7 +1013,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           try {
             // Reserve transition BEFORE awaiting construction/recovery. GET/snapshot refuses mixed bindings.
             if(startup.core && path.resolve(rootPath)===startup.core.workspace.rootPath) {
-              session.claimLease(clientId); binding!.clients.bind(clientId,session.state.sessionId);
+              session.claimLease(clientId); awaitProjectHello(session, clientId);
+              binding!.clients.bind(clientId,session.state.sessionId);
               if(sprint){
                 const prospective=session.getSession();
                 prospective.sessionId=randomUUID();prospective.lifecycle='RUNNING';prospective.controlEpoch++;
@@ -961,10 +1025,11 @@ export function createPairCoachServer(options: ServerOptions = {}) {
                 // Durable client linkage alone does not grant a current session/lease.
                 binding!.clients.bind(clientId,prospective.sessionId);
                 const nextLedgers=makeLedgers();
-                desk?.commitExercise(workspace.rootPath,chat,prospective,sprint);
+                desk?.commitExercise(workspace.rootPath,chat,prospective,sprint,prospective.sessionId);
+                binding!.setMeasurementId(prospective.sessionId);
                 session.adoptProgress(prospective);ledger.retire();proposalOutcomes.retire();
                 ({ledger,proposalOutcomes}=nextLedgers);coach?.resetAttempt?.();
-                lastRun=null;report=null;facts.length=0;proposals=[];closePeers();
+                lastRun=null;report=null;facts.length=0;proposals=[];closePeers();awaitProjectHello(session, clientId);
               }
               transitioning=false; return await getProject(false);
             }
@@ -993,13 +1058,13 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             // create runtime state (its config parent may be the old workspace).
             await execution?.runner.stopAll();
             await stopRuntimeForTransition();
-            prepared=await prepareBinding(nextCore,next,desk);
+            prepared=await prepareBinding(nextCore,next,desk,restore ? saved?.session?.tokenMeasurementId : undefined);
             prepared.clients.bind(clientId,nextCore.session.state.sessionId);
             if(closing) fail(503,'SESSION_CLOSED','Server is closing; project was not adopted.');
             const nextChat=desk?.snapshot().chat??[];
             // Commit durable metadata BEFORE adopting the prepared core. No await or fallible
             // IO between this commit and swapping the authority references below.
-            desk?.commitExercise(nextCore.workspace.rootPath,nextChat,nextCore.session.getSession(),sprint??suspended);
+            desk?.commitExercise(nextCore.workspace.rootPath,nextChat,nextCore.session.getSession(),sprint??suspended,prepared.measurementId);
             const previous=binding, previousStartup=startup, previousLedger=ledger, previousProposals=proposalOutcomes;
             startup=next;({workspace,session,gate}=nextCore);binding=prepared;controlPreparing=false;
             ({ledger,proposalOutcomes}=makeLedgers());adopted=true;
@@ -1009,7 +1074,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             // ONE global sequence, including project changes; never reuse old sequence numbers.
             try {if(previous)await previous.dispose();else previousStartup.close();} catch { /* adopted authority is not rolled back */ }
             binding.activate();
-            for(const [ws,p] of peers) {p.authenticated=false;p.handshakeGeneration=null;ws.close(1012,'Project changed; reconnect');}
+            closePeers();
+            awaitProjectHello(session, clientId);
             transitioning=false;
             return await getProject(false);
           } finally {
@@ -1054,6 +1120,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         // Complete active-project history; the model's context window is independent.
         else if(url.pathname==='/api/session/chat') value=clone(chat);
         else if(url.pathname==='/api/file') value=workspace.getDocument(url.searchParams.get('path')||'');
+        else if(url.pathname==='/api/file-history') value=gate.historyStatus(url.searchParams.get('path')||'');
         else if(url.pathname==='/api/snapshots') value=workspace.listSnapshots();
         else if(url.pathname==='/api/session/report') {
           const requestedId=url.searchParams.get('sessionId') ?? '';
@@ -1083,7 +1150,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       }
       const routes:Record<string,[string,number]>={
         'POST /api/project/open':['OpenProjectRequest',201], 'PUT /api/project/settings':['UpdateSettingsRequest',200],
-        'POST /api/file':['FileOperationRequest',200], 'POST /api/session/start':['StartSessionRequest',200],
+        'POST /api/file':['FileOperationRequest',200], 'POST /api/file-history':['EditHistoryRequest',200], 'POST /api/session/start':['StartSessionRequest',200],
         'POST /api/session/veto':['VetoRequest',200], 'POST /api/run':['RunRequest',202],
         'POST /api/session/finish':['FinishRequest',202], 'POST /api/session/report/retry':['SessionCommand',202],
       };
@@ -1120,6 +1187,16 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           return adoptExercise(body.rootPath,body.clientId);
         }
         if(url.pathname==='/api/file') { await gate.mutateAsync({...body,actor:'STUDENT'});await snapshot();return getProject(false); }
+        if(url.pathname==='/api/file-history') {
+          const current = currentCore();
+          return current.gate.changeHistory({...body,baseVersion:body.documentVersion,actor:'STUDENT'},()=>{
+            if(transitioning || currentCore()!==current) fail(409,'SESSION_TRANSITION','The active file history changed.');
+          },document=>{
+            coach?.abort();
+            emit('EXTERNAL_FILE_SYNC',{operation:'UPDATED',historyAction:body.action,path:document.path,version:document.version,
+              workspaceVersion:workspace.workspaceVersion,document});
+          });
+        }
         if(url.pathname==='/api/session/start') { const state=session.start(body.limitMs,body.pauseOnHidden);coach?.trigger('START');return clone(state); }
         if(stopMatch) { if(!execution && !runtimeExecution) fail(503,'GATE003_NOT_ENABLED','Runner nie jest jeszcze włączony.');return (execution?.runner ?? runtimeExecution!.runner).stop(url.pathname.split('/')[3]); }
         if(url.pathname==='/api/session/finish') { assertVersion(body.expectedWorkspaceVersion); return finish(body.reason); }
@@ -1213,7 +1290,12 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if(message.type==='HELLO') {
         if(!sameToken(message.payload.token)) { ws.close(1008,'Unauthorized');return; }
         if(message.sessionId!==session.state.sessionId) fail(409,'SESSION_CONFLICT','Sesja uległa zmianie.');
-        if(!session.claimLease(message.clientId)) {ws.close(1008,'Lease conflict');return;}
+        if(!session.claimLease(message.clientId)) {
+          if (projectHandoff?.session === session) ws.close(1013, 'Project handoff pending');
+          else ws.close(1008, 'Lease conflict');
+          return;
+        }
+        if (projectHandoff?.session === session) clearProjectHandoff();
         try {binding!.clients.bind(message.clientId,message.sessionId);} catch(error) {session.releaseLease(message.clientId);throw error;}
         const helloGeneration=randomUUID(), helloBinding=startup;
         peer.clientId=message.clientId;peer.handshakeGeneration=helloGeneration;peer.leaseSession=session;
@@ -1262,7 +1344,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           const receiptId=randomUUID();
           let receipt: {messageId:string;payload:{replyTo:string;status:'OK';documentVersion:number;
             workspaceVersion:number;controlEpoch:number;error:null}} | undefined;
-          const input={...authInput(command.clientId,command.sessionId,p.controlEpoch),path:p.path,baseVersion:p.baseVersion,content:p.content};
+          const input={...authInput(command.clientId,command.sessionId,p.controlEpoch),path:p.path,baseVersion:p.baseVersion,content:p.content,editKind:p.editKind};
           await admittedGate.writeAsync(input,assertPeerCurrent,(document,previousContent)=>{
             receipt={messageId:receiptId,payload:{replyTo:command.messageId,status:'OK',documentVersion:document.version,
               workspaceVersion:workspace.workspaceVersion,controlEpoch:session.state.controlEpoch,error:null}};
@@ -1275,8 +1357,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             try {
               if(coach && workspace.settings.aiConsent && session.state.aiStatus === 'READY' && session.state.lifecycle === 'READY')
                 session.start(session.state.timer.limitMs,session.state.timer.pauseOnHidden);
-              if(coach?.savedEdit)coach.savedEdit(document,previousContent);
-              else coach?.trigger('EDIT');
+              if(coach?.savedEdit)coach.savedEdit(document,previousContent,p.editKind);
+              else if (canRequestCoachFromEdit(p.editKind)) coach?.trigger('EDIT');
             } catch(error) {emit('ERROR',apiError(error,command.messageId));}
           });
           if(!receipt)throw Error('Missing original committed CODE_CHANGED receipt');
@@ -1406,7 +1488,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   };
   const close=():Promise<void> => {
     if(closePromise)return closePromise;
-    saveProjectVisible();closing=true;clearInterval(heartbeat);clearTimeout(projectSaveTimer);
+    saveProjectVisible();closing=true;clearInterval(heartbeat);clearTimeout(projectSaveTimer);clearProjectHandoff();
     return closePromise=(async()=>{
       const result=await initialized;
       await socketAttempt?.catch(()=>{});

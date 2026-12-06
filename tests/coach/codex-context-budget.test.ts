@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { geminiTokenUsage, ModelBudget } from '../../src/server/coach/ModelBudget';
+import { CoachContextTooLarge, MAX_COACH_JSON_BYTES, serializeCoachContext, type CoachContext } from '../../src/server/coach/context';
+
+const question = { messageId: 'live', author: 'STUDENT' as const, text: 'Which line needs a fix?', createdAt: new Date(0).toISOString() };
+const active = { path: 'main.py', version: 1, content: 'print(1)\n'.repeat(1000) };
+const base: CoachContext = {
+  locale: 'en', workspaceVersion: 1, controlEpoch: 0, taskMode: 'IMPLEMENTATION',
+  taskFilePath: null, reviewNotesPath: 'review.md', activeFilePath: active.path,
+  timer: { status: 'RUNNING', elapsedMs: 0, limitMs: null },
+  documents: [active], omittedPaths: [], messages: [question], lastRun: null, previousInterventions: [],
+  trigger: { reason: 'CHAT', messageId: question.messageId },
+};
+
+test('bounds serialized UTF-8 while retaining current question, source coordinates and evidence alignment', () => {
+  const messages = [question, ...Array.from({ length: 20 }, (_, i) => ({ ...question, messageId: 'old-' + i, text: 'ż😀'.repeat(3000) }))];
+  const side = { path: 'other.py', version: 1, content: '😀'.repeat(20_000) };
+  const encoded = serializeCoachContext({ ...base, documents: [active, side], messages, allowedEvidenceIds: ['live', 'old-0', 'sprint-id'] });
+  assert.ok(Buffer.byteLength(encoded) <= MAX_COACH_JSON_BYTES);
+  const sent = JSON.parse(encoded);
+  assert.deepEqual(sent.documents, [active]);
+  assert.deepEqual(sent.omittedPaths, ['other.py']);
+  assert.deepEqual(sent.messages[0], question);
+  assert.deepEqual(sent.allowedEvidenceIds, ['live', 'sprint-id']);
+  assert.throws(() => serializeCoachContext({ ...base, documents: [{ ...active, content: side.content + active.content }] }), CoachContextTooLarge);
+});
+
+test('an oversized history preview is shortened without changing the editable file or breaking Unicode', () => {
+  const content = '😀'.repeat(25_000);
+  const encoded = serializeCoachContext({ ...base, fileHistory: {
+    path: active.path, documentVersion: 1, undo: 1, redo: 0,
+    preview: { action: 'UNDO', steps: 1, content, truncated: false },
+  } });
+  assert.ok(Buffer.byteLength(encoded) <= MAX_COACH_JSON_BYTES);
+  const sent = JSON.parse(encoded);
+  assert.deepEqual(sent.documents, [active]);
+  assert.equal(sent.fileHistory.preview.truncated, true);
+  assert.ok(content.startsWith(sent.fileHistory.preview.content));
+  assert.match(sent.fileHistory.preview.content, /^(?:😀)+$/u);
+});
+
+test('telemetry keeps accepting calls and counts only dispatched calls and actual model usage', () => {
+  const budget = new ModelBudget();
+  budget.start().abort();
+  const interrupted = budget.start();
+  interrupted.markStarted();
+  interrupted.abort();
+  interrupted.abort();
+  const zero = budget.start();
+  zero.complete({ inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 });
+  zero.abort();
+  for (let i=0;i<100;i++) budget.start().complete(geminiTokenUsage({
+    promptTokenCount: 10990, toolUsePromptTokenCount: 5, cachedContentTokenCount: 70,
+    candidatesTokenCount: 5, thoughtsTokenCount: 5,
+  }));
+  assert.deepEqual(budget.snapshot(), {
+    calls: 102, inputTokens: 1_099_500, cachedInputTokens: 7000, outputTokens: 1000, unmeasuredAborts: 1,
+  });
+});
+
+test('low-priority metadata is trimmed before recent chat and source, and editor payload has small fixed windows', () => {
+  const messages = Array.from({length: 8}, (_, i) => ({...question,messageId:'q'+i,text:'prior '+i}));
+  const project = {
+    projectId: 'project', rules: ['Prefer examples.'], notes: Array.from({length: 12}, ()=>'n'.repeat(100)),
+    transitions: Array.from({length: 10}, (_, i)=>({path:'exercise '+i})),
+    observations: Array.from({length: 8}, ()=>'o'.repeat(15_000)),
+  };
+  const availableSnapshots = [{snapshotId:'s',label:'Snapshot',workspaceVersion:1,paths:['main.py']}];
+  const previousInterventions = [{kind:'EDIT',path:'main.py',workspaceVersion:1}];
+  const full = {...base, messages, durableProject:project, availableSnapshots, previousInterventions, ordinaryField: true};
+  const chat = JSON.parse(serializeCoachContext(full));
+  assert.ok(chat.durableProject.observations.length < 6);
+  assert.deepEqual(chat.durableProject.transitions,[]);
+  assert.equal(chat.durableProject.notes.length,4);
+  assert.deepEqual(chat.messages,messages);
+  assert.deepEqual(chat.documents,[active]);
+  const keys = Object.keys(chat);
+  for (const key of ['timer','trigger','durableProject']) assert.ok(keys.indexOf('documents') < keys.indexOf(key));
+  assert.equal(chat.timer.elapsedMs,base.timer.elapsedMs);
+  for (const intent of ['COMMENT','HINT','EDIT'] as const) {
+    const projection = JSON.parse(serializeCoachContext({...full,editorRequest:{
+      intent, path:active.path, documentVersion:1, line:1, text:'Help',
+    }}));
+    assert.deepEqual(projection.messages,intent==='COMMENT' ? [] : messages.slice(intent==='EDIT'?-4:-2));
+    assert.deepEqual(projection.durableProject,{projectId:'project',rules:['Prefer examples.'],notes:[],transitions:[],observations:[]});
+    assert.deepEqual(projection.availableSnapshots,[]);
+    assert.deepEqual(projection.previousInterventions,[]);
+  }
+});

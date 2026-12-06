@@ -35,12 +35,12 @@ export interface CoachContext {
   omittedPaths: string[];
   trigger?: { reason: string; messageId: string | null };
   editorRequest?: EditorRequest;
+  fileHistory?: import('../../shared/editHistory').EditHistoryStatus & {
+    preview?: { action: import('../../shared/editHistory').EditHistoryAction; steps: number; content: string; truncated: boolean };
+  };
   messages: ChatEntry[];
   lastRun: RunFacts | null;
   previousInterventions: { kind: string; path: string | null; workspaceVersion: number }[];
-  /** Present only on a successfully resumed native thread. */
-  contextDelta?: boolean;
-  removedDocumentPaths?: string[];
 }
 
 // Deny before any file read. Case-insensitive on every host, not just Windows.
@@ -181,6 +181,74 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
   // Identity is taken AFTER all redaction, from the exact facts sent to the provider.
   safe.allowedEvidenceIds = [...new Set([...safe.messages.map(message => message.messageId), ...(safe.lastRun ? [safe.lastRun.runId] : [])])];
   return safe;
+}
+
+export const MAX_COACH_JSON_BYTES = 80 * 1024;
+export const REPORT_AI_BYTES = 48 * 1024;
+export class CoachContextTooLarge extends Error {
+  constructor() {
+    super('COACH_CONTEXT_TOO_LARGE');
+  }
+}
+
+/** Leave the current request and the active document intact, including edit coordinates. */
+export function serializeCoachContext(context: Readonly<CoachContext>, applicationTurnRules?: string): string {
+  const messageId = context.trigger?.messageId;
+  const editor = context.editorRequest;
+  const messages = editor?.intent === 'COMMENT' ? [] : context.messages.slice(editor ? (editor.intent === 'EDIT' ? -4 : -2) : -12);
+  const question = context.messages.find(message => messageId && message.messageId === messageId);
+  if (!editor && question && !messages.includes(question)) messages.unshift(question);
+  const project = context.durableProject;
+  const projected = {
+    locale: context.locale, taskMode: context.taskMode, taskFilePath: context.taskFilePath,
+    reviewNotesPath: context.reviewNotesPath, capabilities: context.capabilities,
+    documents: [...context.documents], omittedPaths: [...context.omittedPaths],
+    durableProject: project && {
+      projectId: project.projectId, rules: project.rules.slice(-20),
+      notes: editor ? [] : project.notes.slice(-4),
+      transitions: [],
+      observations: editor ? [] : project.observations.slice(-6),
+    },
+    sprint: context.sprint, availableSnapshots: editor ? [] : [...(context.availableSnapshots ?? [])],
+    allowedProposalKinds: context.allowedProposalKinds, allowedEvidenceIds: context.allowedEvidenceIds,
+    previousInterventions: editor ? [] : [...context.previousInterventions],
+    lastRun: context.lastRun, messages,
+    fileHistory: context.fileHistory && (context.fileHistory.undo > 0 || context.fileHistory.redo > 0) ? context.fileHistory : undefined,
+    activeFilePath: context.activeFilePath,
+    view: context.view, timer: context.timer, workspaceVersion: context.workspaceVersion,
+    controlEpoch: context.controlEpoch, trigger: context.trigger, editorRequest: editor, applicationTurnRules,
+  };
+  const lowerPriority = [
+    projected.durableProject?.observations, projected.durableProject?.notes, projected.previousInterventions, projected.availableSnapshots,
+    projected.durableProject?.rules,
+  ];
+  const encode = () => {
+    // Evidence from file/snapshot or sprint sources stays eligible. Omitted chat does not.
+    const omittedMessages = new Set(context.messages.filter(message => !messages.includes(message)).map(message => message.messageId));
+    projected.allowedEvidenceIds = context.allowedEvidenceIds?.filter(id => !omittedMessages.has(id));
+    return JSON.stringify(projected);
+  };
+  let encoded = encode();
+  while (Buffer.byteLength(encoded, 'utf8') > MAX_COACH_JSON_BYTES) {
+    const optional = lowerPriority.find(items => items?.length);
+    const otherMessage = messages.findIndex(message => message !== question);
+    const activePath = context.editorRequest?.path ?? context.activeFilePath;
+    let otherFile = projected.documents.length - 1;
+    if (otherFile >= 0 && projected.documents[otherFile].path === activePath) otherFile--;
+    if (optional) optional.splice(0, Math.ceil(optional.length / 2));
+    else if (otherMessage >= 0) messages.splice(otherMessage, 1);
+    else if (otherFile >= 0) projected.omittedPaths.push(projected.documents.splice(otherFile, 1)[0].path);
+    else {
+      const history = projected.fileHistory;
+      if (!history?.preview?.content) throw new CoachContextTooLarge();
+      const points = Array.from(history.preview.content);
+      projected.fileHistory = { ...history, preview: {
+        ...history.preview, content: points.slice(0, Math.floor(points.length / 2)).join(''), truncated: true,
+      } };
+    }
+    encoded = encode();
+  }
+  return encoded;
 }
 
 export function contextFingerprint(context: CoachContext): string {

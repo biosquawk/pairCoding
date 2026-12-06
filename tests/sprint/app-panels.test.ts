@@ -93,6 +93,9 @@ test('App keeps one current sprint and Next action across repeated task/environm
       longChat:()=>act(async()=>{state={...state,chatEntries:Array.from({length:40},(_,i)=>({
         id:'scroll-'+i,sender:'COACH',message:'Long chat message '+i+'\\n'+('Current task context. '.repeat(20)),timestamp:0}))};notify();}),
       browserEvents:()=>{globalThis.IS_REACT_ACT_ENVIRONMENT=false;},
+      connection:(isOffline,aiConsent)=>{
+        state={...state,isOffline,projectSettings:{...state.projectSettings,aiConsent}};notify();
+      },
       unread:()=>{state={...state,chatEntries:[{id:'automatic',sender:'COACH',message:'Fixture automatic hint',timestamp:0}]};notify();},
       state:()=>({activePath:state.activePath,files:state.files.map(f=>f.path),aiConsent:state.projectSettings.aiConsent,
         workspaceVersion:state.workspaceVersion,messages:[...messages]}),
@@ -215,9 +218,20 @@ test('App keeps one current sprint and Next action across repeated task/environm
   const leaf=page.getByRole('button',{name:'Otwórz plik '+before.activePath,exact:true});
   await expect(leaf).toHaveCount(1);
   await leaf.click();
-  await page.getByTitle('Ustawienia projektu (AI Consent, Task Mode, Profile)',{exact:true}).click();
+  const settingsButton=page.getByTitle('Ustawienia projektu (AI Consent, Task Mode, Profile)',{exact:true});
   const dialog=page.getByRole('dialog',{name:'Ustawienia Projektu i Trenera AI',exact:true});
-  await dialog.getByLabel('Zgoda na asystę Trenera AI (aiConsent)',{exact:true}).check();
+  const consent=dialog.getByLabel('Zgoda na asystę Trenera AI (aiConsent)',{exact:true});
+  await page.evaluate(()=>(window as any).__appPanels.connection(true,false));
+  await settingsButton.click();
+  await expect(dialog.getByRole('status')).toHaveText('Oczekiwanie na ustawienia z sesji…');
+  await expect(consent).toHaveCount(0);
+  await page.evaluate(()=>(window as any).__appPanels.connection(false,true));
+  await expect(consent).toBeEnabled();
+  await expect(consent).toBeChecked();
+  await dialog.getByRole('button',{name:'Anuluj',exact:true}).click();
+  await page.evaluate(()=>(window as any).__appPanels.connection(false,false));
+  await settingsButton.click();
+  await consent.check();
   await dialog.getByRole('button',{name:'Zapisz Ustawienia',exact:true}).click();
   await expect(dialog).toHaveCount(0);
   const saved=await page.evaluate(()=>(window as any).__appPanels.state());

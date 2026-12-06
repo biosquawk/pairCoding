@@ -5,14 +5,15 @@ import type { SessionController } from './SessionController';
 import type { WriteGate } from './WriteGate';
 import { viewOffsets } from './EditorView';
 import { AppError } from './errors';
-import { buildContext, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, matchesContextPattern, redactSecrets } from './coach/context';
+import { buildContext, CoachContextTooLarge, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, matchesContextPattern, redactSecrets } from './coach/context';
 import type { CoachContext, EditorRequest } from './coach/context';
-import { commentInsertion, committedEditorRequest } from './coach/editorRequest';
+import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest } from './coach/editorRequest';
 import { applyTextEdit } from './coach/edits';
 import { CoachResponseRejected, hasDirectMuteRequest } from './coach/authorization';
 import { parseCoachDecision } from './coach/schema';
 import { defaultCoachProvider } from './coach/provider';
 import type { CoachProvider } from './coach/provider';
+import { requestedHistoryAction } from './coach/historyIntent';
 export type { CoachProvider } from './coach/provider';
 export const PASSIVE_EDIT_INTERVAL_MS=8000;
 export function passiveEditWaitMs(now:number,lastStart:number):number {
@@ -32,6 +33,7 @@ export interface CoachOptions {
   readContext?: <T>(read: () => T, signal: AbortSignal) => Promise<T>;
   sensitiveValues?: readonly string[];
   restoredMessages?: readonly ChatEntry[];
+  editorRequestDebounceMs?: number;
   contextExtras?: () => Pick<CoachContext, 'locale'|'durableProject'|'sprint'>;
 }
 type Ready = { requestId: string; workspaceVersion: number; ready: boolean };
@@ -41,6 +43,7 @@ type Pending = { reason: string; message?: ChatEntry; editorRequest?: EditorRequ
 /** Bounded coordinator. Provider outputs are data; only WriteGate can commit mutations. */
 export class CoachAdapter {
   private readonly provider: CoachProvider;
+  private readonly explicitOnly: boolean;
   private readonly messages: ChatEntry[] = [];
   private readonly interventions: CoachContext['previousInterventions'] = [];
   private readonly sensitive: readonly string[];
@@ -49,6 +52,7 @@ export class CoachAdapter {
   private active = false;
   private pending: Pending | null = null;
   private activeRequest: Pending | null = null;
+  private chatAnalysis: { lostFocus: boolean } | null = null;
   private editorRequest: EditorRequest | undefined;
   private editTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPassiveStart: number | null = null;
@@ -67,6 +71,7 @@ export class CoachAdapter {
   constructor(private readonly options: CoachOptions) {
     this.messages.push(...structuredClone(options.restoredMessages?.slice(-100) ?? []));
     this.provider = options.provider ?? defaultCoachProvider();
+    this.explicitOnly = this.provider.mode === 'CODEX' || this.provider.mode === 'GEMINI';
     this.sensitive = [...(options.sensitiveValues ?? []), ...(process.env.GEMINI_API_KEY ? [process.env.GEMINI_API_KEY] : [])];
     options.session.on('veto', this.onVeto);
     options.session.on('invalidate', this.onInvalidate);
@@ -114,18 +119,20 @@ export class CoachAdapter {
 
   private canPump(): boolean {
     const next = this.nextRequest();
-    return next !== null && this.allowed(next.reason === 'CHAT' && next.message?.author === 'STUDENT');
+    return next !== null && this.allowed(!!next.editorRequest || next.reason === 'CHAT' && next.message?.author === 'STUDENT');
   }
 
   /** Only the original CODE_CHANGED receipt calls this, in the write's FIFO
    * after ACK. Keep redacted text, not snapshots, viewport coordinates or authority. */
-  savedEdit(document: Readonly<Document>, previousContent: string): void {
+  savedEdit(document: Readonly<Document>, previousContent: string, editKind?: string): void {
+    if (!canRequestCoachFromEdit(editKind)) return;
     const { workspace, session } = this.options;
     const { path, version, content } = document;
     const state = session.getSession();
-    if (this.closed || this.options.canAnalyze?.() === false || !workspace.settings.aiConsent || !this.locallyAvailable ||
+    if (this.closed || this.options.canAnalyze?.() === false || !workspace.settings.aiConsent ||
+        (!this.locallyAvailable && state.aiStatus !== 'FAILED') ||
         !session.leaseClientId || state.lifecycle !== 'RUNNING' || state.cooldownAfterVeto || state.coachMode === 'MUTED_MANUAL' ||
-        state.aiStatus === 'FAILED' || state.aiStatus === 'OFF') return;
+        state.timer.manualPaused || (this.explicitOnly && state.presence !== 'FOCUSED') || state.aiStatus === 'OFF') return;
     if (/\.(java|py|js|jsx|ts|tsx)$/i.test(path) && isContextPathAllowed(path) &&
         workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) {
       const previous = this.editorRequest?.path === path ? this.editorRequest.text : undefined;
@@ -135,9 +142,10 @@ export class CoachAdapter {
       if (request) this.editorRequest = { ...request, path, documentVersion: version };
       else if (previous !== undefined) this.editorRequest = undefined;
     }
+    if (state.aiStatus === 'FAILED' && !this.editorRequest) return;
     // Queue the active explicit question immediately, not only after EDIT's
     // debounce. Its provider result may go stale and settle before that timer.
-    if (this.activeRequest?.reason === 'CHAT' && this.pending?.reason !== 'CHAT')
+    if (!this.explicitOnly && this.activeRequest?.reason === 'CHAT' && this.pending?.reason !== 'CHAT')
       this.pending = this.activeRequest;
     this.trigger('EDIT');
   }
@@ -150,6 +158,9 @@ export class CoachAdapter {
       if (this.messages.length > 20) this.messages.shift();
     }
     const explicitChat = reason === 'CHAT' && message?.author === 'STUDENT';
+    const explicitEditor = reason === 'EDIT' && !!this.editorRequest;
+    const explicit = explicitChat || explicitEditor;
+    if (this.explicitOnly && !explicit) return;
     if (explicitChat) {
       // A newer explicit request revokes the old decision even when no file version changed.
       // Advance freshness generation and abort its waits, but keep active single-flight until
@@ -169,8 +180,8 @@ export class CoachAdapter {
       return;
     }
     if (this.options.session.state.aiStatus === 'OFF' ||
-        this.options.session.state.aiStatus === 'FAILED' && explicitChat) this.refreshAvailability();
-    if (!this.locallyAvailable || this.options.session.state.aiStatus === 'FAILED' && !explicitChat) return;
+        this.options.session.state.aiStatus === 'FAILED' && explicit) this.refreshAvailability();
+    if (!this.locallyAvailable || this.options.session.state.aiStatus === 'FAILED' && !explicit) return;
     const enqueue = () => {
       if (reason === 'EDIT') this.editTimer = null;
       // Keep explicit authorization while edits arrive during its active provider
@@ -180,7 +191,7 @@ export class CoachAdapter {
         this.pending = activeChat ?? { reason, message };
       void this.pump();
     };
-    if (reason === 'EDIT') this.editTimer = setTimeout(enqueue, 350);
+    if (reason === 'EDIT') this.editTimer = setTimeout(enqueue, explicitEditor ? this.options.editorRequestDebounceMs ?? 350 : 350);
     else enqueue();
   }
 
@@ -205,18 +216,24 @@ export class CoachAdapter {
       }
     }
     if (pending === this.pending || pending.editorRequest && this.pending?.reason === 'EDIT') this.pending = null;
+    if (this.explicitOnly && pending.editorRequest) this.editorRequest = undefined;
     const generation = this.generation;
     const controller = new AbortController();
     this.controller = controller;
     this.active = true;
     this.activeRequest = pending;
     this.setStatus('THINKING');
-    const analysisTimeout = setTimeout(() => {
+    const expireAnalysis = () => {
       controller.abort();
       this.failStatus('ANALYSIS_TIMEOUT');
       this.error('COACH_ANALYSIS_TIMEOUT', 'Przekroczono limit 30 s analizy trenera. Edytor pozostaje dostępny.');
-    }, 30000);
+    };
+    let analysisTimeout = setTimeout(expireAnalysis, 30000);
     this.analysisTimer = analysisTimeout;
+    const chatAnalysis = this.explicitOnly && pending.reason === 'CHAT' && pending.message?.author === 'STUDENT'
+      ? { lostFocus: false } : null;
+    const currentForEffects = (context: CoachContext) =>
+      !chatAnalysis?.lostFocus && this.fresh(context, generation, controller.signal);
     let capturing = true;
     try {
       // Singleflight/controller are claimed BEFORE the admission hook's first await.
@@ -225,12 +242,19 @@ export class CoachAdapter {
       const context = this.options.readContext ? await this.options.readContext(read, controller.signal) : read();
       if (!this.fresh(context, generation, controller.signal)) return;
       context.trigger = { reason: pending.reason, messageId: pending.message?.messageId ?? null };
+      if (pending.reason === 'CHAT') {
+        const document = context.documents.find(doc => doc.path === context.activeFilePath);
+        if (document) {
+          const history = this.options.gate.historyStatus(document.path);
+          if (history.documentVersion === document.version && (history.undo > 0 || history.redo > 0)) context.fileHistory = history;
+        }
+      }
       if (pending.editorRequest) {
         const { path, documentVersion, text } = pending.editorRequest;
         // Exact, filtered and redacted committed document, not the current tab's
         // selection. If removed, renamed or omitted, don't send orphaned text.
         if (!context.documents.some(doc => doc.path === path && doc.version === documentVersion && doc.content.includes(text))) {
-          this.editorRequest = undefined;
+          if (this.editorRequest === pending.editorRequest) this.editorRequest = undefined;
           return;
         }
         context.editorRequest = { ...pending.editorRequest };
@@ -242,6 +266,7 @@ export class CoachAdapter {
       capturing = false;
       // Keep at most one actual provider invocation alive even if an injected provider ignores abort.
       const providerContext = structuredClone(context);
+      this.chatAnalysis = chatAnalysis;
       const passive = pending.reason === 'EDIT' && !pending.editorRequest;
       let invocation: Promise<unknown>;
       if (passive) {
@@ -249,13 +274,38 @@ export class CoachAdapter {
         finally { this.lastPassiveStart = performance.now(); }
       } else invocation = this.provider.decide(providerContext, controller.signal);
       const raw = await invocation;
+      if (chatAnalysis ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
+      let decision = parseCoachDecision(raw);
+      if (decision.kind === 'HISTORY_READ' && currentForEffects(context)) {
+        const history = context.fileHistory;
+        if (!history || pending.reason !== 'CHAT' || !pending.message) throw new CoachResponseRejected('EDITOR_SCOPE');
+        const { action, steps } = decision;
+        if (steps > (action === 'UNDO' ? history.undo : history.redo)) {
+          decision = { kind: 'REPLY', text: context.locale === 'en'
+            ? 'That version is unavailable in the active file’s edit history.'
+            : 'Tej wersji nie ma w historii edycji aktywnego pliku.' };
+        } else {
+          const previous = redactSecrets(this.options.gate.readHistory(history.path, history.documentVersion, action, steps), this.sensitive);
+          const truncated = Buffer.byteLength(previous, 'utf8') > CONTEXT_DOCUMENT_BYTES;
+          let content = truncated ? previous.slice(0, CONTEXT_DOCUMENT_BYTES / 4) : previous;
+          // A bounded preview must not end on half of a Unicode character.
+          content = content.replace(/[\uD800-\uDBFF]$/u, '');
+          context.fileHistory = { ...history, preview: { action, steps, content, truncated } };
+          clearTimeout(analysisTimeout);
+          analysisTimeout = setTimeout(expireAnalysis, 30000);
+          this.analysisTimer = analysisTimeout;
+          decision = parseCoachDecision(await this.provider.decide(structuredClone(context), controller.signal));
+          if (chatAnalysis ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
+          if (decision.kind !== 'REPLY') throw new CoachResponseRejected('EDITOR_SCOPE');
+        }
+      }
       clearTimeout(analysisTimeout);
-      if (!this.fresh(context, generation, controller.signal)) return;
-      const decision = parseCoachDecision(raw);
+      this.chatAnalysis = null;
       this.activeRequest = null; // A decision in the effect phase must not be replayed after focus loss.
       this.lastFailure = undefined;
       this.setStatus('READY');
-      await this.applyDecision(decision, context, pending, generation, controller.signal);
+      if (chatAnalysis && !currentForEffects(context)) this.deliverChatOnly(decision, context, pending);
+      else await this.applyDecision(decision, context, pending, generation, controller.signal);
       // An aborted turn must not fingerprint a question as answered. Plain EDIT
       // still deduplicates on domain facts; editor questions use commit deltas.
       if (!pending.editorRequest && !controller.signal.aborted) {
@@ -266,6 +316,13 @@ export class CoachAdapter {
     } catch (error) {
       // Never log provider error/message/body: these can include request content or keys.
       if (!controller.signal.aborted && generation === this.generation && !this.closed && this.options.canAnalyze?.() !== false) {
+        if (error instanceof CoachContextTooLarge) {
+          const english = this.options.contextExtras?.().locale === 'en';
+          const text = english ? 'The coach request is too large. Shorten it or narrow the file context.' : 'Żądanie do trenera jest za duże. Skróć je lub zawęź kontekst plików.';
+          if (pending.message) this.replyToChat(text, pending);
+          else this.error(error.message, text);
+          return;
+        }
         this.failStatus(capturing ? 'CONTEXT_UNAVAILABLE' : 'PROVIDER_FAILURE');
         this.error(capturing ? 'COACH_CONTEXT_UNAVAILABLE' : 'COACH_RESPONSE_REJECTED', capturing ?
           'Kontekst trenera jest obecnie niedostępny; zachowano pracę w edytorze.' :
@@ -278,6 +335,7 @@ export class CoachAdapter {
       this.releaseOwned();
       this.publishControl(); // Also releases the frontend's CONTROL_PREPARE lock on timeout/rejection.
       if (this.controller === controller) this.controller = null;
+      if (this.chatAnalysis === chatAnalysis) this.chatAnalysis = null;
       this.active = false;
       if (this.activeRequest === pending) this.activeRequest = null;
       if (!this.closed && this.options.session.getSession().aiStatus === 'THINKING') this.setIdleStatus();
@@ -307,6 +365,36 @@ export class CoachAdapter {
       context.workspaceVersion === this.options.workspace.workspaceVersion;
   }
 
+  private canDeliverChat(context: CoachContext, generation: number, signal: AbortSignal): boolean {
+    const { workspace, session } = this.options;
+    const state = session.getSession();
+    return !this.closed && !signal.aborted && generation === this.generation && this.options.canAnalyze?.() !== false &&
+      workspace.settings.aiConsent && session.leaseClientId !== null && state.lifecycle === 'RUNNING' &&
+      !state.cooldownAfterVeto && !state.timer.manualPaused && state.coachMode !== 'MUTED_MANUAL' &&
+      !(state.presence === 'HIDDEN' && state.timer.pauseOnHidden) && context.controlEpoch === state.controlEpoch;
+  }
+
+  private deliverChatOnly(decision: CoachDecision, context: CoachContext, pending: Pending): void {
+    if (decision.kind === 'REPLY') return this.replyToChat(decision.text, pending);
+    if (decision.kind === 'HINT') {
+      this.assertHintEvidence(decision, context);
+      return this.replyToChat(decision.text, pending);
+    }
+    if (decision.kind === 'EDIT' || decision.kind === 'HISTORY_APPLY') {
+      return this.replyToChat(context.locale === 'en'
+        ? 'The code or window focus changed during the analysis. The file was not edited automatically.'
+        : 'Kod lub fokus okna zmienił się podczas analizy. Nie zmodyfikowano pliku automatycznie.', pending);
+    }
+    this.replyToChat(context.locale === 'en'
+      ? 'The code or window focus changed during the analysis. No automatic action was applied.'
+      : 'Kod lub fokus okna zmienił się podczas analizy. Nie wykonano automatycznej zmiany.', pending);
+  }
+
+  private assertHintEvidence(decision: Extract<CoachDecision, { kind: 'HINT' }>, context: CoachContext): void {
+    const evidence = new Set(context.allowedEvidenceIds ?? []);
+    if (decision.evidenceIds.some(id => !evidence.has(id))) throw new CoachResponseRejected('EVIDENCE');
+  }
+
   private async applyDecision(decision: CoachDecision, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
     if (pending.editorRequest) {
       const request = pending.editorRequest;
@@ -334,13 +422,14 @@ export class CoachAdapter {
     }
     switch (decision.kind) {
       case 'SILENT': return;
+      case 'HISTORY_READ': throw new CoachResponseRejected('EDITOR_SCOPE');
+      case 'HISTORY_APPLY': return this.executeHistory(decision.action, context, pending, generation, signal);
       case 'REPLY':
         if (pending.reason === 'EDIT') return this.inlineHint(decision.text, context.documents.find(doc => doc.path === context.activeFilePath),
           context.view?.cursor?.line ?? 1);
         return this.replyToChat(decision.text, pending);
       case 'HINT': {
-        const evidence = new Set(context.allowedEvidenceIds ?? []);
-        if (decision.evidenceIds.some(id => !evidence.has(id))) throw new CoachResponseRejected('EVIDENCE');
+        this.assertHintEvidence(decision, context);
         if (decision.path) {
           const document = context.documents.find(doc => doc.path === decision.path);
           if (!document) throw new Error('STALE_HINT');
@@ -420,6 +509,46 @@ export class CoachAdapter {
   private rememberReply(text: string): void {
     this.messages.push({ messageId: randomUUID(), author: 'COACH', text, createdAt: new Date().toISOString() });
     if (this.messages.length > 20) this.messages.shift();
+  }
+
+  private async executeHistory(action: 'UNDO' | 'REDO', context: CoachContext, pending: Pending, generation: number,
+      signal: AbortSignal): Promise<void> {
+    const { workspace, session, gate, emit } = this.options;
+    const history = context.fileHistory;
+    if (!history || pending.reason !== 'CHAT' || pending.message?.author !== 'STUDENT' ||
+        requestedHistoryAction(pending.message.text) !== action) throw new CoachResponseRejected('EDITOR_SCOPE');
+    const { path, documentVersion } = history;
+    if (!isCoachWriteAllowed(path, workspace.settings)) throw new CoachResponseRejected('EDITOR_SCOPE');
+    if (!(action === 'UNDO' ? history.undo : history.redo)) {
+      this.replyToChat(context.locale === 'en' ? 'There is no matching edit in the active file’s history.' :
+        'W historii aktywnego pliku nie ma zmiany do wykonania.', pending);
+      return;
+    }
+
+    const requestId = randomUUID();
+    const purpose = context.locale === 'en' ? (action === 'UNDO' ? 'Undo edit' : 'Redo edit') :
+      (action === 'UNDO' ? 'Cofnięcie zmiany' : 'Ponowienie zmiany');
+    const ready = this.waitReady(requestId, context.workspaceVersion, signal);
+    emit('CONTROL_PREPARE', { requestId, purpose, path, basedOnWorkspaceVersion: context.workspaceVersion });
+    if (!await ready || !this.fresh(context, generation, signal) || session.state.activeFilePath !== path) return;
+    const clientId = session.leaseClientId;
+    if (!clientId) return;
+    const id = randomUUID();
+    const epoch = session.acquireCoach(id);
+    this.owned = { id, epoch };
+    try {
+      await gate.changeHistory({ clientId, sessionId: session.state.sessionId, controlEpoch: epoch, actor: 'COACH',
+        path, baseVersion: documentVersion, action }, () => {
+        signal.throwIfAborted();
+        if (session.state.activeFilePath !== path || workspace.workspaceVersion !== context.workspaceVersion)
+          throw new AppError(409, 'HISTORY_OUTDATED', 'The active file changed before the history command.');
+      }, document => emit('EXTERNAL_FILE_SYNC', { operation: 'UPDATED', historyAction: action, path, document, version: document.version,
+        workspaceVersion: workspace.workspaceVersion }));
+    } finally {
+      this.releaseOwned();
+    }
+    this.replyToChat(context.locale === 'en' ? (action === 'UNDO' ? 'Undid the last edit in ' : 'Redid the edit in ') + path + '.' :
+      (action === 'UNDO' ? 'Cofnięto ostatnią zmianę w ' : 'Ponowiono zmianę w ') + path + '.', pending);
   }
 
   private async executePlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext, generation: number, signal: AbortSignal,
@@ -554,15 +683,20 @@ export class CoachAdapter {
     else this.abort();
   };
   presenceChanged(): void {
-    // Focus loss still cancels provider/plan/ACK work immediately. Deferred
-    // questions can't pump until focus and admission are restored.
+    const { presence, timer } = this.options.session.getSession();
+    if (this.chatAnalysis && (presence === 'BLURRED' || presence === 'HIDDEN' && !timer.pauseOnHidden)) {
+      this.chatAnalysis.lostFocus = true;
+      this.clearDeferredEditorRequest();
+      return;
+    }
     if (this.activeRequest || this.pending || this.editTimer || this.owned || this.readyWaiter) this.refreshAnalysis();
   }
   private readonly onState = () => {
     if (this.closed) return;
     const state = this.options.session.getSession();
     if (!this.options.workspace.settings.aiConsent || state.lifecycle !== 'RUNNING' ||
-        state.cooldownAfterVeto || state.timer.manualPaused || state.coachMode === 'MUTED_MANUAL') this.abort();
+        state.cooldownAfterVeto || state.timer.manualPaused || state.coachMode === 'MUTED_MANUAL' ||
+        (this.chatAnalysis && state.presence === 'HIDDEN' && state.timer.pauseOnHidden)) this.abort();
     else if (!this.active && this.canPump()) queueMicrotask(() => void this.pump());
   };
   private readonly onExternal = () => { this.clearPointer(); this.abort(); };
@@ -572,6 +706,15 @@ export class CoachAdapter {
       // Consent/policy changes revoke deferred work, never become an edit.
       this.abort();
       this.refreshAvailability();
+      return;
+    }
+    if (this.explicitOnly) {
+      if (event.actor === 'STUDENT' && this.chatAnalysis) {
+        this.clearDeferredEditorRequest();
+        return;
+      }
+      if (event.actor !== 'COACH' && (this.activeRequest || this.pending || this.editTimer || this.owned || this.readyWaiter))
+        this.abort();
       return;
     }
     if (event.actor !== 'COACH') {
@@ -585,10 +728,20 @@ export class CoachAdapter {
   };
 
   private refreshAnalysis(): void {
-    const chat = this.pending?.reason === 'CHAT' ? this.pending :
+    const chat = this.explicitOnly ? null : this.pending?.reason === 'CHAT' ? this.pending :
       this.activeRequest?.reason === 'CHAT' ? this.activeRequest : null;
     this.cancelAnalysis();
+    if (this.explicitOnly) this.editorRequest = undefined;
     if (chat) this.pending = chat;
+  }
+
+  private clearDeferredEditorRequest(): void {
+    this.editorRequest = undefined;
+    if (this.pending?.reason === 'EDIT') this.pending = null;
+    if (this.editTimer) {
+      clearTimeout(this.editTimer);
+      this.editTimer = null;
+    }
   }
 
   abort(): void {
@@ -597,6 +750,7 @@ export class CoachAdapter {
   }
   private cancelAnalysis(): void {
     this.generation++;
+    this.chatAnalysis = null;
     this.pending = null;
     this.activeRequest = null;
     if (this.editTimer) { clearTimeout(this.editTimer); this.editTimer = null; }

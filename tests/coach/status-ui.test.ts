@@ -46,6 +46,7 @@ test('safe status copy distinguishes provider setup/failure and actual coach blo
   setUiLocale('en');
   try {
     assert.match(details('OFF').engine,/No AI provider is configured/);
+    assert.match(details('THINKING').engine,/Editing the code or moving focus away cancels editor analysis. A chat reply can still arrive/);
     assert.match(details('FAILED',{reason:'PROVIDER_UNAVAILABLE'}).engine,/executable is unavailable/);
     assert.match(details('FAILED',{reason:'PROVIDER_FAILURE'}).coach,/check sign-in/);
     assert.match(details('READY',{offline:true}).engine,/Reconnect/);
@@ -56,5 +57,7 @@ test('safe status copy distinguishes provider setup/failure and actual coach blo
     assert.match(details('READY',{},'COOLDOWN_AFTER_VETO').coach,/respecting a veto/);
     assert.match(details('READY',{lifecycle:'FINISHED'},'UNAVAILABLE','STOPPED').coach,/ended/);
     assert.match(details('READY',{},'UNAVAILABLE','STOPPED').coach,/has not started/);
+    setUiLocale('pl');
+    assert.match(details('THINKING').engine,/Odpowiedź na czacie może nadal dotrzeć/);
   } finally { setUiLocale('pl'); }
 });

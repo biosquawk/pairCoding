@@ -38,9 +38,9 @@ async function fixture(t:TestContext, provider:CoachProvider, consent=true, repo
   const start=await http('POST','/api/session/start',{...command(),limitMs:null,pauseOnHidden:true});assert.equal(start.status,200);
   const chat=async(text:string)=>{const messageId=peer.send('CHAT_MESSAGE',{text,path:null,documentVersion:null,selection:null});
     assert.equal((await peer.ack(messageId)).payload.status,'OK');return messageId;};
-  const write=async(content:string)=>{
+  const write=async(content:string,editKind='TYPING')=>{
     const doc=(await http('GET','/api/file?path=main.py')).body,state=(await http('GET','/api/session')).body;
-    const ack=(await peer.ack(peer.send('CODE_CHANGED',{path:'main.py',content,baseVersion:doc.version,controlEpoch:state.controlEpoch,editKind:'TYPING'}))).payload;
+    const ack=(await peer.ack(peer.send('CODE_CHANGED',{path:'main.py',content,baseVersion:doc.version,controlEpoch:state.controlEpoch,editKind}))).payload;
     assert.equal(ack.status,'OK');assert.equal(await readFile(path.join(dirs.rootPath,'main.py'),'utf8'),content);return ack;
   };
   return {...f,peer,command,chat,write,initialSnapshot};
@@ -106,6 +106,101 @@ test('G2 analysis does not block real autosave; stale output never acquires cont
   assert(reply.payload.replyTo);assert.equal(contexts.length,2);
   assert.equal(contexts[1].documents.find(d=>d.path==='main.py')!.content,'new user work while analysis waits\n');
   assert.equal(f.peer.frames.some(m=>m.type==='CONTROL_PREPARE'||m.type==='COACH_STEP_EDIT'),false);f.peer.assertProtocol();
+});
+
+for (const action of ['blurred-reply', 'hidden-reply', 'edited-reply', 'stale-hint', 'stale-edit', 'stale-history', 'stale-proposal'] as const) {
+  test('network coach completes an admitted chat without stale editor effects: '+action,{timeout:10000},async t=>{
+    const calls: { context: Readonly<CoachContext>; signal: AbortSignal; resolve: (value: unknown) => void }[] = [];
+    const f=await fixture(t,{name:'test Codex',mode:'CODEX', decide(context,signal) {
+      return new Promise(resolve=>calls.push({context,signal,resolve}));
+    }});
+    if (action==='hidden-reply') await f.peer.ack(f.peer.send('TIMER_ACTION',{action:'SET_HIDDEN_POLICY',pauseOnHidden:false}));
+    const id=await f.chat(action==='stale-history' ? 'cofnij zmiany' : 'Explain this code');
+    assert.equal(calls.length,1);
+    const call=calls[0];
+    if (action==='blurred-reply' || action==='stale-edit') {
+      await f.peer.ack(f.peer.send('WINDOW_STATE',{presence:'BLURRED'}));
+      if (action==='stale-edit') await f.peer.ack(f.peer.send('WINDOW_STATE',{presence:'FOCUSED'}));
+    } else if (action==='hidden-reply') await f.peer.ack(f.peer.send('WINDOW_STATE',{presence:'HIDDEN'}));
+    else await f.write('value = 1\n');
+    assert.equal(call.signal.aborted,false);
+    const output = {
+      'blurred-reply': {kind:'REPLY',text:'Admitted chat reply'},
+      'hidden-reply': {kind:'REPLY',text:'Admitted chat reply'},
+      'edited-reply': {kind:'REPLY',text:'Admitted chat reply'},
+      'stale-hint': hint(call.context),
+      'stale-edit': edit(call.context),
+      'stale-history': {kind:'HISTORY_APPLY',action:'UNDO'},
+      'stale-proposal': {kind:'PROPOSE',proposalKind:'FINISH_EXERCISE',questionText:'Finish?',snapshotId:null,paths:[],resetTimer:false},
+    }[action];
+    call.resolve(output);
+    const reply=await f.peer.take(m=>m.type==='CHAT_REPLY'&&m.payload.replyTo===id);
+    if (action.endsWith('-reply')) assert.equal(reply.payload.text,'Admitted chat reply');
+    else if (action==='stale-hint') assert.equal(reply.payload.text,'Injected integration hint');
+    else if (action==='stale-edit' || action==='stale-history') assert.match(reply.payload.text,/Nie zmodyfikowano pliku automatycznie/);
+    else assert.match(reply.payload.text,/Nie wykonano automatycznej zmiany/);
+    assert.equal(calls.length,1);
+    assert.equal(f.app.session.getSession().writeOwner,'STUDENT');
+    assert.equal(f.peer.frames.some(m=>['CONTROL_PREPARE','COACH_STEP_EDIT','COACH_HINT_BUBBLE','ACTION_PROPOSAL'].includes(m.type) ||
+      m.type==='COACH_POINTER'&&!m.payload.clear),false);
+    f.peer.assertProtocol();
+  });
+}
+
+for (const cancel of ['PAUSE','HIDDEN','VETO','MUTE'] as const) {
+  test('admitted network chat still aborts on '+cancel,{timeout:10000},async t=>{
+    let active!: { signal: AbortSignal; resolve: (value: unknown) => void };
+    const f=await fixture(t,{name:'test Codex',mode:'CODEX', decide(_context,signal) {
+      return new Promise(resolve=>{active={signal,resolve};});
+    }});
+    const id=await f.chat('Explain this');
+    assert.ok(active);
+    if (cancel==='PAUSE') await f.peer.ack(f.peer.send('TIMER_ACTION',{action:'PAUSE',pauseOnHidden:null}));
+    else if (cancel==='HIDDEN') await f.peer.ack(f.peer.send('WINDOW_STATE',{presence:'HIDDEN'}));
+    else if (cancel==='MUTE') f.app.session.mute(60);
+    else {
+      const { controlEpoch, lastServerSeq } = f.app.session.getSession();
+      await f.peer.ack(f.peer.send('VETO_ESCAPE',{controlEpoch,activeInterventionId:null,lastAppliedSeq:lastServerSeq}));
+    }
+    assert.ok(active.signal.aborted);
+    active.resolve({kind:'REPLY',text:'must not appear'});
+    await delay(50);
+    assert.equal(f.peer.frames.some(m=>m.type==='CHAT_REPLY'&&m.payload.replyTo===id),false);
+  });
+}
+
+test('real CODE_CHANGED debounces one editor comment, cancels stale work and skips undo, redo and recovery',{timeout:15000},async t=>{
+  const calls: { context: Readonly<CoachContext>; signal: AbortSignal; resolve: (value: unknown) => void }[] = [];
+  const f=await fixture(t,{name:'test Codex',mode:'CODEX', decide(context,signal) {
+    return new Promise(resolve=>calls.push({context,signal,resolve}));
+  }});
+  const base='value = 0\n';
+  const save=(text:string,editKind?:string)=>f.write(base+'# Please give me a hint '+text+'\n',editKind);
+  for (const editKind of ['UNDO','REDO','RECOVERY']) {
+    await save('from '+editKind,editKind);
+    await delay(1250);
+    assert.equal(calls.length,0);
+  }
+  await save('for this line');
+  await delay(550);
+  assert.equal(calls.length,0);
+  await save('for this line and its variable');
+  await f.peer.take(m=>m.type==='SESSION_STATE'&&m.payload.aiStatus==='THINKING');
+  assert.equal(calls.length,1);
+  assert.match(calls[0].context.editorRequest?.text??'',/and its variable$/);
+  await save('for this line and its current variable');
+  assert.ok(calls[0].signal.aborted);
+  await delay(1300);
+  assert.equal(calls.length,1,'an aborted provider retains singleflight until cleanup');
+  calls[0].resolve({kind:'REPLY',text:'stale'});
+  const deadline=Date.now()+1500;
+  while (calls.length<2 && Date.now()<deadline) await delay(10);
+  assert.equal(calls.length,2);
+  assert.match(calls[1].context.editorRequest?.text??'',/current variable$/);
+  calls[1].resolve({kind:'REPLY',text:'latest useful hint'});
+  const reply=await f.peer.take(m=>m.type==='COACH_HINT_BUBBLE');
+  assert.equal(reply.payload.text,'latest useful hint');
+  f.peer.assertProtocol();
 });
 
 test('G2 default factory exact token redaction and explicit local fallback preserve real editing',{timeout:12000},async t=>{

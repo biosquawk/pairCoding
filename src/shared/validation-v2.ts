@@ -7,6 +7,7 @@ import * as L from './language-v2.schema';
 import type { MutationIdentity, MutationOutcomeV2, ReconcileMutationRequestV2 } from './runtime-mutation-v2';
 import type { ProjectV2 } from './runtime-v2';
 import { ProtocolV2Schema } from './protocol-v2.schema';
+import { TokenUsageCallSchema, type TokenUsageCall } from './token-usage';
 import type { ExecutionView, ImageLock, RunProfileV2, RunRequestV2, RuntimeCatalog, RuntimeConfigV1, RuntimeProfile, RunV2, SettingsV2, TaskField, TaskRunConfig, UpdateSettingsRequestV2 } from './runtime-v2';
 import type { AnalysisSource, CancelRequest, CompleteRequest, CompleteResult, CompletionItem, DiagnosticsResult, DocumentStamp, LanguageClientMessage, LanguageFileOperation, LanguageServerMessage, LanguageView, OpenOrChange } from './language-v2';
 import { LANGUAGE_LIMITS as B } from './language-v2';
@@ -46,6 +47,8 @@ function guard<T>(schema: object, semantic: (v: T) => boolean = () => true, maxB
   };
 }
 const unique = (values: readonly unknown[]) => new Set(values).size === values.length;
+export const validateTokenUsageCall = guard<TokenUsageCall>(TokenUsageCallSchema, call =>
+  call.status === 'MEASURED' ? call.counts !== null : call.counts === null, 2048);
 const fieldsValid = (fields: TaskField[]) => unique(fields.map(f=>f.key)) && fields.every(f => {
   if (!unique(f.choices.map(c=>c.value))) return false;
   if (f.input === 'CHOICE') return f.choices.length > 0 && f.min === null && f.max === null &&

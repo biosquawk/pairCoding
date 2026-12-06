@@ -186,7 +186,8 @@ const fs=require('node:fs');let input='';process.stdin.setEncoding('utf8');proce
   const schemaPath=sent.args[sent.args.indexOf('--output-schema')+1];
   const defaultsArgs=codexCoachArgs(schemaPath,undefined,provider.configuration),key='developer_instructions=';
   const baseInstruction=JSON.parse(defaultsArgs.find(arg=>arg.startsWith(key))!.slice(key.length));
-  assert.deepEqual(sent.args,codexCoachArgs(schemaPath,baseInstruction+coachLocaleInstruction(context.locale)+DURABLE_COACH_RULES,provider.configuration));
+  assert.deepEqual(sent.args,codexCoachArgs(schemaPath,baseInstruction+coachLocaleInstruction(context.locale),provider.configuration));
+  assert.equal(sent.input.applicationTurnRules,DURABLE_COACH_RULES);
   const {capabilities:_,allowedEvidenceIds:__,allowedProposalKinds:___,...legacy}=context;
   await provider.decide(legacy,new AbortController().signal);
   const defaults=JSON.parse(await readFile(record,'utf8')).input;

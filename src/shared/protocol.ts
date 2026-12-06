@@ -191,6 +191,8 @@ export interface TextEdit {
 
 export type CoachDecision =
   | { kind: "SILENT"; reason: string }
+  | { kind: "HISTORY_APPLY"; action: "UNDO" | "REDO" }
+  | { kind: "HISTORY_READ"; action: "UNDO" | "REDO"; steps: number }
   | {
       kind: "HINT";
       severity: "POSITIVE" | "NEUTRAL" | "WARNING";
