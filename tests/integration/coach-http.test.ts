@@ -148,15 +148,23 @@ for (const action of ['blurred-reply', 'hidden-reply', 'edited-reply', 'stale-hi
 }
 
 for (const cancel of ['PAUSE','HIDDEN','VETO','MUTE'] as const) {
-  test('admitted network chat still aborts on '+cancel,{timeout:10000},async t=>{
+  test('admitted network chat '+(cancel==='PAUSE'?'finishes during PAUSE':'still aborts on '+cancel),{timeout:10000},async t=>{
     let active!: { signal: AbortSignal; resolve: (value: unknown) => void };
     const f=await fixture(t,{name:'test Codex',mode:'CODEX', decide(_context,signal) {
       return new Promise(resolve=>{active={signal,resolve};});
     }});
     const id=await f.chat('Explain this');
     assert.ok(active);
-    if (cancel==='PAUSE') await f.peer.ack(f.peer.send('TIMER_ACTION',{action:'PAUSE',pauseOnHidden:null}));
-    else if (cancel==='HIDDEN') await f.peer.ack(f.peer.send('WINDOW_STATE',{presence:'HIDDEN'}));
+    if (cancel==='PAUSE') {
+      await f.peer.ack(f.peer.send('TIMER_ACTION',{action:'PAUSE',pauseOnHidden:null}));
+      assert.equal(active.signal.aborted,false);
+      active.resolve({kind:'REPLY',text:'Reply while paused'});
+      const reply=await f.peer.take(m=>m.type==='CHAT_REPLY'&&m.payload.replyTo===id);
+      assert.equal(reply.payload.text,'Reply while paused');
+      assert.equal(f.app.session.getSession().timer.status,'PAUSED');
+      return;
+    }
+    if (cancel==='HIDDEN') await f.peer.ack(f.peer.send('WINDOW_STATE',{presence:'HIDDEN'}));
     else if (cancel==='MUTE') f.app.session.mute(60);
     else {
       const { controlEpoch, lastServerSeq } = f.app.session.getSession();
@@ -174,6 +182,9 @@ test('real CODE_CHANGED debounces one editor comment, cancels stale work and ski
   const f=await fixture(t,{name:'test Codex',mode:'CODEX', decide(context,signal) {
     return new Promise(resolve=>calls.push({context,signal,resolve}));
   }});
+  const {body:document}=await f.http('GET','/api/file?path=main.py');
+  const view=f.peer.send('VIEW_CHANGED',{path:document.path,documentVersion:document.version,cursor:null,selection:null});
+  assert.equal((await f.peer.ack(view)).payload.status,'OK');
   const base='value = 0\n';
   const save=(text:string,editKind?:string)=>f.write(base+'# Please give me a hint '+text+'\n',editKind);
   for (const editKind of ['UNDO','REDO','RECOVERY']) {

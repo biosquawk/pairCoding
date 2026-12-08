@@ -101,16 +101,16 @@ test('ordinary edits, Run and timer events do not requeue an in-flight Codex edi
   await until(() => calls === 1);
   for (const reason of ['START', 'RUN', 'OVERTIME'] as const) f.adapter.trigger(reason);
   const ordinary = f.studentWrite(explicit.content + 'print(1)\n');
-  assert.equal(activeSignal?.aborted, true);
+  assert.equal(activeSignal?.aborted, false);
   f.adapter.savedEdit(ordinary, explicit.content);
-  resolve({ kind: 'REPLY', text: 'Stale hint' });
+  resolve({ kind: 'REPLY', text: 'The retained request still has an anchor.' });
   await delay(500);
   assert.equal(calls, 1);
-  assert.equal(f.events.some(event => event.type === 'COACH_HINT_BUBBLE'), false);
+  assert.ok(f.events.some(event => event.type === 'COACH_HINT_BUBBLE' && event.payload.documentVersion===ordinary.version));
   assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), ordinary.content);
 });
 
-test('new editor request retries a failed network provider, while ordinary edits and muted or paused requests stay local', async t => {
+test('new editor request retries a failed provider even on pause; plain edits and manual mute stay local', async t => {
   let attempts = 0, admissions = 0;
   const f = fixture(t, { name: 'synthetic Codex', mode: 'CODEX', locallyAvailable: () => { admissions++; return true; },
     async decide() {
@@ -130,14 +130,10 @@ test('new editor request retries a failed network provider, while ordinary edits
   const failedAdmissions = admissions;
   f.session.timerAction('PAUSE');
   append('# Please give me a hint for the second line.');
-  await delay(400);
-  assert.equal(admissions, failedAdmissions);
-  assert.equal(attempts, 1);
-  f.session.timerAction('RESUME');
-  append('# Please give me a different hint for the third line.');
   await until(() => f.events.some(event => event.type === 'COACH_HINT_BUBBLE'));
   assert.equal(attempts, 2);
   assert.ok(admissions > failedAdmissions);
+  assert.equal(f.session.getSession().timer.status,'PAUSED');
   f.session.mute(60);
   append('# Please give me a hint while muted.');
   await delay(400);

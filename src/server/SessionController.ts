@@ -177,11 +177,15 @@ export class SessionController extends EventEmitter {
     return this.getSession();
   }
 
-  canCoach(retryProvider = false): boolean {
-    return !this.closed && this.leaseClientId !== null && this.state.lifecycle === 'RUNNING' &&
-      this.state.presence === 'FOCUSED' && !this.state.timer.manualPaused &&
+  canDiscuss(retryProvider = false, finishHidden = false): boolean {
+    return !this.closed && this.leaseClientId !== null && this.state.lifecycle !== 'FINISHED' &&
+      (this.state.presence !== 'HIDDEN' || finishHidden && !this.state.timer.pauseOnHidden) &&
       !this.state.cooldownAfterVeto && !this.manualMute && this.workspace.settings.aiConsent &&
       (['READY', 'THINKING'].includes(this.state.aiStatus) || retryProvider && this.state.aiStatus === 'FAILED');
+  }
+
+  canCoach(retryProvider = false): boolean {
+    return this.state.presence === 'FOCUSED' && this.canDiscuss(retryProvider);
   }
 
   setAiStatus(status: Session['aiStatus'], reason?: Session['aiStatusReason']): void {
@@ -207,12 +211,18 @@ export class SessionController extends EventEmitter {
     this.emit('invalidate');
     if (durationSeconds !== null) {
       this.muteTimer = setTimeout(() => {
-        this.muteTimer = null;
-        this.manualMute = false;
-        this.publish();
+        this.unmute();
       }, durationSeconds * 1000);
       this.muteTimer.unref();
     }
+    this.publish();
+  }
+
+  unmute(): void {
+    if (!this.manualMute) return;
+    if (this.muteTimer) clearTimeout(this.muteTimer);
+    this.muteTimer = null;
+    this.manualMute = false;
     this.publish();
   }
 
@@ -249,8 +259,6 @@ export class SessionController extends EventEmitter {
     if (this.state.lifecycle !== 'RUNNING') throw new AppError(409, 'TIMER_NOT_RUNNING', 'Timer actions require a running session.');
     if (action === 'PAUSE') {
       this.state.timer.manualPaused = true;
-      this.releaseCoach();
-      this.emit('invalidate');
     } else if (action === 'RESUME') {
       if (this.state.presence === 'HIDDEN' || this.leaseClientId === null) throw new AppError(409, 'PRESENCE_REQUIRED', 'Resume from a connected visible browser.');
       this.state.timer.manualPaused = false;
@@ -310,8 +318,8 @@ export class SessionController extends EventEmitter {
 
   private updateMode(): void {
     const state = this.state;
-    state.coachMode = this.leaseClientId === null || state.lifecycle !== 'RUNNING' ? 'UNAVAILABLE' :
-      state.timer.manualPaused || this.manualMute ? 'MUTED_MANUAL' : state.presence === 'HIDDEN' ? 'MUTED_WINDOW_HIDDEN' :
+    state.coachMode = this.leaseClientId === null || state.lifecycle === 'FINISHED' ? 'UNAVAILABLE' :
+      this.manualMute ? 'MUTED_MANUAL' : state.presence === 'HIDDEN' ? 'MUTED_WINDOW_HIDDEN' :
       state.cooldownAfterVeto ? 'COOLDOWN_AFTER_VETO' :
       !this.workspace.settings.aiConsent || ['OFF', 'FAILED'].includes(state.aiStatus) ? 'UNAVAILABLE' :
       state.writeOwner === 'COACH' ? 'INTERVENING' : 'ACTIVE_WATCHING';

@@ -181,6 +181,10 @@ export class PairCoachClient {
     simulator.resumeTimer();
   }
 
+  public unmuteCoach() {
+    if (this.transportMode === 'LIVE_BACKEND') this.live.unmuteCoach();
+  }
+
   public setPauseOnHidden(enabled: boolean) {
     if (this.transportMode === 'LIVE_BACKEND') return this.live.setPauseOnHidden(enabled);
     simulator.setPauseOnHidden(enabled);

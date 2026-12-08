@@ -44,7 +44,26 @@ export const COACH_DECISION_SCHEMA: Schema = {
 export const COACH_CHAT_SCHEMA: Schema = {
   oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch => branch.properties?.kind.const !== 'SILENT'),
 };
-export const COACH_EDITOR_EDIT_SCHEMA = COACH_DECISION_SCHEMA.oneOf!.find(branch => branch.properties?.kind.const === 'EDIT')!;
+export const COACH_EDITOR_SCHEMA = { oneOf: [
+  COACH_REPLY_SCHEMA,
+  object({ kind: { const: 'HINT' }, text: str(400) }),
+  object({ kind: { const: 'EDIT' }, steps: array(object({ range, textBlock: str(4096) }), 10, 1) }),
+  object({ kind: { const: 'SILENT' }, reason: str(200) }),
+] };
+const validateEditorDecision = new Ajv2020({ strict: true }).compile(COACH_EDITOR_SCHEMA);
+
+export function parseEditorDecision(value: any, context: Readonly<CoachContext>): CoachDecision {
+  if (!validateEditorDecision(value) || !context.editorRequest) throw Error('COACH_INVALID_EDITOR_DECISION');
+  const request = context.editorRequest;
+  if (value.kind === 'EDIT') {
+    if (request.intent !== 'EDIT') throw Error('COACH_INVALID_EDITOR_DECISION');
+    return parseCoachDecision({ ...value, purpose: context.locale === 'en' ? 'Requested edit' : 'Żądana edycja',
+      path: request.path, documentVersion: request.documentVersion, workspaceVersion: context.workspaceVersion });
+  }
+  if (value.kind === 'HINT' && typeof value.text === 'string')
+    return { kind: 'HINT', severity: 'NEUTRAL', text: value.text, path: null, documentVersion: null, range: null, showPointer: false, evidenceIds: [] };
+  return parseCoachDecision(value);
+}
 const passiveSchema = {
   oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch => !String(branch.properties?.kind.const).startsWith('HISTORY_')),
 };
@@ -53,8 +72,9 @@ const chatWithoutHistory = {
 };
 
 export function coachResponseSchema(context: Readonly<CoachContext>): Schema {
-  if (context.editorRequest?.intent === 'EDIT') return COACH_EDITOR_EDIT_SCHEMA;
-  if (context.editorRequest || context.fileHistory?.preview) return COACH_REPLY_SCHEMA;
+  if (context.editorRequest) return { oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch =>
+    ['SILENT','HINT','REPLY',...(context.editorRequest!.intent === 'EDIT' ? ['EDIT'] : [])].includes(String(branch.properties?.kind.const))) };
+  if (context.fileHistory?.preview) return COACH_REPLY_SCHEMA;
   if (context.trigger?.reason === 'CHAT') {
     const history = context.fileHistory;
     if (!history || history.undo === 0 && history.redo === 0) return chatWithoutHistory;

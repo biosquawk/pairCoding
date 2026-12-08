@@ -1,7 +1,7 @@
 import {localizeDiagnostic} from '../shared/localizeDiagnostic';
 import { DurableProjectStore } from './DurableProjectStore';
 import { isLocale, validProjectWorkspace, type Locale, type DurableProjectState } from '../shared/durable-project';
-import { defaultCoachProvider } from './coach/provider';
+import { defaultCoachProvider, selectedCoachProvider } from './coach/provider';
 import { coachLocaleInstruction } from './coach/prompt';
 import { CodexCoachProvider } from './coach/CodexProvider';
 import { geminiTokenUsage, ModelBudget } from './coach/ModelBudget';
@@ -128,6 +128,7 @@ export interface CoachService {
   savedEdit?(document: Readonly<Document>, previousContent: string, editKind?: string): void;
   updateRun?(run:Run):void;
   presenceChanged?(): void;
+  resetEditorThread?(): void;
   resetAttempt?():void;
   controlReady(payload: any): void; stepRendered(payload: any): void; abort(): void; close(): void;
 }
@@ -613,8 +614,9 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     const configured=options.reportGenerate;
     const injected = options.coachProvider?.generateReport?.bind(options.coachProvider);
     const allowEnvironment = options.enableCoach !== false && !options.coachProvider && !options.coachFactory;
-    const apiKey = allowEnvironment ? process.env.GEMINI_API_KEY : undefined;
-    const useCodex = allowEnvironment && process.env.PAIRCOACH_COACH_PROVIDER?.trim().toLowerCase()==='codex';
+    const selected = allowEnvironment ? selectedCoachProvider() : 'off';
+    const apiKey = selected === 'gemini' ? process.env.GEMINI_API_KEY : undefined;
+    const useCodex = selected === 'codex';
     if (!configured && !injected && !useCodex && !apiKey) return undefined;
 
     return async (frozen,signal,retry)=>{
@@ -1355,10 +1357,12 @@ export function createPairCoachServer(options: ServerOptions = {}) {
                 peers.get(ws)!==peer||session.state.controlEpoch!==input.controlEpoch)return;
             // Observer failure cannot retroactively reject a committed write.
             try {
-              if(coach && workspace.settings.aiConsent && session.state.aiStatus === 'READY' && session.state.lifecycle === 'READY')
-                session.start(session.state.timer.limitMs,session.state.timer.pauseOnHidden);
               if(coach?.savedEdit)coach.savedEdit(document,previousContent,p.editKind);
-              else if (canRequestCoachFromEdit(p.editKind)) coach?.trigger('EDIT');
+              else if (coach && canRequestCoachFromEdit(p.editKind)) {
+                if (workspace.settings.aiConsent && session.state.aiStatus === 'READY' && session.state.lifecycle === 'READY')
+                  session.start(session.state.timer.limitMs,session.state.timer.pauseOnHidden);
+                coach.trigger('EDIT');
+              }
             } catch(error) {emit('ERROR',apiError(error,command.messageId));}
           });
           if(!receipt)throw Error('Missing original committed CODE_CHANGED receipt');
@@ -1380,31 +1384,33 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             // with WORKSPACE_BUSY after the original Run was already reserved.
             return admitted.core!.workspace._withQueuedRead(()=>{
               assertPeerCurrent();
+              const priorPath=session.state.activeFilePath;
               const viewVersion=admitted.core!.session.setEditorView(command.clientId,command.sessionId,{path:p.path,documentVersion:p.documentVersion,cursor:p.cursor,selection:p.selection});
+              if (p.path !== priorPath) coach?.resetEditorThread?.();
               emit('SESSION_STATE',admitted.core!.session.getSession());return viewVersion;
             });
           }
           case 'CONTROL_READY': coach?.controlReady(p);return null;
           case 'STEP_RENDERED': coach?.stepRendered(p);return null;
-          case 'WINDOW_STATE': session.setPresence(p.presence);if(p.presence!=='FOCUSED' && coach) { if(coach.presenceChanged) coach.presenceChanged(); else coach.abort(); }return null;
-          case 'TIMER_ACTION': session.timerAction(p.action,p.pauseOnHidden);if(p.action==='PAUSE') coach?.abort();return null;
+          case 'WINDOW_STATE':
+            session.setPresence(p.presence);
+            if (options.coachFactory && coach) {
+              if (coach.presenceChanged) coach.presenceChanged();
+              else if (p.presence==='HIDDEN') coach.abort();
+            }
+            return null;
+          case 'TIMER_ACTION': session.timerAction(p.action,p.pauseOnHidden);return null;
+          case 'COACH_UNMUTE': session.unmute();return null;
           case 'CHAT_MESSAGE': {
-            // An explicit chat question starts a consented READY session. Do not
-            // also trigger START: that would launch and immediately abort a
-            // second model call before answering the actual question.
-            if(workspace.settings.aiConsent && session.state.lifecycle==='READY')
-              session.start(session.state.timer.limitMs,session.state.timer.pauseOnHidden);
             const entry:ChatEntry={messageId:command.messageId,author:'STUDENT',text:redactSecrets(p.text,[token,process.env.GEMINI_API_KEY||'']),createdAt:new Date().toISOString(),locale};
-            const nextChat=[...chat,entry];durable?.capture(nextChat,session.getSession());chat=durable?nextChat:nextChat.slice(-100);
+            const nextChat=[...chat,entry];durable?.capture(nextChat,session.getSession(),[],binding?.measurementId);chat=durable?nextChat:nextChat.slice(-100);
             session.noteNewFact('CHAT'); // Preserve the existing explicit-question veto policy.
             if (!options.enableCoach) return null;
             const state=session.getSession();
-            // A policy refusal is not a model answer. Do not retain a hidden question
-            // to run later on resume/focus/consent, or silently clear a manual pause.
             const refusal=!workspace.settings.aiConsent ? (locale==='en'?'AI consent is missing in this folder. Open AI consent settings; your question was not sent to the model.':'Brak zgody AI w tym folderze. Otwórz ustawienia zgody AI; nie wysłano pytania do modelu.') :
-              state.timer.manualPaused ? (locale==='en'?'Training paused. Use Resume training beside the task, then send the question again. No model was called.':'Trening wstrzymany. Wybierz Wznów trening przy zadaniu i ponownie wyślij pytanie. Nie wywołano modelu.') :
-              state.coachMode==='MUTED_MANUAL' ? (locale==='en'?'Coach manually muted. Resuming the timer does not override mute; no model was called.':'Trener wyciszony ręcznie. Wznowienie zegara nie znosi wyciszenia; nie wywołano modelu.') :
-              state.presence!=='FOCUSED' ? (locale==='en'?'Return to the focused training window and send your question again. No model was called.':'Wróć do aktywnego okna treningu i ponownie wyślij pytanie. Nie wywołano modelu.') :
+              state.lifecycle==='FINISHED' ? (locale==='en'?'Open a new exercise to ask the coach.':'Otwórz nowe ćwiczenie, aby zadać pytanie trenerowi.') :
+              state.coachMode==='MUTED_MANUAL' ? (locale==='en'?'Unmute the coach and send your question again.':'Włącz trenera i ponownie wyślij pytanie.') :
+              state.presence==='HIDDEN' ? (locale==='en'?'Return to the visible training window and send your question again.':'Wróć do widocznego okna treningu i ponownie wyślij pytanie.') :
               !coach ? (locale==='en'?'AI coach unavailable. Check provider configuration; no model was called.':'Trener AI niedostępny. Sprawdź konfigurację dostawcy; nie wywołano modelu.') : null;
             if(refusal)emit('CHAT_REPLY',{replyTo:command.messageId,text:refusal});
             else coach?.trigger('CHAT',entry);
@@ -1430,6 +1436,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
                       coach?.abort();session.releaseCoach();
                       await gate.restoreSnapshot({...authInput(command.clientId,command.sessionId,session.state.controlEpoch),
                         snapshotId:proposal.snapshotId!,paths:proposal.paths,expectedWorkspaceVersion:proposal.basedOnWorkspaceVersion});
+                      coach?.resetEditorThread?.();
                     } catch(error) {
                       // Only documented pre-effect failures map to stale. Ambiguous recovery stays visible.
                       if(['SNAPSHOT_BACKUP_FAILED','DISK_CONFLICT','WORKSPACE_VERSION_CONFLICT'].includes((error as {code?:string}).code||''))

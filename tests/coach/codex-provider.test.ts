@@ -113,14 +113,84 @@ test('Codex records completed usage and counts unmeasured aborts only after disp
   });
 });
 
-test('Codex schema preserves original Ajv oracle and provider selection preserves Gemini/fallback',async t=>{
+test('editor isolates the Codex home, resumes with a diff, and rotates after ten turns',async t=>{
+  const f=await fake(t,[
+    "const home=process.env.CODEX_HOME, resume=argv.indexOf('resume');",
+    "const usagePath=require('node:path').join(home,'fixture-turn');",
+    "const turns=resume===-1?1:Number(fs.readFileSync(usagePath,'utf8'))+1;",
+    "const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];",
+    "fs.writeFileSync(record+'.home',JSON.stringify({entries:fs.readdirSync(home).sort(),config:fs.readFileSync(require('node:path').join(home,'config.toml'),'utf8'),digest:require('node:crypto').createHash('sha256').update(fs.readFileSync(require('node:path').join(home,'auth.json'))).digest('hex')}));",
+    "fs.writeFileSync(usagePath,String(turns));",
+    "emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});",
+    "emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'HINT',text:'Local hint.'}})}});",
+    "emit({type:'turn.completed',usage:{input_tokens:100*turns,cached_input_tokens:60*(turns-1),output_tokens:5*turns}});",
+  ].join('\n'));
+  const {createHash}=await import('node:crypto');
+  const userHome=path.join(f.base,'global-codex');
+  await fs.mkdir(userHome);
+  const auth='{"synthetic":"fixture"}';
+  const globalConfig='[mcp_servers.global_fixture]\ncommand = "must-not-load"';
+  await fs.writeFile(path.join(userHome,'auth.json'),auth);
+  await fs.writeFile(path.join(userHome,'config.toml'),globalConfig);
+  await fs.writeFile(path.join(userHome,'AGENTS.md'),'DO NOT INCLUDE GLOBAL FIXTURE');
+  await fs.mkdir(path.join(userHome,'skills'));
+  const previous=process.env.CODEX_HOME;process.env.CODEX_HOME=userHome;
+  const budget=new ModelBudget();
+  const provider=new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget);
+  t.after(()=>{
+    provider.resetEditorThread();
+    if(previous===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=previous;
+  });
+  const active='main.py', first='def preview_sum(a, b):\n    return a - b\n';
+  const request=(content:string,file=active)=>({...context,locale:'en' as const,
+    documents:[{path:file,version:2,content},{path:'other.py',version:1,content:'UNRELATED_PRIVATE_TEXT'}],
+    editorRequest:{intent:'HINT' as const,path:file,documentVersion:2,line:2,text:'AI: Why?'}});
+  const signal=new AbortController().signal;
+  assert.equal((await provider.decide(request(first),signal) as {kind:string}).kind,'HINT');
+  const one=await f.read(), home=JSON.parse(await fs.readFile(f.record+'.home','utf8'));
+  assert.notEqual(one.env.CODEX_HOME,userHome);
+  assert.deepEqual(one.entries,[]);
+  assert.deepEqual(home.entries,['auth.json','config.toml']);
+  assert.match(home.config,/mcp_servers = \{\}/);
+  assert.match(home.config,/sandbox_mode = "read-only"/);
+  assert.equal(home.digest,createHash('sha256').update(auth).digest('hex'));
+  assert.equal(await fs.readFile(path.join(userHome,'config.toml'),'utf8'),globalConfig);
+  assert.equal(one.input.includes('UNRELATED_PRIVATE_TEXT'),false);
+  assert.equal(one.input.includes('DO NOT INCLUDE GLOBAL FIXTURE'),false);
+  assert.ok(one.argv.includes('skills.include_instructions=false'));
+  assert.ok(one.argv.includes('model_reasoning_effort="low"'));
+  assert.ok(one.argv.some((arg:string)=>arg.startsWith('model_instructions_file=')));
+  assert.deepEqual(one.schema.properties.decision.anyOf.map((item:any)=>item.properties.kind.const).sort(),['EDIT','HINT','REPLY','SILENT']);
+  await provider.decide(request(first+'# second\n'),signal);
+  const two=await f.read();
+  assert.ok(two.argv.includes('resume'));assert.equal(two.env.CODEX_HOME,one.env.CODEX_HOME);
+  assert.equal(two.input.includes('preview_sum'),false);
+  assert.deepEqual(JSON.parse(two.input).diff,{startLine:3,deleteLines:0,insertLines:['# second']});
+  assert.deepEqual(budget.snapshot(),{calls:2,inputTokens:200,outputTokens:10,cachedInputTokens:60,unmeasuredAborts:0});
+  for(let turn=3;turn<=10;turn++)await provider.decide(request(first+'# '+turn+'\n'),signal);
+  await provider.decide(request(first),signal);
+  const rotated=await f.read();
+  assert.equal(rotated.argv.includes('resume'),false);
+  assert.equal(rotated.input.split('\nFile:\n')[0],one.input.split('\nFile:\n')[0]);
+  assert.notEqual(rotated.env.CODEX_HOME,one.env.CODEX_HOME);
+  await provider.decide(request(first,'another.py'),signal);
+  const switched=await f.read();
+  assert.equal(switched.argv.includes('resume'),false);
+  assert.notEqual(switched.env.CODEX_HOME,rotated.env.CODEX_HOME);
+  provider.resetEditorThread();
+  await provider.decide(request(first,'another.py'),signal);
+  assert.equal((await f.read()).argv.includes('resume'),false);
+});
+
+test('Codex schema preserves original Ajv oracle and explicit provider selection',async t=>{
   assert('oneOf'in COACH_DECISION_SCHEMA);assert.equal(JSON.stringify(CODEX_COACH_SCHEMA).includes('oneOf'),false);assert.equal(JSON.stringify(CODEX_COACH_SCHEMA).includes('(?!'),false);
   assert.throws(()=>parseCoachDecision({kind:'HINT',severity:'WARNING',text:'x',path:'../foreign',documentVersion:1,range:null,showPointer:false,evidenceIds:[]}));
   const selected=process.env.PAIRCOACH_COACH_PROVIDER,key=process.env.GEMINI_API_KEY;
   t.after(()=>{if(selected===undefined)delete process.env.PAIRCOACH_COACH_PROVIDER;else process.env.PAIRCOACH_COACH_PROVIDER=selected;if(key===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=key;});
   process.env.PAIRCOACH_COACH_PROVIDER='codex';assert.equal(defaultCoachProvider().mode,'CODEX');
   process.env.PAIRCOACH_COACH_PROVIDER='gemini';process.env.GEMINI_API_KEY='synthetic';assert.equal(defaultCoachProvider().mode,'GEMINI');
-  delete process.env.PAIRCOACH_COACH_PROVIDER;delete process.env.GEMINI_API_KEY;assert.equal(defaultCoachProvider().mode,'LOCAL_FALLBACK');
+  delete process.env.PAIRCOACH_COACH_PROVIDER;delete process.env.GEMINI_API_KEY;assert.equal(defaultCoachProvider().mode,'CODEX');
+  process.env.PAIRCOACH_COACH_PROVIDER='off';assert.equal(defaultCoachProvider().mode,'LOCAL_FALLBACK');
   await assert.rejects(new CodexCoachProvider('relative.cmd').decide(context,new AbortController().signal),{message:'COACH_CODEX_ABSOLUTE_EXE_REQUIRED'});
 });
 
@@ -259,7 +329,7 @@ test('public Finish report source and projection: '+mode,async t=>{
   }
 });
 
-test('coach and report subprocesses receive identical pinned config; API credentials stay outside child',async t=>{
+test('coach and report use the pinned model with different effort; API credentials stay outside child',async t=>{
   const f=await fake(t,`const report=JSON.parse(fs.readFileSync(argv[argv.indexOf('--output-schema')+1],'utf8')).required[0]==='markdown';emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(report?{markdown:'Raport Codex.'}:{decision:{kind:'REPLY',text:'Odpowiedź Codex.'}})}});emit({type:'turn.completed'});`);
   const oldKey=process.env.OPENAI_API_KEY,oldUrl=process.env.OPENAI_BASE_URL;
   process.env.OPENAI_API_KEY='SYNTHETIC_DO_NOT_FORWARD';process.env.OPENAI_BASE_URL='https://synthetic.invalid';
@@ -268,9 +338,10 @@ test('coach and report subprocesses receive identical pinned config; API credent
   assert.equal(await f.provider.generateReport({aiConsent:true},'Report',new AbortController().signal),'Raport Codex.');const report=await f.read();
   for(const record of [coach,report]){
     assert.equal(record.argv[record.argv.indexOf('--model')+1],'gpt-6.1-sol');
-    assert(record.argv.includes('model_reasoning_effort="medium"'));
     assert.equal(record.env.OPENAI_API_KEY,undefined);assert.equal(record.env.OPENAI_BASE_URL,undefined);
   }
+  assert.ok(coach.argv.includes('model_reasoning_effort="low"'));
+  assert.ok(report.argv.includes('model_reasoning_effort="medium"'));
 });
 
 test('native calls start fresh even after reopening a project with an existing thread',async t=>{
@@ -292,8 +363,8 @@ test('native calls start fresh even after reopening a project with an existing t
       await provider.decide(turn,new AbortController().signal);
       const sessions = reopened.snapshot().nativeSessions;
       assert.equal(sessions['default:gpt-6.1-sol:medium'],legacy);
-      assert.notEqual(sessions['default:gpt-6.1-sol:medium:latest'],latest);
-      latest = sessions['default:gpt-6.1-sol:medium:latest'];
+      assert.notEqual(sessions['default:gpt-6.1-sol:low:latest'],latest);
+      latest = sessions['default:gpt-6.1-sol:low:latest'];
       assert.match(latest,/^[a-f0-9-]{36}$/u);
     } finally {
       reopened.close();
@@ -394,8 +465,8 @@ test('local Codex readiness rejects absent or non-file executables without a pro
 test('plain saves skip Codex, an explicit editor question produces a bubble, and chat uses a fresh call',async t=>{
   const thread='11111111-1111-4111-8111-111111111111';
   const f=await fake(t,`
-    const context=JSON.parse(input.split('\\n')[1]);
-    const isEditor=context.trigger?.reason==='EDITOR_REQUEST';
+    const isEditor=input.startsWith('Answer the explicit PairCoach editor request');
+    const context=isEditor?{}:JSON.parse(input.split('\\n')[1]);
     emit({type:'thread.started',thread_id:${JSON.stringify(thread)}});
     const decision=isEditor?{kind:'REPLY',text:'Check the bounds before indexing.'}:
       context.trigger?.reason==='CHAT'?{kind:'REPLY',text:'Distinct chat answer.'}:{kind:'SILENT',reason:'not a question'};
@@ -444,18 +515,13 @@ test('plain saves skip Codex, an explicit editor question produces a bubble, and
   assert.equal(live.getState().pendingPaths.length,0);assert.equal(await fs.readFile(path.join(f.rootPath,'main.py'),'utf8'),content);
   const first=await f.read();
   assert.equal(first.argv.includes('resume'),false);
-  assert.deepEqual(first.schema.required,['decision']);assert.deepEqual(first.schema.properties.decision.properties.kind,{const:'REPLY',type:'string'});
-  assert.equal(first.argv.includes('--ephemeral'),true);
+  assert.deepEqual(first.schema.required,['decision']);
+  assert.deepEqual(first.schema.properties.decision.anyOf.map((branch:any)=>branch.properties.kind.const).sort(),['EDIT','HINT','REPLY','SILENT']);
+  assert.equal(first.argv.includes('--ephemeral'),false);
   assert.deepEqual((await savedState()).nativeSessions,{});
-  const projection=JSON.parse(first.input.split('\n')[1]);
-  assert.deepEqual(Object.keys(projection.editorRequest).sort(),['documentVersion','intent','line','path','text']);
-  assert.equal(projection.applicationTurnRules,undefined);
-  assert.match(first.input.split('Application turn rules:')[1],/Tylko w tej turze/);
-  const keys=Object.keys(projection);
-  assert.deepEqual(keys.slice(0,7),['locale','taskMode','taskFilePath','reviewNotesPath','capabilities','documents','omittedPaths']);
-  assert.equal(first.input.split('Tylko w tej turze').length,2);
-  assert.equal(projection.editorRequest.intent,'HINT');
-  assert.equal(projection.editorRequest.text,'Please give me a brief hint.');
+  const projection=JSON.parse(first.input.split('\nRequest:\n')[1]);
+  assert.equal(projection.intent,'HINT');
+  assert.equal(projection.text,'Please give me a brief hint.');
   assert.equal(await live.sendChatMessage('Which line indexes the collection?'),true,live.getState().connectionError??undefined);
   await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.message,'Distinct chat answer.'));
   const second=await f.read();
@@ -464,14 +530,13 @@ test('plain saves skip Codex, an explicit editor question produces a bubble, and
   assert.deepEqual(second.schema.required,['decision','memoryNote']);
   assert.equal(second.schema.properties.decision.anyOf.some((branch:any)=>branch.properties.kind.const==='SILENT'),false);
   const instructions = (record: {argv:string[]}) => record.argv.find(arg=>arg.startsWith('developer_instructions='));
-  assert.equal(instructions(first),instructions(second));
-  assert.doesNotMatch(instructions(first)!,/Tylko w tej turze/);
+  assert.ok(instructions(first)!.length<instructions(second)!.length);
   assert.match(second.input,/Which line indexes the collection/);
   assert.equal(JSON.parse(second.input.split('\n')[1]).view.selectedText,'return');
 });
 
 for(const [label,decision,memory,reason] of [
-  ['SILENT editor',{kind:'SILENT',reason:'wrong'},false,'EDITOR_REQUEST'],
+  ['MUTE editor',{kind:'MUTE',durationSeconds:5,sourceUserMessageId:'fake'},false,'EDITOR_REQUEST'],
   ['memory from editor',{kind:'REPLY',text:'normal answer'},true,'EDITOR_REQUEST'],
   ['SILENT CHAT',{kind:'SILENT',reason:'wrong'},false,'CHAT'],
 ] as const)test('Codex rejects '+label+' even from a child that ignores its schema',async t=>{

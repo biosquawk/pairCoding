@@ -923,7 +923,10 @@ export class LiveBackend {
       ? { path: p.path, documentVersion: p.documentVersion, ...p.range } : null;
   }
   private applyCoachHint(p: ServerPayloads['COACH_HINT_BUBBLE']) {
-    if (p.path && !this.hasLiveCoachAnchor(p.path, p.documentVersion)) return;
+    if (p.path && !this.hasLiveCoachAnchor(p.path, p.documentVersion)) {
+      if (p.source === 'EDITOR_REQUEST') this.appendCoachText(p.id, p);
+      return;
+    }
     this.state.activeHintBubble = { id: p.id, path: p.path ?? this.state.activePath, documentVersion: p.documentVersion ?? 0,
       line: p.range?.startLine ?? 1, text: p.text.slice(0, 400), severity: p.severity, createdAt: Date.now() };
     // The editor request has a separate CHAT_REPLY, not a second chat entry from its bubble.
@@ -1450,6 +1453,7 @@ export class LiveBackend {
   private safeSend(type: string, payload: object) { try { this.send(type, payload); } catch (error) { this.fail(error); } }
   pauseTimer() { this.safeSend('TIMER_ACTION', { action: 'PAUSE', pauseOnHidden: null }); }
   resumeTimer() { this.safeSend('TIMER_ACTION', { action: 'RESUME', pauseOnHidden: null }); }
+  unmuteCoach() { this.safeSend('COACH_UNMUTE', {}); }
   setPauseOnHidden(enabled: boolean) { this.safeSend('TIMER_ACTION', { action: 'SET_HIDDEN_POLICY', pauseOnHidden: enabled }); }
   sendWindowState(presence: WindowPresence) {
     // Presence belongs to this page, not the old session snapshot. Retain updates

@@ -18,7 +18,7 @@ for(const consent of [true,false])test(`chat in READY session: consent=${consent
   fs.writeFileSync(path.join(root,'.paircoach/settings.json'),JSON.stringify({schemaVersion:2,taskMode:'IMPLEMENTATION',taskFilePath:'challenge.md',reviewNotesPath:'review.md',contextPatterns:['*.md'],runProfiles:[],aiConsent:consent}),{mode:0o600});
   let calls=0,answer:(value:unknown)=>void=()=>{};
   const app=createPairCoachServer({rootPath:root,port:0,enableCoach:true,runtimeEnvironment:{},runtimeArguments:['--runtime-config',path.join(root,'missing-runtime.json')],
-    coachProvider:{name:'controlled-chat',mode:'INJECTED',decide:async context=>{
+    coachProvider:{name:'controlled-chat',mode:'CODEX',decide:async context=>{
       calls++;assert.equal(context.trigger?.reason,'CHAT');
       return new Promise(resolve=>{answer=resolve;});
     }}});
@@ -29,11 +29,15 @@ for(const consent of [true,false])test(`chat in READY session: consent=${consent
   assert.equal(await client.sendChatMessage('jestes?'),true);
   if(!consent){await delay(50);assert.equal(calls,0);assert.equal(app.session.getSession().lifecycle,'READY');assert.equal(app.session.getSession().aiStatus,'OFF');return;}
   await until(()=>calls===1&&client.getState().aiStatus==='THINKING');
-  assert.equal(app.session.getSession().lifecycle,'RUNNING');
+  assert.equal(app.session.getSession().lifecycle,'READY');
   answer({kind:'REPLY',text:'Tak, jestem.'});
   await until(()=>client.getState().chatEntries.some(entry=>entry.sender==='COACH'&&entry.message==='Tak, jestem.'));
   assert.equal(calls,1,'starting chat does not also invoke a START analysis');
+  await client.startTimer();
   client.pauseTimer();await until(()=>app.session.getSession().timer.manualPaused);
   assert.equal(await client.sendChatMessage('Drugie pytanie podczas ręcznej pauzy'),true);
-  await delay(50);assert.equal(calls,1,'explicit manual pause is preserved');
+  await until(()=>calls===2);
+  answer({kind:'REPLY',text:'Także podczas pauzy.'});
+  await until(()=>client.getState().chatEntries.some(entry=>entry.message==='Także podczas pauzy.'));
+  assert.equal(app.session.getSession().timer.status,'PAUSED');
 });

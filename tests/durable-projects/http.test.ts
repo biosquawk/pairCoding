@@ -114,6 +114,9 @@ test('committed editor question survives another save and blur; inline hint stay
  await f.command('create',{directory:f.P,name:'Autosave help',locale:'en'});
  const projectFile=f.state.durableProject.projectFile;
  await f.exercise(f.A);
+ f.app.session.start(null,true);
+ const view=f.send('VIEW_CHANGED',{path:'main.js',documentVersion:1,cursor:null,selection:null});
+ assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===view)).payload.status,'OK');
  const ordinary='const items = []; // TODO?\n';
  const normal=await saveEdit(f,ordinary); assert.equal(normal.ack.payload.status,'OK');
  await until(()=>calls.some(c=>c.trigger?.reason==='EDIT'));
@@ -131,9 +134,6 @@ test('committed editor question survives another save and blur; inline hint stay
  const replay=await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===later.id&&m.payload.status==='DUPLICATE');
  assert.equal(replay.messageId,later.ack.messageId);
  assert.equal(calls.some(c=>c.editorRequest),false);
- const view=f.send('VIEW_CHANGED',{path:'other.js',documentVersion:1,cursor:{line:1,column:1},selection:null});
- assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===view)).payload.status,'OK');
- await presence(f,'FOCUSED');
  const reply=await f.wait(editReply);assert.ok(validateV2WireShape('ServerMessage',reply));
  assert.ok(reply.seq>later.ack.seq);
  assert.equal(reply.payload.path,'main.js');
@@ -143,7 +143,7 @@ test('committed editor question survives another save and blur; inline hint stay
  assert.deepEqual(editor.editorRequest,{path:'main.js',documentVersion:later.ack.payload.documentVersion,text:'Could you explain why lookup fails?',line:2,intent:'HINT'});
  assert.deepEqual(editor.messages,[]);
  assert.deepEqual(editor.allowedProposalKinds,[]);
- assert.equal(editor.view,null,'never attach another file selection to the request');
+ assert.equal(editor.view,null,'the save invalidated stale editor coordinates');
  assert.equal(editor.documents.find(d=>d.path==='main.js')?.content,content);
  assert.equal(f.frames.some(noWriteEffect),false);
  const selected=f.send('VIEW_CHANGED',{path:'other.js',documentVersion:1,cursor:{line:1,column:6},selection:{startLine:1,startColumn:1,endLine:1,endColumn:6}});
@@ -228,6 +228,73 @@ test('a committed Javadoc request edits the active Java test once through WriteG
  assert.equal(f.frames.some(editReply),false);
 });
 
+for(const mode of ['CODEX','INJECTED'] as const)test(`explicit ${mode} coach works with stopped or paused clock and reanchors an in-flight reply after blur and typing`,async t=>{
+ let reply!:(value:unknown)=>void;
+ let signal!:AbortSignal;
+ const calls:string[]=[];
+ const f=await fixture(t,{name:'controlled-coach',mode,async decide(context,s){
+  if(context.editorRequest){
+   calls.push(context.editorRequest.text);signal=s;
+   return new Promise(resolve=>{reply=resolve;});
+  }
+  const text=context.messages.at(-1)?.text;
+  calls.push(text??'unidentified');
+  if(text==='Mute.')return {kind:'MUTE',durationSeconds:null,sourceUserMessageId:context.trigger!.messageId};
+  if(text==='Fail this turn.')throw Error('test-provider-failure');
+  return {kind:'REPLY',text:'Explicit chat answered.'};
+ }});
+ await f.command('create',{directory:f.P,name:'Explicit help',locale:'en'});await f.exercise(f.A);
+ const view=f.send('VIEW_CHANGED',{path:'main.js',documentVersion:1,cursor:null,selection:null});
+ assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===view)).payload.status,'OK');
+ assert.equal(f.app.session.getSession().timer.status,'STOPPED');
+ await presence(f,'BLURRED');
+ const question='// AI: Explain why this lookup fails.';
+ await saveEdit(f,question+'\nconst a = 1;\n');
+ await until(()=>calls.length===1);
+ await presence(f,'FOCUSED');
+ assert.equal(signal.aborted,false);
+ await presence(f,'BLURRED');
+ const typed=await saveEdit(f,'\nconst b = 2;\n'+question+'\nconst a = 1;\n');
+ assert.equal(typed.ack.payload.status,'OK');
+ assert.equal(signal.aborted,false);
+ reply({kind:'REPLY',text:'Use a guard before reading the array.'});
+ const hint=await f.wait(editReply);
+ assert.equal(hint.payload.documentVersion,typed.ack.payload.documentVersion);
+ assert.equal(hint.payload.range.startLine,3);
+ assert.equal(calls.length,1);
+ const stopped=await f.chat('Question with stopped timer.');
+ await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.replyTo===stopped);
+ assert.equal(f.app.session.getSession().timer.status,'STOPPED');
+
+ f.app.session.start(null,true);f.app.session.timerAction('PAUSE');
+ const paused=await f.chat('Question with paused timer.');
+ await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.replyTo===paused);
+ assert.equal(f.app.session.getSession().timer.status,'PAUSED');
+ const failed=await f.chat('Fail this turn.');
+ await f.wait(m=>m.type==='ERROR'&&m.payload.code==='COACH_RESPONSE_REJECTED');
+ assert.equal(f.app.session.getSession().aiStatus,'FAILED');
+ const recovered=await f.chat('Try again.');
+ await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.replyTo===recovered);
+ assert.equal(f.app.session.getSession().aiStatus,'READY');
+ assert.ok(failed);
+
+ await f.chat('Mute.');
+ await until(()=>f.app.session.getSession().coachMode==='MUTED_MANUAL');
+ const unmute=f.send('COACH_UNMUTE',{});
+ assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===unmute)).payload.status,'OK');
+ const pausedEditor='// AI: How should I explain this?';
+ await saveEdit(f,pausedEditor+'\nconst a = 1;\n');
+ await until(()=>calls.includes(pausedEditor.slice(3)));
+ const away=f.send('VIEW_CHANGED',{path:'other.js',documentVersion:1,cursor:null,selection:null});
+ await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===away);
+ reply({kind:'REPLY',text:'Answer while viewing the other file.'});
+ const fallback=await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.source==='EDITOR_REQUEST');
+ assert.equal(fallback.payload.text,'Answer while viewing the other file.');
+ assert.ok(validateV2WireShape('ServerMessage',fallback));
+ assert.equal(f.app.session.getSession().timer.status,'PAUSED');
+ assert.equal(calls.filter(item=>item===question.slice(3)).length,1);
+});
+
 test('a code edit request cannot redirect its plan to a different file',async t=>{
  const f=await fixture(t,{name:'controlled',async decide(c){
   if(c.editorRequest?.intent!=='EDIT')return {kind:'SILENT',reason:'ordinary'};
@@ -301,6 +368,8 @@ test('focus refresh cannot publish a late editor reply, and same question can re
   return {kind:'REPLY',text:'Use the actual numerator.'};
  }});
  await f.command('create',{directory:f.P,name:'Focus refresh'});await f.exercise(f.A);
+ const view=f.send('VIEW_CHANGED',{path:'main.js',documentVersion:1,cursor:null,selection:null});
+ assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===view)).payload.status,'OK');
  const text='// Proszę o małą wskazówkę.\n';
  await saveEdit(f,text);
  await until(()=>signals.length===1);
@@ -339,7 +408,6 @@ for(const cut of ['veto','opt-out','switch','remove'] as const)test('committed r
 });
 
 for (const rejected of [
- {kind:'SILENT',reason:'wrong policy'},
  {kind:'PROPOSE',proposalKind:'FINISH_EXERCISE',questionText:'finish?',snapshotId:null,paths:[],resetTimer:false},
  {kind:'MUTE',durationSeconds:60,sourceUserMessageId:'fake'},
  {kind:'EDIT',purpose:'attempt',path:'main.js',documentVersion:2,workspaceVersion:1,

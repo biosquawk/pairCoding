@@ -29,17 +29,16 @@ export function coachStatusDetails(context: CoachStatusContext, ai: AiStatus, mo
     'Dostawca AI nie zwrócił prawidłowej odpowiedzi. Zadaj nowe pytanie; jeśli problem wraca, poproś operatora o sprawdzenie logowania i dostępności dostawcy.';
   const unavailable = blocking || (ai === 'FAILED' ? failure : null);
   const engine = unavailable || (ai === 'THINKING' ?
-    'AI analizuje bieżące zgłoszenie. Zmiana kodu lub fokusu przerywa analizę prośby z edytora. Odpowiedź na czacie może nadal dotrzeć.' :
+    'AI analizuje bieżące zgłoszenie. Możesz dalej pisać i przełączyć fokus. Automatyczny zapis wymaga zgodnej wersji pliku i aktywnego edytora.' :
     'Silnik AI może przyjąć zgłoszenie. Zadaj pytanie w czacie, aby sprawdzić odpowiedź dostawcy.');
   const coach = unavailable ||
     (context.lifecycle === 'FINISHED' ? 'Sesja została zakończona. Otwórz nowe ćwiczenie, aby skorzystać z trenera.' :
-    context.presence !== 'FOCUSED' || mode === 'MUTED_WINDOW_HIDDEN' ? 'Trener czeka na aktywne okno. Wróć do karty ćwiczenia.' :
-    timer === 'PAUSED' ? 'Czas został wstrzymany. Wznów czas, aby wznowić pracę trenera.' :
-    mode === 'MUTED_MANUAL' ? 'Trener jest ręcznie wyciszony. Poczekaj na koniec wyciszenia.' :
+    mode === 'MUTED_MANUAL' ? 'Trener jest ręcznie wyciszony. Użyj przycisku „Włącz trenera”.' :
+    context.presence === 'HIDDEN' || mode === 'MUTED_WINDOW_HIDDEN' ? 'Trener czeka na widoczne okno. Wróć do karty ćwiczenia.' :
+    timer === 'PAUSED' || timer === 'STOPPED' ? 'Zegar stoi. Trener odpowiada na jawne prośby w czacie i edytorze.' :
     mode === 'COOLDOWN_AFTER_VETO' ? 'Trener respektuje weto. Zadaj nowe pytanie, jeśli chcesz ponownie poprosić o pomoc.' :
     mode === 'INTERVENING' ? 'Trener pokazuje zmianę w edytorze. Poczekaj lub przerwij trenerowi, aby przejąć pisanie.' :
     mode === 'ACTIVE_WATCHING' ? 'Trener obserwuje aktywną sesję. Możesz zadać mu pytanie w czacie.' :
-    timer === 'STOPPED' ? 'Sesja jeszcze się nie rozpoczęła. Uruchom czas albo zadaj pytanie w czacie.' :
     'Trener nie ma aktywnej sesji w tej karcie. Wróć do aktywnej karty albo połącz ponownie.');
   return { engine: t(engine), coach: t(coach), off: !!blocking };
 }

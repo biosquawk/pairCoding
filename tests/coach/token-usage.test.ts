@@ -63,17 +63,18 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data',chunk=>input+=chunk);
 process.stdin.on('end',()=>{
   if(process.argv.includes('resume'))throw Error('Test expects a fresh thread');
-  const context=JSON.parse(input.startsWith('Project context JSON') ? input.split('\\n')[1] : input);
+  const editor=input.startsWith('Answer the explicit PairCoach editor request');
+  const context=editor ? {messages:[]} : JSON.parse(input.startsWith('Project context JSON') ? input.split('\\n')[1] : input);
   const activeMessage=context.messages.find(message=>message.messageId===context.trigger?.messageId);
   emit({type:'thread.started',thread_id:randomUUID()});
   emit({type:'turn.started'});
   setTimeout(()=>{
     const decision=activeMessage?.text==='Inspect edit history' && !context.fileHistory?.preview ?
       {kind:'HISTORY_READ', action:'UNDO', steps:1} : {kind:'REPLY',text:'Local fixture reply.'};
-    const text=JSON.stringify({decision,...(context.editorRequest ? {} : {memoryNote:''})});
+    const text=JSON.stringify({decision,...(editor ? {} : {memoryNote:''})});
     emit({type:'item.completed',item:{type:'agent_message',text}});
     emit({type:'turn.completed',usage: activeMessage?.text==='Missing usage' ? undefined : {
-      input_tokens: process.argv.includes('--ephemeral') ? 150 : 100, cached_input_tokens:64, output_tokens:7,
+      input_tokens: editor ? 150 : 100, cached_input_tokens:64, output_tokens:7,
     }});
   },300);
 });

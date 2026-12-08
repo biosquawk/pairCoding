@@ -17,7 +17,7 @@ function markup(extra:Partial<ClientState>={},showDetails=true){
 }
 test('paused task offers a real explicit resume control, separate READY provider explanation; rendering never resumes',()=>{
   const html=markup({sessionStatus:'PAUSED',coachMode:'MUTED_MANUAL'});
-  assert.match(html,/Trening i trener/);assert.match(html,/Wznów trening/);assert.match(html,/nie analizuje ani nie odpowiada podczas pauzy/);
+  assert.match(html,/Trening i trener/);assert.match(html,/Wznów trening/);assert.match(html,/Włącz trenera/);
   assert.match(html,/gotowy \(READY\), nie oznacza trwającej analizy/);assert.doesNotMatch(html,/Trener aktywny/);
   assert.match(markup({sessionStatus:'STOPPED',coachMode:'UNAVAILABLE'}),/Rozpocznij trening/);
   assert.match(markup({sessionStatus:'PAUSED',isOffline:true}),/disabled=""/);
@@ -25,7 +25,7 @@ test('paused task offers a real explicit resume control, separate READY provider
 test('coach status distinguishes real THINKING, active observation, manual mute, veto, no consent and failure',()=>{
   assert.match(markup({aiStatus:'THINKING'}),/Trener analizuje… \(THINKING\)/);
   assert.match(markup(),/Trener aktywny/);assert.doesNotMatch(markup(),/Wznów trening/);
-  assert.match(markup({coachMode:'MUTED_MANUAL'}),/nie wyłącza wyciszenia/);
+  assert.match(markup({coachMode:'MUTED_MANUAL'}),/Włącz trenera/);
   assert.match(markup({coachMode:'COOLDOWN_AFTER_VETO'}),/po wecie/);
   assert.match(markup({aiStatus:'FAILED',coachMode:'UNAVAILABLE'}),/awaria dostawcy AI/);
   assert.match(markup({aiStatus:'OFF',coachMode:'UNAVAILABLE'}),/wyłączony lub niedostępny/);
@@ -43,12 +43,12 @@ test('task omits coach/provider details and empty wrapper; chat retains both',()
   assert.equal(markup({},false),'','no padded/bordered empty section in Task');
   assert.match(markup({},true),/Trener aktywny/);
   assert.match(markup({},true),/gotowy \(READY\), nie oznacza trwającej analizy/);
-  assert.equal(markup({coachMode:'MUTED_MANUAL'},false),'','policy detail stays in Chat');
+  assert.match(markup({coachMode:'MUTED_MANUAL'},false),/Włącz trenera/);
   assert.equal(markup({aiStatus:'THINKING'},false),'','analysis detail stays in Chat');
 });
 test('task retains explicit resume/start, consent, offline/provider errors and run admission status',()=>{
   const paused=markup({sessionStatus:'PAUSED'},false);
-  assert.match(paused,/Wznów trening/);assert.match(paused,/Trening wstrzymany/);
+  assert.match(paused,/Wznów trening/);assert.match(paused,/Trener odpowiada na jawne prośby/);
   assert.doesNotMatch(paused,/Dostawca AI:|Trener aktywny/);
   assert.match(markup({sessionStatus:'STOPPED'},false),/Rozpocznij trening/);
   assert.match(markup({sessionStatus:'PAUSED',isOffline:true},false),/disabled=""/);

@@ -30,8 +30,10 @@ export function canRequestCoachFromEdit(editKind?: string): boolean {
   return editKind !== 'UNDO' && editKind !== 'REDO' && editKind !== 'RECOVERY';
 }
 
-function candidates(source: string, python: boolean): Map<string, SourceRequest> {
-  const result = new Map<string, SourceRequest>();
+const normalizedComment = (text: string) => text.normalize('NFC').trim().replace(/\s+/gu, ' ');
+
+function candidates(source: string, python: boolean): SourceRequest[] {
+  const result: SourceRequest[] = [];
   // Walk each delimited span once. Backslash escapes inside literals cannot
   // start a second request; don't interpret operators such as ?: as questions.
   const tokens = python
@@ -57,9 +59,10 @@ function candidates(source: string, python: boolean): Map<string, SourceRequest>
       const comment = write && commentAction.test(text);
       const edit = write && editAction.test(text) && (topic.test(text) || editTarget.test(text));
       const presence = (lineComment || block) && presenceQuestion.test(text);
-      if (fullSolution || javadoc || comment || edit || presence || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
+      const addressed = (lineComment || block) && /^ai\s*:\s*\S/iu.test(text);
+      if (addressed || fullSolution || javadoc || comment || edit || presence || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
         const intent = fullSolution || javadoc ? 'EDIT' : comment ? 'COMMENT' : edit ? 'EDIT' : 'HINT';
-        result.set(text, { text, line: tokenLine + (intent === 'COMMENT' && block ? lines.length - 1 : offset), intent,
+        result.push({ text, line: tokenLine + (intent === 'COMMENT' && block ? lines.length - 1 : offset), intent,
           ...(fullSolution ? { fullSolution: true } : {}) });
       }
     }
@@ -70,12 +73,16 @@ function candidates(source: string, python: boolean): Map<string, SourceRequest>
 export function committedEditorRequest(before: string, after: string, previous: string | undefined,
   python: boolean): SourceRequest | undefined {
   const current = candidates(after, python);
-  if (!current.size) return;
-  const old = candidates(before, python);
-  const added = [...current.values()].filter(request => !old.has(request.text)).at(-1);
-  return added ?? (previous ? current.get(previous) : undefined);
+  if (!current.length) return;
+  const old = new Set(candidates(before, python).map(request => normalizedComment(request.text)));
+  const added = current.filter(request => !old.has(normalizedComment(request.text))).at(-1);
+  return added ?? (previous ? editorRequestMatches(after, previous, python).at(-1) : undefined);
 }
 
+export function editorRequestMatches(source: string, text: string, python: boolean): SourceRequest[] {
+  const key = normalizedComment(text);
+  return candidates(source, python).filter(request => normalizedComment(request.text) === key);
+}
 export function commentInsertion(source: string, request: SourceRequest, python: boolean, text: string) {
   let body = text.trim().replace(/^(?:\/\/|#)\s*/, '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
     .replace(/\\(?=u+[0-9a-f]{4})/gi, '⧵').trim();

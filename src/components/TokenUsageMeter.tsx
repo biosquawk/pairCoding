@@ -22,8 +22,15 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
   const pending = usage?.session.pending ?? 0;
   const missing = usage?.session.unmeasured ?? 0;
   const lowerBound = pending > 0 || missing > 0 || usage?.storageError;
-  const total = usage?.session.totalTokens ?? (projectName && !exerciseOpen && !offline ? 0 : null);
-  const caption = (f: Intl.NumberFormat) => total === null ? '—' : (lowerBound ? '≥ ' : '') + f.format(total);
+  const session = usage?.session;
+  const empty = !!projectName && !exerciseOpen && !offline;
+  const cached = session ? session.cachedInputTokens : empty ? 0 : null;
+  const fresh = session && session.inputTokens !== null && cached !== null && session.outputTokens !== null
+    ? session.inputTokens - cached + session.outputTokens : empty ? 0 : null;
+  const caption = (f: Intl.NumberFormat) => {
+    const show = (count: number | null) => count === null ? '—' : (lowerBound ? '≥ ' : '') + f.format(count);
+    return show(fresh) + ' ' + text('świeże', 'uncached') + ' · ' + show(cached) + ' ' + text('cache', 'cached');
+  };
   const inFlight = usage?.recent.find(call=>call.status === 'PENDING');
   const callLabel = (reason: TokenUsageReason) => text(...reasons[reason]);
   const status = pending > 0 && inFlight ? text('W toku', 'In progress')+' · '+callLabel(inFlight.reason) : '';

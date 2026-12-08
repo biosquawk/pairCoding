@@ -46,18 +46,18 @@ test('safe status copy distinguishes provider setup/failure and actual coach blo
   setUiLocale('en');
   try {
     assert.match(details('OFF').engine,/No AI provider is configured/);
-    assert.match(details('THINKING').engine,/Editing the code or moving focus away cancels editor analysis. A chat reply can still arrive/);
+    assert.match(details('THINKING').engine,/keep typing or change focus/);
     assert.match(details('FAILED',{reason:'PROVIDER_UNAVAILABLE'}).engine,/executable is unavailable/);
     assert.match(details('FAILED',{reason:'PROVIDER_FAILURE'}).coach,/check sign-in/);
     assert.match(details('READY',{offline:true}).engine,/Reconnect/);
     assert.match(details('READY',{offline:true,leaseConflict:true}).coach,/Another tab owns the session lease/);
-    assert.match(details('READY',{presence:'BLURRED'},'ACTIVE_WATCHING').coach,/active window/);
-    assert.match(details('READY',{},'MUTED_MANUAL','PAUSED').coach,/Resume the timer/);
+    assert.match(details('READY',{presence:'BLURRED'},'ACTIVE_WATCHING').coach,/watching/);
+    assert.match(details('READY',{},'MUTED_MANUAL','PAUSED').coach,/Choose Unmute coach/);
     assert.match(details('READY',{},'MUTED_MANUAL').coach,/manually muted/);
     assert.match(details('READY',{},'COOLDOWN_AFTER_VETO').coach,/respecting a veto/);
     assert.match(details('READY',{lifecycle:'FINISHED'},'UNAVAILABLE','STOPPED').coach,/ended/);
-    assert.match(details('READY',{},'UNAVAILABLE','STOPPED').coach,/has not started/);
+    assert.match(details('READY',{},'UNAVAILABLE','STOPPED').coach,/answer explicit chat and editor requests/);
     setUiLocale('pl');
-    assert.match(details('THINKING').engine,/Odpowiedź na czacie może nadal dotrzeć/);
+    assert.match(details('THINKING').engine,/Możesz dalej pisać i przełączyć fokus/);
   } finally { setUiLocale('pl'); }
 });

@@ -51,6 +51,7 @@ interface HeaderBarProps {
   aiStatus: AiStatus;
   coachStatusContext?: CoachStatusContext;
   onOpenCoachSettings?: () => void;
+  onUnmuteCoach?: () => void;
   tokenMeter?: Omit<React.ComponentProps<typeof TokenUsageMeter>, 'locale'>;
   sessionStatus: SessionStatus;
   elapsedMs: number;
@@ -80,7 +81,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   writeOwner,
   coachMode,
   aiStatus,
-  coachStatusContext, onOpenCoachSettings, tokenMeter,
+  coachStatusContext, onOpenCoachSettings, onUnmuteCoach, tokenMeter,
   sessionStatus,
   elapsedMs,
   limitMs,
@@ -202,6 +203,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               </CoachStatusBadge>
               {onOpenCoachSettings && <button type="button" onClick={onOpenCoachSettings}
                 className="px-2 py-1 text-xs underline rounded focus-visible:outline focus-visible:outline-2">{t("Ustawienia AI")}</button>}
+            {coachMode === 'MUTED_MANUAL' && onUnmuteCoach && <button type="button" onClick={onUnmuteCoach} disabled={coachStatusContext?.offline}
+              className="px-2 py-1 text-xs underline rounded">{t("Włącz trenera")}</button>}
             </div>
 
             {/* Emergency Veto Button */}

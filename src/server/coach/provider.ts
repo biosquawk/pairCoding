@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { serializeCoachContext, type CoachContext } from './context';
 import { coachTokenReason, geminiTokenUsage, type ModelBudget } from './ModelBudget';
 import { CodexCoachProvider, type NativeCoachSessions } from './CodexProvider';
+import { DEFAULT_CONFIG_PATH } from './codexConfig';
 import { coachResponseSchema } from './schema';
 import { APPLICATION_TURN_POLICY, COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, coachLocaleInstruction, coachTurnRules, SPRINT_COACH_RULES } from './prompt';
 
@@ -8,6 +10,7 @@ export interface CoachProvider {
   readonly name: string;
   readonly mode?: 'GEMINI' | 'CODEX' | 'LOCAL_FALLBACK' | 'INJECTED';
   locallyAvailable?(): boolean;
+  resetEditorThread?(): void;
   decide(context: Readonly<CoachContext>, signal: AbortSignal): Promise<unknown>;
   generateReport?(facts: unknown, systemPrompt: string, signal: AbortSignal, locale?: 'pl' | 'en'): Promise<string>;
 }
@@ -54,14 +57,27 @@ export class GeminiCoachProvider implements CoachProvider {
   }
 }
 
+export function selectedCoachProvider(env: NodeJS.ProcessEnv = process.env): 'codex' | 'gemini' | 'off' | 'invalid' {
+  const selected=env.PAIRCOACH_COACH_PROVIDER?.trim().toLowerCase();
+  if (selected) return selected === 'codex' || selected === 'gemini' || selected === 'off' ? selected : 'invalid';
+  try {
+    const config: unknown = JSON.parse(readFileSync(env.PAIRCOACH_CONFIG || DEFAULT_CONFIG_PATH, 'utf8').replace(/^\uFEFF/, ''));
+    if (config && typeof config === 'object' && Object.hasOwn(config, 'codex')) return 'codex';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'invalid';
+  }
+  return env.GEMINI_API_KEY ? 'gemini' : 'off';
+}
+
 export function defaultCoachProvider(nativeSessions?:NativeCoachSessions, budget?: ModelBudget): CoachProvider {
-  const selected=process.env.PAIRCOACH_COACH_PROVIDER?.trim().toLowerCase();
+  const selected=selectedCoachProvider();
   if (selected === 'codex') {
     try { return new CodexCoachProvider(undefined, undefined, undefined, undefined, nativeSessions, budget); }
     catch { return unavailableProvider('CODEX'); } // Never substitute a different provider.
   }
-  if (selected && selected !== 'gemini') return unavailableProvider();
-  return process.env.GEMINI_API_KEY ? new GeminiCoachProvider(process.env.GEMINI_API_KEY, undefined, budget) : new LocalFallbackProvider();
+  if (selected === 'invalid') return unavailableProvider();
+  return selected === 'gemini' && process.env.GEMINI_API_KEY ?
+    new GeminiCoachProvider(process.env.GEMINI_API_KEY, undefined, budget) : new LocalFallbackProvider();
 }
 
 function unavailableProvider(mode?: 'CODEX'): CoachProvider {

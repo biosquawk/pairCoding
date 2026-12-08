@@ -31,6 +31,8 @@ for (const paused of [false,true]) test(`restored RUNNING chat preserves manual 
   await until(()=>app.session.leaseClientId!==null);
   assert.equal(app.session.getSession().timer.manualPaused,paused);
   assert.equal(await client.sendChatMessage('Question after reopen'),true);
-  if(paused){await delay(150);assert.equal(calls,0);assert.equal(app.session.getSession().timer.manualPaused,true);assert.equal(app.session.getSession().timer.status,'PAUSED');}
-  else {await until(()=>client.getState().chatEntries.some(entry=>entry.sender==='COACH'&&entry.message==='Restored reply'));assert.equal(calls,1);assert.equal(app.session.getSession().timer.status,'RUNNING');}
+  await until(()=>client.getState().chatEntries.some(entry=>entry.sender==='COACH'&&entry.message==='Restored reply'));
+  assert.equal(calls,1);
+  assert.equal(app.session.getSession().timer.manualPaused,paused);
+  assert.equal(app.session.getSession().timer.status,paused?'PAUSED':'RUNNING');
 });
