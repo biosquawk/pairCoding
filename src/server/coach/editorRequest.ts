@@ -5,7 +5,7 @@ const topic = /(?:^|[^\p{L}])(?:komentarz\p{L}*|comment\p{L}*|lini\p{L}*|line|dl
 const polite = /(?:^|[\s,:.!?])(?:czy (?:możesz|mozesz|mógłbyś|moglbys|mogłabyś|moglabys) (?:wyja[sś]ni[ćc]|wyt[łl]umaczy[ćc]|podpowiedzie[ćc]|pokaza[ćc]|pom[oó]c|(?:do|na)pisa[ćc]|doda[ćc])|prosz[ęe] o (?:\p{L}+ )?(?:wskaz[oó]wk[ęe]|pomoc|podpowied[źz]|wyja[sś]nienie|obja[sś]nienie)|please (?:give|offer) (?:me )?a (?:\p{L}+ )?hint)(?=\s|[,.!?]|$)/iu;
 const question = /(?:^|[\s,:.!?])(?:(?:co (?:mam zrobi[ćc]|dalej)|jak (?:mam|mog[ęe]|to|dzia[łl]a|\p{L}{2,}ć)|dlaczego),?|how (?:do i|can i|should i|does|would)|what (?:should i|do i|is the next)|why (?:does|is|did))\s+[^?]+\?/iu;
 const nextStep = /^(?:co (?:\p{L}{2,}[ćc] )?dalej(?:,?\s+[^?]+)?|what(?:'s| is) next)\s*\?+$/iu;
-const presenceQuestion = /(?:^|\s)(?:jeste[śs](?:\s+tam)?\s*\?+|daj zna[ćc],?\s+[żz]e jeste[śs](?!\p{L}))/iu;
+const presenceQuestion = /(?:^|\s)(?:(?:jeste[śs](?:\s+tam)?|are\s+you\s+(?:still\s+)?(?:there|here))\s*\?+|daj zna[ćc],?\s+[żz]e jeste[śs](?!\p{L}))/iu;
 const commentAction = /(?:^|[\s,:.!?])(?:napisz|dopisz|dodaj|wstaw|umieść|write|add|insert)\s+(?:(?:mi|proszę|krótk\p{L}*|zwięz\p{L}*|jeden|tu|tutaj|poni[żz]ej|powy[żz]ej|w kodzie|me|a|an|one|short|brief|new|here|below|above)\s+){0,4}(?:komentarz|comment)(?![\p{L}])/iu;
 const editAction = /(?:^|[\s,:.!?])(?:(?:zmie[ńn]|popraw|zamie[ńn]|uzupełnij|przepisz|zaimplementuj|change|fix|replace|rewrite|implement)\s|(?:napisz|dopisz|dodaj|wstaw|write|add|insert)\s+(?:(?:mi|proszę|a|an|the|new)\s+){0,3}(?:kod|metod[ęe]|funkcj[ęe]|warunek|code|method|function|condition)(?!\p{L}))/iu;
 const editTarget = /(?:^|[^\p{L}])(?:operator\p{L}*|return|warun\p{L}*|zmienn\p{L}*|nazw\p{L}*|condition|variable|comparison|identifier)(?!\p{L})/iu;

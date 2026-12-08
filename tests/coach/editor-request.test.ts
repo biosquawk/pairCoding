@@ -91,12 +91,15 @@ test('location before the word comment still requests a write in the editor', ()
 
 test('a newly added presence question in an existing comment requests a hint', () => {
   const before = '// Drzewo Fenwicka przechowuje liczniki.';
-  for (const text of ['jesteś?', 'jestes?? daj znac ze jestes AI']) {
+  for (const text of ['jesteś?', 'jestes?? daj znac ze jestes AI', 'are you there?', 'Are you still there?']) {
     const after = before + ' ' + text;
     assert.equal(committedEditorRequest(before, after, undefined, false)?.intent, 'HINT');
     assert.equal(committedEditorRequest(after, after + '\nint size = 0;', undefined, false), undefined);
   }
   assert.equal(committedEditorRequest('', 'String label = "Jesteś?";', undefined, false), undefined);
+  assert.deepEqual(committedEditorRequest('', '//are you there?\nclass ArrayProcessorTest {}', undefined, false),
+    { text: 'are you there?', line: 1, intent: 'HINT' });
+  assert.equal(committedEditorRequest('', 'String label = "Are you there?";', undefined, false), undefined);
 });
 
 test('Javadoc commands request an edit, including TODO and a leading presence question', () => {

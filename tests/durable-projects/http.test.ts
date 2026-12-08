@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 import {createPairCoachServer} from '../../src/server/http';
 import type {CoachProvider} from '../../src/server/CoachAdapter';
 import {validateV2WireShape} from '../../src/shared/validation-v2';
-const settings={schemaVersion:2,taskFilePath:'challenge.md',taskMode:'IMPLEMENTATION',reviewNotesPath:'review.md',aiConsent:true,contextPatterns:['**/*.js','**/*.md'],runProfiles:[]};
+const settings={schemaVersion:2,taskFilePath:'challenge.md',taskMode:'IMPLEMENTATION',reviewNotesPath:'review.md',aiConsent:true,contextPatterns:['**/*.js','**/*.md','**/*.java'],runProfiles:[]};
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 async function fixture(t:TestContext,provider?:CoachProvider) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'durable-http-')),P=path.join(root,'P'),Q=path.join(root,'Q'),A=path.join(root,'A'),B=path.join(root,'B');
@@ -309,6 +309,35 @@ test('a code edit request cannot redirect its plan to a different file',async t=
  await f.wait(m=>m.type==='ERROR'&&m.payload.code==='COACH_RESPONSE_REJECTED');
  assert.equal(f.frames.some(noWriteEffect),false);
  assert.equal(fs.readFileSync(path.join(f.A,'other.js'),'utf8'),"const other = 'A';\n");
+});
+
+test('a bare English presence question in a Java test file reaches the coach once',async t=>{
+ const java='src/test/java/demo/ArrayProcessorTest.java';
+ const original='package demo;\n\nclass ArrayProcessorTest {}\n';
+ const asked=original.replace('class ArrayProcessorTest','//are you there?\nclass ArrayProcessorTest');
+ const calls:Parameters<CoachProvider['decide']>[0][]=[];
+ const f=await fixture(t,{name:'presence-probe',mode:'CODEX',async decide(context){
+  calls.push(context);
+  return {kind:'REPLY',text:'Yes, I’m here.'};
+ }});
+ fs.mkdirSync(path.dirname(path.join(f.A,java)),{recursive:true});
+ fs.writeFileSync(path.join(f.A,java),original);
+ await f.command('create',{directory:f.P,name:'Presence test',locale:'en'});
+ await f.exercise(f.A);
+ const view=f.send('VIEW_CHANGED',{path:java,documentVersion:1,cursor:null,selection:null});
+ await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===view&&m.payload.status==='OK');
+ assert.equal(f.app.session.getSession().timer.status,'STOPPED');
+ assert.equal((await saveEdit(f,asked,java)).ack.payload.status,'OK');
+ const hint=await f.wait(editReply);
+ const chat=await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.source==='EDITOR_REQUEST');
+ assert.equal(hint.payload.path,java);
+ assert.equal(hint.payload.range.startLine,3);
+ assert.equal(hint.payload.text,chat.payload.text);
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].editorRequest?.text,'are you there?');
+ assert.equal(calls[0].editorRequest?.intent,'HINT');
+ assert.equal(f.frames.some(noWriteEffect),false);
+ assert.equal(fs.readFileSync(path.join(f.A,java),'utf8'),asked);
 });
 
 test('a stale explicit edit shares the proposed code in chat without writing',async t=>{
