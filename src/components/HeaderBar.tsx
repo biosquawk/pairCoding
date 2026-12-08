@@ -54,6 +54,7 @@ interface HeaderBarProps {
   onOpenCoachSettings?: () => void;
   onUnmuteCoach?: () => void;
   coachModelTier?: CoachModelTier;
+  coachModelPending?: boolean;
   onCoachModelTier?: (tier: CoachModelTier) => void;
   tokenMeter?: Omit<React.ComponentProps<typeof TokenUsageMeter>, 'locale'>;
   sessionStatus: SessionStatus;
@@ -84,7 +85,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   writeOwner,
   coachMode,
   aiStatus,
-  coachStatusContext, onOpenCoachSettings, onUnmuteCoach, coachModelTier, onCoachModelTier, tokenMeter,
+  coachStatusContext, onOpenCoachSettings, onUnmuteCoach, coachModelTier, coachModelPending, onCoachModelTier, tokenMeter,
   sessionStatus,
   elapsedMs,
   limitMs,
@@ -203,11 +204,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 className="text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 inline-flex items-center gap-1 focus-visible:outline focus-visible:outline-2">
                 <Sparkles aria-hidden="true" className={`w-3 h-3 ${visibleAiStatus === 'THINKING' ? 'text-amber-400 animate-spin' : 'text-zinc-500'}`} />
                 <span className="font-mono text-[10px]">AI: {stateText(visibleAiStatus)}</span>
+                {visibleAiStatus === 'FAILED' && coachStatusContext?.diagnostic &&
+                  <span className="hidden max-w-36 truncate xl:inline">{coachStatusContext.diagnostic.code}</span>}
               </CoachStatusBadge>
-              {onCoachModelTier && <select aria-label={locale === 'en' ? 'Coach model' : 'Model trenera'}
-                value={coachModelTier ?? 'auto'} disabled={coachStatusContext?.offline}
+              {onCoachModelTier && <select aria-label={t('Model trenera', {}, locale)}
+                value={coachModelTier ?? 'auto'} disabled={coachStatusContext?.offline || coachModelPending}
                 onChange={event => {
-                  if (isCoachModelTier(event.target.value)) onCoachModelTier(event.target.value);
+                  const tier = event.target.value;
+                  if (isCoachModelTier(tier)) onCoachModelTier(tier);
                 }} className="rounded border border-zinc-800 bg-zinc-900 px-1 text-[11px]">
                 {coachModelTiers.map(tier => <option key={tier} value={tier}>{tier[0].toUpperCase()+tier.slice(1)}</option>)}
               </select>}

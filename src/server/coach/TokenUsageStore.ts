@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { emptyTokenTotals, type TokenUsageCall, type TokenUsageTotals, type TokenUsageView } from '../../shared/token-usage';
+import { emptyTokenTotals, estimateTokenCredits, type TokenUsageCall, type TokenUsageTotals, type TokenUsageView } from '../../shared/token-usage';
 import { validateTokenUsageCall } from '../../shared/validation-v2';
 import { JournalLease } from '../runtime-coordinator/JournalLease';
 import { createRecord, readRecord, replaceRecord } from '../runtime-coordinator/storage';
@@ -10,13 +10,6 @@ type Entry = TokenUsageCall & { measurementId: string; owner: string };
 type State = { version: 1; projectId: string; startedAt: string; revision: number; entries: Entry[] };
 const maxBytes = 8 * 1024 * 1024;
 const validId = (value: unknown) => typeof value === 'string' && /^[a-z0-9-]{36}$/i.test(value);
-
-// Standard input/output rates from https://learn.chatgpt.com/docs/pricing.
-// The estimate applies the requested MVN 10% cache weight, not a billing receipt.
-const inputOutputRates: Record<string, readonly [number, number]> = {
-  'gpt-6.1-sol': [50, 250], 'gpt-6.1-terra': [25, 125], 'gpt-6-luna': [2.5, 12.5],
-  'gpt-5.6-sol': [100, 500], 'gpt-5.6-terra': [50, 300], 'gpt-5.6-luna': [5, 30],
-};
 
 function sum(entries: Entry[]): TokenUsageTotals {
   const totals = { ...emptyTokenTotals(), reasoningTokens: 0, missingCacheCalls: 0,
@@ -28,11 +21,9 @@ function sum(entries: Entry[]): TokenUsageTotals {
     const counts = entry.counts;
     if (counts?.cachedInputTokens == null) totals.missingCacheCalls++;
     if (counts?.reasoningTokens == null) totals.missingReasoningCalls++;
-    const rate = entry.provider === 'CODEX' ? inputOutputRates[entry.model] : undefined;
-    if (!counts || !rate || counts.inputTokens === null || counts.cachedInputTokens === null || counts.outputTokens === null)
-      totals.missingCreditCalls++;
-    else totals.estimatedCredits += ((counts.inputTokens - counts.cachedInputTokens + 0.1 * counts.cachedInputTokens) * rate[0] +
-      counts.outputTokens * rate[1]) / 1_000_000;
+    const credits = estimateTokenCredits(entry);
+    if (credits === undefined) totals.missingCreditCalls++;
+    else totals.estimatedCredits += credits;
     if (!counts) continue;
     totals.totalTokens += counts.totalTokens;
     for (const key of ['inputTokens', 'cachedInputTokens', 'outputTokens'] as const) {

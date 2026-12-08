@@ -1,5 +1,6 @@
 import { useId } from 'react';
-import type { TokenCounts, TokenUsageReason, TokenUsageView } from '../shared/token-usage';
+import { estimateTokenCredits, type TokenCounts, type TokenUsageReason, type TokenUsageView } from '../shared/token-usage';
+import { t } from '../i18n';
 
 const reasons: Record<TokenUsageReason, [string, string]> = {
   CHAT: ['Czat', 'Chat'], EDITOR: ['Prośba w edytorze', 'Editor request'],
@@ -21,15 +22,22 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
   const label = text('Tokeny sesji', 'Session tokens');
   const pending = usage?.session.pending ?? 0;
   const missing = usage?.session.unmeasured ?? 0;
-  const lowerBound = pending > 0 || missing > 0 || !!usage?.session.missingCacheCalls || usage?.storageError;
   const session = usage?.session;
   const empty = !!projectName && !exerciseOpen && !offline;
-  const cached = session ? session.cachedInputTokens : empty ? 0 : null;
-  const fresh = session && session.inputTokens !== null && cached !== null && session.outputTokens !== null
-    ? (session.freshInputTokens ?? session.inputTokens - cached) + session.outputTokens : empty ? 0 : null;
+  const subtotal = session?.observedSubtotal;
+  const lowerBound = pending > 0 || missing > 0 || !!session?.missingCacheCalls ||
+    session?.cachedInputTokens === null || usage?.storageError;
+  const cached = session ? (subtotal?.cachedInputTokens ?? session.cachedInputTokens ?? 0) : empty ? 0 : null;
+  const input = subtotal?.inputTokens ?? session?.inputTokens;
+  const output = subtotal?.outputTokens ?? session?.outputTokens ?? 0;
+  // With incomplete cache counts use the known fresh subtotal when available.
+  const freshInput = session?.freshInputTokens ?? Math.max(0, (input ?? 0) - (cached ?? 0));
+  const fresh = session ? freshInput + output : empty ? 0 : null;
+  const credits = new Intl.NumberFormat(localeTag, { maximumFractionDigits: 4 });
+  const creditLabel = t('Szacowane kredyty', {}, locale);
   const caption = (f: Intl.NumberFormat) => {
     const show = (count: number | null) => count === null ? '—' : (lowerBound ? '≥ ' : '') + f.format(count);
-    return show(fresh) + ' ' + text('świeże', 'uncached') + ' · ' + show(cached) + ' ' + text('cache', 'cached');
+    return show(fresh) + ' ' + t('świeże + wyjście', {}, locale) + ' · ' + show(cached) + ' ' + text('cache', 'cached');
   };
   const inFlight = usage?.recent.find(call=>call.status === 'PENDING');
   const callLabel = (reason: TokenUsageReason) => text(...reasons[reason]);
@@ -38,7 +46,7 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
   function breakdown(counts: TokenCounts, freshInput?: number) {
     const uncached = freshInput ?? (counts.inputTokens === null || counts.cachedInputTokens === null ? null : counts.inputTokens - counts.cachedInputTokens);
     return text('Wejście', 'Input')+' '+format(counts.inputTokens)+' · '+text('z cache', 'cached')+' '+format(counts.cachedInputTokens)+
-      ' · '+text('poza cache', 'uncached')+' '+format(uncached)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens)+
+      ' · '+t('świeże wejście', {}, locale)+' '+format(uncached)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens)+
       ' · '+text('w tym rozumowanie', 'including reasoning')+' '+format(counts.reasoningTokens ?? null);
   }
   return <>
@@ -69,17 +77,21 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
             <p className="text-zinc-400">{breakdown(total, total.freshInputTokens)}</p>
             {!!total.missingCacheCalls && <p>{text('Wywołania bez danych o cache', 'Calls missing cache counts')} {format(total.missingCacheCalls)}</p>}
             {!!total.missingReasoningCalls && <p>{text('Wywołania bez danych o rozumowaniu', 'Calls missing reasoning counts')} {format(total.missingReasoningCalls)}</p>}
-            {total.estimatedCredits !== undefined && <p>{text('Szacowane kredyty', 'Estimated credits')}{' '}
-              {!!total.missingCreditCalls && '≥ '}{new Intl.NumberFormat(localeTag, { maximumFractionDigits: 4 }).format(total.estimatedCredits)}</p>}
+            {total.estimatedCredits !== undefined && <p>{creditLabel}{' '}
+              {!!total.missingCreditCalls && '≥ '}{credits.format(total.estimatedCredits)}</p>}
           </div>)}
         {usage.recent.length>0 && <div>
           <h3 className="font-semibold">{text('Ostatnie wywołania w projekcie','Recent project calls')}</h3>
           <ol className="mt-1 space-y-2">
-            {usage.recent.map(call=><li key={call.callId}>
-              <p>{time.format(new Date(call.startedAt))} · {callLabel(call.reason)} · {call.provider} {call.model}</p>
-              <p className="text-zinc-400">{call.counts ? '+'+format(call.counts.totalTokens)+' · '+breakdown(call.counts) :
-                call.status==='PENDING' ? text('W toku','In progress') : text('Bez pomiaru','Unmeasured')}</p>
-            </li>)}
+            {usage.recent.map(call=>{
+              const estimate = estimateTokenCredits(call);
+              return <li key={call.callId}>
+                <p>{time.format(new Date(call.startedAt))} · {callLabel(call.reason)} · {call.provider} {call.model}</p>
+                <p className="text-zinc-400">{call.counts ? '+'+format(call.counts.totalTokens)+' · '+breakdown(call.counts) :
+                  call.status==='PENDING' ? text('W toku','In progress') : text('Bez pomiaru','Unmeasured')}</p>
+                <p className="text-zinc-400">{creditLabel} {estimate === undefined ? '—' : credits.format(estimate)}</p>
+              </li>;
+            })}
           </ol>
         </div>}
       </div>}

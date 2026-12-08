@@ -2,6 +2,11 @@
   "codex": {
     "tier": "auto",
     "model": "gpt-6.1-terra",
+    "models": {
+      "luna": "gpt-6-luna",
+      "terra": "gpt-6.1-terra",
+      "sol": "gpt-6.1-sol"
+    },
     "reasoning_effort": "low"
   },
   "character": "default"

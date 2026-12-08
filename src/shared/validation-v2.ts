@@ -1,3 +1,4 @@
+import type { DurableProjectState } from './durable-project';
 /** Strict bounded structural validation, non-mutating. This NEVER grants authentication/freshness/ACK authority. */
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
@@ -205,10 +206,17 @@ export function validateV2Request(name: V2RequestName, value: unknown): boolean 
   return false;
 }
 /** Full future transport shape; per-message semantics still use the guards above plus existing state machine. */
-export function validateV2WireShape(kind: 'ClientMessage' | 'ServerMessage' | 'Project' | 'SessionBundle' | 'ReconcileMutationRequest' | 'MutationOutcome', value: unknown): boolean {
+export function validateV2WireShape(kind: 'ClientMessage' | 'ServerMessage' | 'Project' | 'SessionBundle' | 'DurableProjectState' | 'ReconcileMutationRequest' | 'MutationOutcome', value: unknown): boolean {
   let validate=requests.get(kind);
   if(!validate) { validate=protocol.compile({ $ref:`v2#/$defs/${kind}` }); requests.set(kind,validate); }
   try { return plainJSON(value) && bytes(value) <= 8*1024*1024 && Boolean(validate(value)); } catch { return false; }
+}
+
+export function validateDurableProjectState(value: unknown): value is DurableProjectState {
+  if (!validateV2WireShape('DurableProjectState', value)) return false;
+  const { coachModelTier, durableProject } = value as DurableProjectState;
+  const persisted = durableProject?.coachModelTier;
+  return coachModelTier === undefined || persisted === undefined || coachModelTier === persisted;
 }
 
 const mutationValid = (mutation: MutationIdentity): boolean => mutation.kind === 'RUN' ? validateRunRequestV2(mutation.request) : validateUpdateSettingsRequestV2(mutation.request);

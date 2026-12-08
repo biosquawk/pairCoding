@@ -1,3 +1,4 @@
+import { isCoachModelTier, type CoachModelTier } from '../shared/coachModel';
 import fs from 'node:fs';
 import {validSprint,currentAttempt,type SprintState} from '../shared/sprint';
 import path from 'node:path';
@@ -37,13 +38,13 @@ export class DurableProjectStore {
   readonly desk: string;
   readonly directory: string;
   private readonly file: string;
-  private readonly manifestBytes: Buffer;
+  private manifestBytes: Buffer;
   private lease: JournalLease;
   private digest: string;
   private state: State;
   private closed = false;
   private nativeBusy=new Set<string>();
-  private constructor(readonly projectFile: string, private readonly manifest: {schemaVersion: 1; id: string; name: string}, create: boolean, locale: Locale) {
+  private constructor(readonly projectFile: string, private manifest: {schemaVersion: 1; id: string; name: string; coachModelTier?: CoachModelTier}, create: boolean, locale: Locale) {
     this.directory = path.dirname(projectFile);
     canonicalDirectory(this.directory);
     this.manifestBytes = readRecord(projectFile, 16384)!;
@@ -91,7 +92,8 @@ export class DurableProjectStore {
     try {const bytes=readRecord(file,16384)!;m=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(bytes));}
     catch {throw new TransportError(400,'PROJECT_FILE_UNAVAILABLE','Cannot read the selected project file. Select a safe existing .paircoding.json file; the current project was preserved.');}
     if (!m || m.schemaVersion !== 1 || !uuid(m.id) || typeof m.name !== 'string' || !m.name.trim() || m.name.length > 100 ||
-        Object.keys(m).some(k => !['schemaVersion', 'id', 'name'].includes(k))) fail('PROJECT_VERSION_UNSUPPORTED', 'Invalid or unsupported project format.');
+        (m.coachModelTier !== undefined && !isCoachModelTier(m.coachModelTier)) ||
+        Object.keys(m).some(k => !['schemaVersion', 'id', 'name', 'coachModelTier'].includes(k))) fail('PROJECT_VERSION_UNSUPPORTED', 'Invalid or unsupported project format.');
     return new DurableProjectStore(file, m, false, 'pl');
   }
   private validate(s: State) {
@@ -134,8 +136,18 @@ export class DurableProjectStore {
     this.assertCurrent(); replaceRecord(this.file, bytes); this.digest = sha256(bytes!); this.state = next;
   }
   view(): DurableProject {return {id: this.manifest.id, name: this.manifest.name, directory: this.directory, projectFile: this.projectFile,
-    exercisePath: this.state.exercisePath, workspace: copy(this.state.workspace), locale: this.state.locale, ...(this.state.sprint ? {sprint:copy(this.state.sprint)} : {})};}
+    exercisePath: this.state.exercisePath, workspace: copy(this.state.workspace), locale: this.state.locale,
+    ...(this.manifest.coachModelTier && { coachModelTier: this.manifest.coachModelTier }), ...(this.state.sprint ? {sprint:copy(this.state.sprint)} : {})};}
   snapshot() {this.assertCurrent(); return copy(this.state);}
+  setCoachModelTier(coachModelTier: CoachModelTier): void {
+    this.assertCurrent();
+    if (coachModelTier === this.manifest.coachModelTier) return;
+    const manifest = { ...this.manifest, coachModelTier };
+    const bytes = Buffer.from(JSON.stringify(manifest, null, 2) + '\n');
+    replaceRecord(this.projectFile, bytes);
+    this.manifest = manifest;
+    this.manifestBytes = bytes;
+  }
   setLocale(locale: Locale) {this.update(s => {if (s.locale !== locale) delete s.exerciseThread;s.locale = locale;});}
   setWorkspace(workspace: ProjectWorkspace) {if (!validProjectWorkspace(workspace)) fail('INVALID_PROJECT_WORKSPACE', 'Invalid tabs/active file.'); this.update(s => {s.workspace = copy(workspace);});}
   recordExercise(exercisePath: string) {this.update(s => {

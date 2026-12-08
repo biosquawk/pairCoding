@@ -1,0 +1,15 @@
+import { enumeration, integer, object } from './schema-v2';
+
+export const coachFailureCodes = [
+  'COACH_CODEX_AUTH_REQUIRED', 'COACH_CODEX_MODEL_UNAVAILABLE', 'COACH_CODEX_START_FAILED',
+  'COACH_CODEX_TIMEOUT', 'COACH_CODEX_INCOMPLETE', 'COACH_CODEX_INVALID_RESPONSE',
+  'COACH_CODEX_UNEXPECTED_EVENT', 'COACH_CODEX_TOOL_EVENT', 'COACH_CONTEXT_UNAVAILABLE',
+  'COACH_RESPONSE_REJECTED', 'PROVIDER_UNAVAILABLE',
+] as const;
+export type CoachFailureCode = typeof coachFailureCodes[number];
+export type CoachFailure = { code: CoachFailureCode; exitCode?: number };
+
+export const CoachFailureSchema = {
+  ...object({ code: enumeration(...coachFailureCodes), exitCode: { ...integer(), maximum: 4294967295 } }),
+  required: ['code'],
+};

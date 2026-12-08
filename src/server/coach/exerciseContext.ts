@@ -1,6 +1,7 @@
 import type { CoachContext } from './context';
 import { redactSecrets } from './context';
 import { projectCoachRunFacts } from './runFacts';
+import { projectSprintContext } from '../sprint/sprintFacts';
 
 type Document = CoachContext['documents'][number];
 
@@ -82,10 +83,8 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
       selectedText: context.view.selectedText,
     } : null,
     lastRun, fileHistory: context.fileHistory,
-    evidence: context.allowedEvidenceIds?.map((id, index) => {
-      const source = context.sprint?.sources.find(item => item.id === id);
-      return source ? { index, title: source.sourceTitle, section: source.section, quote: source.quote } : { index, id };
-    }),
+    sprint: context.sprint && projectSprintContext(context.sprint),
+    evidence: context.allowedEvidenceIds?.map((id, index) => ({ index, id })),
     snapshots: context.allowedProposalKinds?.length ? context.availableSnapshots?.map(({label, paths})=>({label,paths})) : undefined,
   };
   let input;

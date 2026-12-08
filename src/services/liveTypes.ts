@@ -19,7 +19,9 @@ export type ClientState = import('../shared/durable-project').DurableProjectStat
   tokenUsage?: import('../shared/token-usage').TokenUsageView;
   tokenUsageReceivedAt?: number;
   aiStatusReason?: Wire.AiStatusReason;
+  coachFailure?: Wire.Session['coachFailure'];
   coachModelTier?: Wire.Session['coachModelTier'];
+  coachModelPending?: boolean;
   coachSessionLifecycle?: Wire.Session['lifecycle'];
   runtime?: RuntimeClientV2State;
   language?: LanguageView | null;

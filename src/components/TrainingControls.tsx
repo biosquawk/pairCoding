@@ -1,3 +1,4 @@
+import {coachFailureDetails} from './CoachStatusBadge';
 import {useEffect,useState} from 'react';
 import type {PairCoachClient} from '../services/PairCoachClient';
 import type {ClientState} from '../services/liveTypes';
@@ -16,7 +17,7 @@ export function TrainingControls({client,state,onSettings,showDetails=true}:{cli
   const status=state.isOffline?text('Brak połączenia z sesją.','Session disconnected.'):
     !state.projectSettings.aiConsent?text('Trener: brak zgody AI w tym folderze.','Coach: no AI consent in this folder.'):
     state.coachMode==='MUTED_MANUAL'?text('Trener wyciszony ręcznie.','Coach manually muted.'):
-    state.aiStatus==='FAILED'?text('Trener: awaria dostawcy AI. Sprawdź diagnostykę.','Coach: AI provider failed. Check diagnostics.'):
+    state.aiStatus==='FAILED'?coachFailureDetails(state.aiStatusReason,state.coachFailure,state.locale):
     state.aiStatus==='OFF'?text('Trener AI wyłączony lub niedostępny.','AI coach disabled or unavailable.'):
     state.coachMode==='COOLDOWN_AFTER_VETO'?text('Trener wstrzymany po wecie. Ręczna edycja pozostaje dostępna.','Coach paused after veto. Manual editing remains available.'):
     state.windowPresence==='HIDDEN'?text('Trener czeka na widoczne okno treningu.','The coach is waiting for the training window to become visible.'):
@@ -32,7 +33,7 @@ export function TrainingControls({client,state,onSettings,showDetails=true}:{cli
   const showStatus=showDetails||state.isOffline||!state.projectSettings.aiConsent||paused||muted||state.aiStatus==='FAILED'||state.aiStatus==='OFF';
   if(!showStatus&&!paused&&!stopped&&state.projectSettings.aiConsent&&state.runtime?.pending!=='RUN'&&!notice)return null;
   return <section aria-label={text('Trening i trener','Training and coach')} className="p-2 border-b border-zinc-700 text-xs space-y-2 shrink-0">
-    {showStatus&&<p role="status">{status}</p>}{showDetails&&!state.isOffline&&<p className="text-zinc-400">{provider}</p>}
+    {showStatus&&<p role="status" className="whitespace-pre-line break-words">{status}</p>}{showDetails&&!state.isOffline&&<p className="text-zinc-400">{provider}</p>}
     {muted&&<button type="button" className="pc-training-action" disabled={state.isOffline} onClick={()=>client.unmuteCoach()}>
       {text('Włącz trenera','Unmute coach')}</button>}
     {(paused||stopped)&&<button type="button" className="pc-training-action pc-training-primary" disabled={pending||state.isOffline||state.writeOwner!=='STUDENT'} aria-busy={pending}

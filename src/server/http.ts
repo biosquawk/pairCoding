@@ -1,3 +1,4 @@
+import { isCoachModelTier } from '../shared/coachModel';
 import {localizeDiagnostic} from '../shared/localizeDiagnostic';
 import { DurableProjectStore } from './DurableProjectStore';
 import { isLocale, validProjectWorkspace, type Locale, type DurableProjectState } from '../shared/durable-project';
@@ -479,6 +480,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   // Preparation owns its core, listeners and services. Nothing may publish to the old binding.
   async function prepareBinding(core:Core, owner:RuntimeStartup, desk:DurableProjectStore|null=durable, restoredMeasurement?: string) {
     const {workspace:boundWorkspace,session:boundSession}=core;
+    const persistedTier = desk?.view().coachModelTier;
+    if (persistedTier) boundSession.setCoachModelTier(persistedTier);
     const usageDirectory = desk?.desk ?? boundWorkspace.dataDir;
     const usageProjectId = desk?.view().id ?? boundWorkspace.projectId;
     const usageKey = usageDirectory + '\0' + usageProjectId;
@@ -762,7 +765,12 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   }
   const pendingProjectObservations:{kind:string;path:string|null;workspaceVersion:number|null;at:string}[]=[];
   let projectSaveTimer:ReturnType<typeof setTimeout>|undefined;
-  const durableState = ():DurableProjectState => ({durableProject:durable?.view()??null,locale,projectError});
+  const durableState = ():DurableProjectState => {
+    const durableProject = durable?.view() ?? null;
+    return { durableProject, locale, projectError, ...(durableProject && {
+      coachModelTier: durableProject.coachModelTier ?? (startup?.core ? session.state.coachModelTier : undefined) ?? 'auto',
+    }) };
+  };
   function persistProject():void {
     clearTimeout(projectSaveTimer);projectSaveTimer=undefined;
     if(!durable)return;
@@ -948,8 +956,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(req.method!=='POST')fail(404,'NOT_FOUND','Unknown project command.');
     const b=await readBody(req),action=url.pathname.slice('/api/durable-project/'.length);
     if(!b || typeof b.clientId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(b.clientId) || typeof b.requestId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(b.requestId))fail(400,'VALIDATION_ERROR','Valid requestId and clientId required.');
-    if(!['create','open','close','workspace','locale'].includes(action))fail(404,'NOT_FOUND','Unknown project command.');
-    const allowed=['clientId','requestId','projectId','sessionId',...({create:['directory','name','locale'],open:['projectFile'],close:[],workspace:['workspace'],locale:['locale']}[action]??[])];
+    if(!['create','open','close','workspace','locale','coach-model-tier'].includes(action))fail(404,'NOT_FOUND','Unknown project command.');
+    const allowed=['clientId','requestId','projectId','sessionId',...({create:['directory','name','locale'],open:['projectFile'],close:[],workspace:['workspace'],locale:['locale'],'coach-model-tier':['tier']}[action]??[])];
     if(Object.keys(b).some(k=>!allowed.includes(k)))fail(400,'VALIDATION_ERROR','Unknown project command fields.');
     const operation=openLedger.run('DURABLE:'+b.requestId,{action,body:b},async()=>{
       if(b.projectId!==(durable?.view().id??null))fail(409,'PROJECT_STATE_CHANGED','Training project changed. Synchronize before applying this command.');
@@ -961,6 +969,15 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         const files=startup.core?.workspace.listFiles()??[];
         if(b.workspace.openTabs.some((p:string)=>!files.some(f=>f.path===p&&f.kind==='FILE')))fail(409,'PROJECT_STATE_CHANGED','A selected tab no longer exists.');
         durable.setWorkspace(b.workspace);persistProject();respondState();return durableState();
+      }
+      if (action === 'coach-model-tier') {
+        if (!durable) fail(409,'DURABLE_PROJECT_REQUIRED','Create/open a project first.');
+        if (transitioning || closing) fail(409,'SESSION_TRANSITION','Project transition in progress.');
+        if (!isCoachModelTier(b.tier)) fail(400,'VALIDATION_ERROR','Choose auto, luna, terra or sol.');
+        durable!.setCoachModelTier(b.tier);
+        if (startup.core) session.setCoachModelTier(b.tier);
+        respondState();
+        return durableState();
       }
       if(action==='locale') {
         if(!isLocale(b.locale))fail(400,'INVALID_LOCALE','Choose pl or en.');
@@ -1399,7 +1416,6 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             return null;
           case 'TIMER_ACTION': session.timerAction(p.action,p.pauseOnHidden);return null;
           case 'COACH_UNMUTE': session.unmute();return null;
-          case 'COACH_MODEL_TIER': session.setCoachModelTier(p.tier);return null;
           case 'CHAT_MESSAGE': {
             const entry:ChatEntry={messageId:command.messageId,author:'STUDENT',text:redactSecrets(p.text,[token,process.env.GEMINI_API_KEY||'']),createdAt:new Date().toISOString(),locale};
             const nextChat=[...chat,entry];durable?.capture(nextChat,session.getSession(),[],binding?.measurementId);chat=durable?nextChat:nextChat.slice(-100);

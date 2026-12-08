@@ -103,7 +103,7 @@ async function until(check:()=>boolean) {
  assert.ok(check(),'provider state reached before deadline');
 }
 
-test('committed editor question survives another save and blur; inline hint stays separate from durable CHAT',async t=>{
+test('committed editor question survives another save and blur; the answer is saved once in durable chat',async t=>{
  const calls:Parameters<CoachProvider['decide']>[0][]=[];
  const f=await fixture(t,{name:'controlled',async decide(c){
   calls.push(c);
@@ -139,6 +139,9 @@ test('committed editor question survives another save and blur; inline hint stay
  assert.equal(reply.payload.path,'main.js');
  assert.equal(reply.payload.range.startLine,2);
  assert.equal(reply.payload.text,'Use a separate guard before indexing.');
+ const editorChat=await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.source==='EDITOR_REQUEST');
+ assert.equal(editorChat.payload.text,reply.payload.text);
+ assert.equal(f.frames.filter(m=>m.type==='CHAT_REPLY'&&m.payload.source==='EDITOR_REQUEST').length,1);
  const editor=calls.find(c=>c.editorRequest)!;
  assert.deepEqual(editor.editorRequest,{path:'main.js',documentVersion:later.ack.payload.documentVersion,text:'Could you explain why lookup fails?',line:2,intent:'HINT'});
  assert.deepEqual(editor.messages,[]);
@@ -156,7 +159,7 @@ test('committed editor question survives another save and blur; inline hint stay
  await f.command('close'); await f.command('open',{projectFile});
  const restored=(await f.connect()).payload.chat;
  assert.deepEqual(restored.map((m:any)=>[m.author,m.text]),[
-  ['STUDENT','Which word did I select?'],['COACH',chat.payload.text],
+  ['COACH',editorChat.payload.text],['STUDENT','Which word did I select?'],['COACH',chat.payload.text],
  ]);
  assert.equal(fs.readFileSync(path.join(f.A,'main.js'),'utf8'),content);
 });
@@ -288,7 +291,7 @@ for(const mode of ['CODEX','INJECTED'] as const)test(`explicit ${mode} coach wor
  const away=f.send('VIEW_CHANGED',{path:'other.js',documentVersion:1,cursor:null,selection:null});
  await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===away);
  reply({kind:'REPLY',text:'Answer while viewing the other file.'});
- const fallback=await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.source==='EDITOR_REQUEST');
+ const fallback=await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.source==='EDITOR_REQUEST'&&m.payload.text==='Answer while viewing the other file.');
  assert.equal(fallback.payload.text,'Answer while viewing the other file.');
  assert.ok(validateV2WireShape('ServerMessage',fallback));
  assert.equal(f.app.session.getSession().timer.status,'PAUSED');
@@ -306,6 +309,31 @@ test('a code edit request cannot redirect its plan to a different file',async t=
  await f.wait(m=>m.type==='ERROR'&&m.payload.code==='COACH_RESPONSE_REJECTED');
  assert.equal(f.frames.some(noWriteEffect),false);
  assert.equal(fs.readFileSync(path.join(f.A,'other.js'),'utf8'),"const other = 'A';\n");
+});
+
+test('a stale explicit edit shares the proposed code in chat without writing',async t=>{
+ let request: Parameters<CoachProvider['decide']>[0] | undefined;
+ let finish!: (value:unknown)=>void;
+ const f=await fixture(t,{name:'controlled',mode:'CODEX',async decide(context){
+  request=context;
+  return new Promise(resolve=>{finish=resolve;});
+ }});
+ await f.command('create',{directory:f.P,name:'Stale inline edit',locale:'en'});await f.exercise(f.A);
+ const view=f.send('VIEW_CHANGED',{path:'main.js',documentVersion:1,cursor:null,selection:null});
+ await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===view&&m.payload.status==='OK');
+ const question='// Popraw operator porównania.';
+ await saveEdit(f,question+'\nconst ready = x == y;\n');
+ await until(()=>request?.editorRequest?.intent==='EDIT');
+ const current='\n'+question+'\nconst ready = x == y;\n';
+ assert.equal((await saveEdit(f,current)).ack.payload.status,'OK');
+ finish({kind:'EDIT',purpose:'Use strict equality',path:'main.js',documentVersion:request!.editorRequest!.documentVersion,
+  workspaceVersion:request!.workspaceVersion,steps:[{range:{startLine:2,startColumn:1,endLine:2,endColumn:1},textBlock:'const ready = x === y;'}]});
+ const code=await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.text.includes('const ready = x === y;'));
+ assert.ok(validateV2WireShape('ServerMessage',code));
+ assert.equal(code.payload.source,'EDITOR_REQUEST');
+ assert.ok(f.frames.some(m=>m.type==='CHAT_REPLY'&&m.payload.text.includes('Use strict equality')));
+ assert.equal(f.frames.some(noWriteEffect),false);
+ assert.equal(fs.readFileSync(path.join(f.A,'main.js'),'utf8'),current);
 });
 
 test('a new inline question releases veto immediately and preserves the full long answer',async t=>{

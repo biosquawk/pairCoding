@@ -18,13 +18,16 @@ test('TEST201 exact admitted fragment and candidates actually reach CodexProvide
  const f=await workspaceFiles(t),record=path.join(f.base,'received.json'),exe=path.join(f.base,'fake-codex.cjs');t.after(f.cleanup);
  fs.writeFileSync(exe,`#!${process.execPath}
 const fs=require('node:fs');let input='';process.stdin.on('data',s=>input+=s);process.stdin.on('end',()=>{
-fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({input,args:process.argv.slice(2)}));
+const instructionArg=process.argv.find(arg=>arg.startsWith('model_instructions_file='));
+const instructions=fs.readFileSync(JSON.parse(instructionArg.slice('model_instructions_file='.length)),'utf8');
+fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({input,instructions}));
 for(const e of [{type:'thread.started',thread_id:'synthetic'},{type:'turn.started'},{type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'Current material received.'}})}},{type:'turn.completed',usage:{input_tokens:1,output_tokens:1}}])process.stdout.write(JSON.stringify(e)+'\\n');
 });`,{mode:0o700});
  const ctx:any={workspaceVersion:1,controlEpoch:1,taskMode:'IMPLEMENTATION',taskFilePath:'challenge.md',reviewNotesPath:'review.md',activeFilePath:null,timer:{status:'RUNNING',elapsedMs:1,limitMs:null},documents:[],omittedPaths:[],messages:[],lastRun:null,previousInterventions:[],sprint:{...sprint,reference:'PRIVATE_REFERENCE',sources:sprint.sources.map(source=>({...source,path:'PRIVATE_PATH'}))}};
  const provider=new CodexCoachProvider(exe);await provider.decide(ctx,new AbortController().signal);
  const captured=JSON.parse(fs.readFileSync(record,'utf8')),received=JSON.parse(captured.input);
- assert.ok(captured.args.some((a:string)=>a.startsWith('developer_instructions=')&&a.includes('attemptId')&&a.includes('verbatim in the supplied fragment')));
+ assert.match(captured.instructions,/attemptId/);
+ assert.match(captured.instructions,/verbatim in the supplied fragment/);
  assert.deepEqual(received.sprint.sources,sprint.sources);assert.equal(received.sprint.attemptId,'a');
  assert.doesNotMatch(JSON.stringify(received),/PRIVATE_REFERENCE|PRIVATE_PATH|references|ApiApplication.java/);
 });

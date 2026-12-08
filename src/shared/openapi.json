@@ -1217,6 +1217,13 @@
             ]
           },
           "coachModelTier": { "type": "string", "enum": ["auto", "luna", "terra", "sol"] },
+          "coachFailure": {
+            "type": "object", "additionalProperties": false, "required": ["code"],
+            "properties": {
+              "code": { "enum": ["COACH_CODEX_AUTH_REQUIRED", "COACH_CODEX_MODEL_UNAVAILABLE", "COACH_CODEX_START_FAILED", "COACH_CODEX_TIMEOUT", "COACH_CODEX_INCOMPLETE", "COACH_CODEX_INVALID_RESPONSE", "COACH_CODEX_UNEXPECTED_EVENT", "COACH_CODEX_TOOL_EVENT", "COACH_CONTEXT_UNAVAILABLE", "COACH_RESPONSE_REJECTED", "PROVIDER_UNAVAILABLE"] },
+              "exitCode": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+            }
+          },
           "aiStatusReason": {
             "type": "string",
             "enum": ["PROVIDER_UNAVAILABLE", "PROVIDER_FAILURE", "CONTEXT_UNAVAILABLE", "ANALYSIS_TIMEOUT"]

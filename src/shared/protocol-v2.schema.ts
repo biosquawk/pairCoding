@@ -4,12 +4,23 @@ import { ExecutionViewSchema, RunProfileV2Schema, RunRequestV2Schema, RunV2Schem
 import { LanguageClientMessageSchema, LanguageServerMessageSchema, LanguageViewSchema } from './language-v2.schema';
 import { id, nullable, object, enumeration, bool, integer } from './schema-v2';
 import { TokenUsageViewSchema } from './token-usage';
-import { coachModelTiers } from './coachModel';
 import { MutationOutcomeV2Schema, ReconcileMutationRequestV2Schema } from './runtime-mutation-v2.schema';
+import { CoachFailureSchema } from './coachFailure';
+
+const durableProjectState = legacy.$defs.Server_DURABLE_PROJECT_STATE.properties.payload;
 export const ProtocolV2Schema = {
   ...legacy, $id: 'urn:paircoach:runtime-language:v2', title: 'PairCoach runtime/language V2 migration boundary',
   $defs: {
     ...legacy.$defs,
+    Session: {
+      ...legacy.$defs.Session,
+      properties: { ...legacy.$defs.Session.properties, coachFailure: CoachFailureSchema },
+    },
+    DurableProjectState: durableProjectState,
+    Server_DURABLE_PROJECT_STATE: {
+      ...legacy.$defs.Server_DURABLE_PROJECT_STATE,
+      properties: { ...legacy.$defs.Server_DURABLE_PROJECT_STATE.properties, payload: { $ref: '#/$defs/DurableProjectState' } },
+    },
     SessionBundle: {
       ...legacy.$defs.SessionBundle,
       properties: { ...legacy.$defs.SessionBundle.properties,
@@ -33,9 +44,7 @@ export const ProtocolV2Schema = {
     RunRequest: RunRequestV2Schema, UpdateSettingsRequest: UpdateSettingsRequestV2Schema,
     ClientMessage: { oneOf: [...legacy.$defs.ClientMessage.oneOf, LanguageClientMessageSchema,
       object({ protocolVersion: enumeration('3.0'), sessionId: id, messageId: id, clientId: id,
-        type: enumeration('COACH_UNMUTE'), payload: object({}) }),
-      object({ protocolVersion: enumeration('3.0'), sessionId: id, messageId: id, clientId: id,
-        type: enumeration('COACH_MODEL_TIER'), payload: object({ tier: enumeration(...coachModelTiers) }) })] },
+        type: enumeration('COACH_UNMUTE'), payload: object({}) })] },
     ServerMessage: { oneOf: [...legacy.$defs.ServerMessage.oneOf, LanguageServerMessageSchema,
       object({ protocolVersion: enumeration('3.0'), sessionId: id, messageId: id, seq: integer(1),
         type: enumeration('TOKEN_USAGE_UPDATED'), payload: TokenUsageViewSchema })] },

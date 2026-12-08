@@ -230,7 +230,9 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
                           {isUser ? t("Ty") : t("Trener AI")}
                           {sentAt && <> <time dateTime={new Date(entry.timestamp).toISOString()}>({sentAt})</time></>}
                         </div>
-                        <div className="pc-message-content whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{entry.message}</div>
+                        <div className={`pc-message-content break-words [overflow-wrap:anywhere] ${isUser ? 'whitespace-pre-wrap' : ''}`}>
+                          {isUser ? entry.message : <SafeMarkdown content={entry.message} />}
+                        </div>
 
                         {/* Proposal in Chat card */}
                         {entry.proposal && activeProposal && activeProposal.id === entry.proposal.id && (

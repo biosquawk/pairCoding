@@ -5,6 +5,15 @@ export type UiLocale = 'pl' | 'en';
 /** Only application-owned labels belong here. Code, exercise text and historical chat are never translated. */
 export const uiMessages: Readonly<Record<string,string>> = {
   "Otwartych jest już 100 plików. Zamknij zakładkę przed otwarciem kolejnego pliku.": "100 files are already open. Close a tab before opening another file.",
+  "świeże + wyjście": "fresh + output",
+  "świeże wejście": "fresh input",
+  "Szacowane kredyty": "Estimated credits",
+  "Zaloguj ponownie Codex CLI na serwerze poleceniem codex login i powtórz prośbę.": "Sign in again on the server with codex login and retry the request.",
+  "Sprawdź identyfikator modelu w paircoach.config.json albo wybierz inny model trenera.": "Check the model ID in paircoach.config.json or select another coach model.",
+  "Sprawdź instalację Codex CLI i ścieżkę PAIRCOACH_CODEX_EXE na serwerze.": "Check the Codex CLI installation and the PAIRCOACH_CODEX_EXE path on the server.",
+  "Kod wyjścia {0}": "Exit status {0}",
+  "Model trenera": "Coach model",
+  "Pełna odpowiedź w czacie.": "Full answer in Chat.",
   "Zmień motyw": "Change theme",
   "Motyw Vampire": "Vampire theme",
   "Zmień język": "Change language",

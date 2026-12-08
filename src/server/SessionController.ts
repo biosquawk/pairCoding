@@ -188,11 +188,13 @@ export class SessionController extends EventEmitter {
     return this.state.presence === 'FOCUSED' && this.canDiscuss(retryProvider);
   }
 
-  setAiStatus(status: Session['aiStatus'], reason?: Session['aiStatusReason']): void {
+  setAiStatus(status: Session['aiStatus'], reason?: Session['aiStatusReason'], diagnostic?: Session['coachFailure']): void {
     if (!['OFF', 'READY', 'THINKING', 'FAILED'].includes(status)) throw new AppError(400, 'INVALID_AI_STATUS', 'Invalid AI status.');
     this.state.aiStatus = status;
     if (reason) this.state.aiStatusReason = reason;
     else delete this.state.aiStatusReason;
+    if (status === 'FAILED' && diagnostic) this.state.coachFailure = diagnostic;
+    else delete this.state.coachFailure;
     if (status === 'OFF' || status === 'FAILED') {
       this.releaseCoach();
       this.emit('invalidate');

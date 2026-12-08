@@ -330,11 +330,12 @@ export default function App() {
         aiStatus={state.aiStatus}
         coachStatusContext={{ consent: projectSettings.aiConsent, offline: state.isOffline, exerciseOpen: hasExercise,
           leaseConflict: state.isOffline && state.connectionError?.startsWith('LEASE_CONFLICT:'),
-          reason: state.aiStatusReason, lifecycle: state.coachSessionLifecycle, presence: state.windowPresence }}
+          reason: state.aiStatusReason, diagnostic: state.coachFailure, lifecycle: state.coachSessionLifecycle, presence: state.windowPresence }}
         onOpenCoachSettings={hasExercise ? () => setIsSettingsModalOpen(true) : undefined}
         onUnmuteCoach={isLive && hasExercise ? () => client.unmuteCoach() : undefined}
         coachModelTier={state.coachModelTier}
-        onCoachModelTier={isLive && hasExercise && state.coachModelTier ? tier => client.setCoachModelTier(tier) : undefined}
+        coachModelPending={state.coachModelPending}
+        onCoachModelTier={hasExercise && (!isLive || state.durableProject) ? tier => void client.setCoachModelTier(tier) : undefined}
         tokenMeter={isLive ? {usage:state.tokenUsage,offline:state.isOffline,receivedAt:state.tokenUsageReceivedAt,
           projectName:state.durableProject?.name,exerciseOpen:hasExercise} : undefined}
         sessionStatus={state.sessionStatus}

@@ -113,3 +113,10 @@ test('SSR renderproof combines task, code, report table and inert untrusted cont
   assert.match(html, /href="https:\/\/example.com\/\?a=1&amp;b=2"/);
   assert.doesNotMatch(html, /<script\b|&amp;lt;|&amp;gt;/);
 });
+
+
+test('ordered coaching steps and fenced code render as distinct blocks', () => {
+  const html = render('3. Check the index.\n4. Return the value.\n~~~js\nconst text = "```";\n~~~');
+  assert.match(html, /<ol[^>]*start="3"[^>]*><li>Check the index\.<\/li><li>Return the value\.<\/li><\/ol>/);
+  assert.match(html, /<pre[^>]*>const text = &quot;```&quot;;<\/pre>/);
+});

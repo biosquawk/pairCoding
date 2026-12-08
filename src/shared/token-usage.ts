@@ -64,3 +64,17 @@ export const TokenUsageViewSchema = object({
 export function emptyTokenTotals(): TokenUsageTotals {
   return { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, calls: 0, pending: 0, unmeasured: 0 };
 }
+
+
+// Standard rates with the MVN cache weight of 10%.
+const creditRates = new Map<string, readonly [number, number]>([
+  ['gpt-6.1-sol', [50, 250]], ['gpt-6.1-terra', [25, 125]], ['gpt-6-luna', [2.5, 12.5]],
+  ['gpt-5.6-sol', [100, 500]], ['gpt-5.6-terra', [50, 300]], ['gpt-5.6-luna', [5, 30]],
+]);
+
+export function estimateTokenCredits({ provider, model, counts }: TokenUsageCall): number | undefined {
+  const rate = provider === 'CODEX' ? creditRates.get(model) : undefined;
+  if (!rate || !counts || counts.inputTokens === null || counts.cachedInputTokens === null || counts.outputTokens === null)
+    return undefined;
+  return ((counts.inputTokens - counts.cachedInputTokens * 0.9) * rate[0] + counts.outputTokens * rate[1]) / 1_000_000;
+}

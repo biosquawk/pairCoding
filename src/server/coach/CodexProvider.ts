@@ -10,6 +10,7 @@ import type {CoachProvider} from './provider';
 import {CoachContextTooLarge, REPORT_AI_BYTES, type CoachContext} from './context';
 import {coachTokenReason, type ModelBudget} from './ModelBudget';
 import type {TokenUsageReason} from '../../shared/token-usage';
+import {coachFailureCodes, type CoachFailure, type CoachFailureCode} from '../../shared/coachFailure';
 import type {CoachModelTier} from '../../shared/coachModel';
 import { nativeUsage, locateRollout, readTurnUsage, type NativeUsage } from './CodexUsage';
 import { journalCodexCall } from './CodexCallJournal';
@@ -54,6 +55,25 @@ export function codexCoachArgs(schemaPath:string,instructionsPath:string,configu
     '--skip-git-repo-check','--json','--color','never','--output-schema',schemaPath,
     ...config.flatMap(c=>['-c',c]),...(session?.id ? ['resume',session.id] : []),'-'];
   return args;
+}
+
+function classifyCodexFailure(text: unknown): CoachFailureCode | undefined {
+  if (typeof text !== 'string') return undefined;
+  if (/not logged in|token_refresh_reused|unauthorized|status(?: code)?[: ]+401|run .?codex login/i.test(text))
+    return 'COACH_CODEX_AUTH_REQUIRED';
+  if (/model metadata.{0,120}not found|model.{0,100}(?:not supported|not available|not found|does not exist)/i.test(text))
+    return 'COACH_CODEX_MODEL_UNAVAILABLE';
+  return undefined;
+}
+
+export class CodexFailure extends Error {
+  readonly diagnostic: CoachFailure;
+  constructor(code: string, exitCode: number | null = null) {
+    super(code);
+    const safeCode = code === 'COACH_CODEX_ABSOLUTE_EXE_REQUIRED' ? 'COACH_CODEX_START_FAILED' :
+      coachFailureCodes.find(value => value === code) ?? 'COACH_RESPONSE_REJECTED';
+    this.diagnostic = { code: safeCode, ...(exitCode !== null && exitCode >= 0 && exitCode <= 4294967295 && { exitCode }) };
+  }
 }
 
 type ExerciseThread = { id?: string; context?: ExerciseContext; turns: number; inputTokens: number };
@@ -169,8 +189,8 @@ export class CodexCoachProvider implements CoachProvider {
     thread?: ExerciseThread, checkpoint?: () => void, route = this.configuration): Promise<unknown> {
     signal.throwIfAborted();
     if(!this.validExecutablePath())
-      throw new Error('COACH_CODEX_ABSOLUTE_EXE_REQUIRED');
-    if(!(await fs.stat(this.executable)).isFile())throw new Error('COACH_CODEX_EXE_REQUIRED');
+      throw new CodexFailure('COACH_CODEX_ABSOLUTE_EXE_REQUIRED');
+    if (!this.locallyAvailable()) throw new CodexFailure('COACH_CODEX_START_FAILED');
     if(Buffer.byteLength(input)>1048576)throw new Error('COACH_CODEX_INPUT_LIMIT');
     const scratch=await fs.mkdtemp(path.join(os.tmpdir(),'paircoach-codex-'));
     let child:ChildProcessWithoutNullStreams|undefined;let entered=false;
@@ -213,6 +233,7 @@ export class CodexCoachProvider implements CoachProvider {
       return await new Promise<unknown>((resolve,reject)=>{
         let bytes=0,errorBytes=0,pending='',answer:unknown,memoryNote='',answers=0,answerInvalid=false,completed=false,settled=false,failure:string|undefined,kill:Promise<void>|undefined;
         let threadId: string | undefined;
+        let diagnostic: CoachFailureCode | undefined, stderrTail = '';
         let stdoutUsage: NativeUsage | undefined;
         const dispatched = () => { audit?.started(); recordUsage?.markStarted(); };
         const stop=(code:string)=>{
@@ -268,6 +289,8 @@ export class CodexCoachProvider implements CoachProvider {
                 const notice = /^This session was recorded with model `([a-zA-Z0-9._:-]+)` but is resuming with `([a-zA-Z0-9._:-]+)`\. Consider switching back to `\1` as it may affect Codex performance\.$/.exec(event.item.message);
                 if (notice?.[2] === route.model) return;
               }
+              const errorItem = classifyCodexFailure(event.item?.type === 'error' && event.item.message);
+              if (errorItem) { diagnostic ??= errorItem; return; }
               if(!['agent_message','reasoning'].includes(event.item?.type))return stop('COACH_CODEX_TOOL_EVENT');
               dispatched();
               if(event.item.type==='agent_message'&&event.type==='item.completed') {
@@ -280,6 +303,8 @@ export class CodexCoachProvider implements CoachProvider {
               }
               return;
             }
+            const errorEvent = classifyCodexFailure(event.message ?? event.error?.message);
+            if (errorEvent) { diagnostic ??= errorEvent; return; }
             stop('COACH_CODEX_UNEXPECTED_EVENT');
           }catch{stop('COACH_CODEX_INVALID_RESPONSE');}
         };
@@ -291,8 +316,14 @@ export class CodexCoachProvider implements CoachProvider {
           pending+=chunk;let i:number;
           while((i=pending.indexOf('\n'))>=0){line(pending.slice(0,i));pending=pending.slice(i+1);}
         });
-        // stderr may contain private CLI diagnostics: count but never log/store/return it.
-        running.stderr.on('data',(chunk:Buffer)=>{errorBytes+=chunk.length;if(errorBytes>65536)stop('COACH_CODEX_OUTPUT_LIMIT');});
+        // Inspect bounded stderr for known categories without persisting the provider's text.
+        running.stderr.on('data',(chunk:Buffer)=>{
+          errorBytes += chunk.length;
+          if (errorBytes > 65536) return stop('COACH_CODEX_OUTPUT_LIMIT');
+          const line = stderrTail + chunk.toString('utf8');
+          diagnostic ??= classifyCodexFailure(line);
+          stderrTail = line.slice(-256);
+        });
         running.stdin.on('error',()=>stop('COACH_CODEX_STDIN_FAILED'));
         running.once('error',()=>{failure??='COACH_CODEX_START_FAILED';});
         const finish=async(code:number|null,exitSignal:NodeJS.Signals|null)=>{
@@ -322,7 +353,7 @@ export class CodexCoachProvider implements CoachProvider {
           if (failure || code !== 0 || exitSignal || !completed || answers !== 1 || answerInvalid || signal.aborted) {
             recordUsage?.abort();
             auditCode = failure || (answerInvalid ? 'COACH_CODEX_INVALID_RESPONSE' : 'COACH_CODEX_INCOMPLETE');
-            reject(new Error(auditCode));
+            reject(new CodexFailure(diagnostic ?? auditCode, code ?? running.exitCode));
           }
           else {
             try {

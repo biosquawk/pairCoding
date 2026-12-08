@@ -68,6 +68,15 @@ for(const [label,body,code] of [
   const r=await f.read();await assert.rejects(fs.stat(scratchOf(r)),{code:'ENOENT'});
 });
 
+test('Codex failure exposes an allowlisted code and exit status without stderr contents', async t=>{
+  const f=await fake(t,"process.stderr.write('status 401 Unauthorized: PRIVATE_CREDENTIAL');process.exitCode=9;");
+  await assert.rejects(f.provider.decide(context, new AbortController().signal), error=>{
+    assert.deepEqual((error as {diagnostic?:unknown}).diagnostic,{code:'COACH_CODEX_AUTH_REQUIRED',exitCode:9});
+    assert.doesNotMatch(JSON.stringify(error),/PRIVATE_CREDENTIAL/);
+    return true;
+  });
+});
+
 test('Codex fakeCLI AbortSignal kills own process tree before scratch cleanup; no delayed child sentinel',async t=>{
   const f=await fake(t,`const child=cp.spawn(process.execPath,['-e',"setTimeout(()=>require('fs').writeFileSync(process.argv[1],'BAD'),1200)",record+'.sentinel'],{stdio:'ignore'});fs.writeFileSync(record+'.child.pid',String(child.pid));setInterval(()=>{},1000);`);
   const controller=new AbortController(),pending=f.provider.decide(context,controller.signal);
@@ -516,7 +525,7 @@ test('plain saves skip Codex, an explicit editor question produces a bubble, and
   live.updateEditorView({projectId:app.workspace.projectId,path:'main.py',content,cursor:{line:2,column:5},
     selection:{startLine:2,startColumn:5,endLine:2,endColumn:11}});
   await until(async()=>assert.equal(live.getState().activeHintBubble?.text,'Check the bounds before indexing.'),5000);
-  assert.deepEqual(live.getState().chatEntries,[]);
+  await until(async()=>assert.deepEqual(live.getState().chatEntries.map(entry=>entry.message),['Check the bounds before indexing.']));
   assert.equal(live.getState().pendingPaths.length,0);assert.equal(await fs.readFile(path.join(f.rootPath,'main.py'),'utf8'),content);
   const first=await f.read();
   assert.equal(first.argv.includes('resume'),false);
@@ -531,7 +540,10 @@ test('plain saves skip Codex, an explicit editor question produces a bubble, and
   live.updateEditorView({projectId:app.workspace.projectId,path:'other.py',content:otherContent,cursor:{line:2,column:5},
     selection:{startLine:2,startColumn:5,endLine:2,endColumn:11}});
   await until(async()=>assert.equal(app.session.getEditorView()?.path,'other.py'));
-  live.setCoachModelTier('sol');
+  const beforeTierChange=live.getState().workspaceVersion;
+  assert.equal(await live.setCoachModelTier('sol'),true);
+  assert.equal(live.getState().workspaceVersion,beforeTierChange);
+  assert.equal(JSON.parse(await fs.readFile(projectFile,'utf8')).coachModelTier,'sol');
   await until(async()=>assert.equal(live.getState().coachModelTier,'sol'));
   assert.equal(await live.sendChatMessage('Which line indexes the collection?'),true,live.getState().connectionError??undefined);
   await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.message,'Distinct chat answer.'));

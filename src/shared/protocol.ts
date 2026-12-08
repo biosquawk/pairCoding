@@ -109,6 +109,7 @@ export interface Session {
   aiStatus: "OFF" | "READY" | "THINKING" | "FAILED";
   /** Fixed diagnostic code only. No provider text, paths, or credentials. */
   aiStatusReason?: AiStatusReason;
+  coachFailure?: import('./coachFailure').CoachFailure;
   coachModelTier?: import('./coachModel').CoachModelTier;
   timer: Timer;
   activeFilePath: Path | null;

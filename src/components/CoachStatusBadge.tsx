@@ -10,8 +10,27 @@ export interface CoachStatusContext {
   leaseConflict?: boolean;
   exerciseOpen: boolean;
   reason?: AiStatusReason;
+  diagnostic?: Session['coachFailure'];
   lifecycle?: Session['lifecycle'];
   presence: WindowPresence;
+}
+
+export function coachFailureDetails(reason?: AiStatusReason, diagnostic?: Session['coachFailure'], locale?: 'pl' | 'en'): string {
+  const fallback =
+    reason === 'PROVIDER_UNAVAILABLE' ? 'Dostawca AI jest skonfigurowany, ale lokalna konfiguracja lub program jest niedostępny. Poproś operatora o sprawdzenie instalacji i ustawień dostawcy.' :
+    reason === 'CONTEXT_UNAVAILABLE' ? 'Trener nie mógł odczytać bieżącego kontekstu. Poczekaj na synchronizację i zadaj nowe pytanie w czacie.' :
+    reason === 'ANALYSIS_TIMEOUT' ? 'Analiza trenera przekroczyła limit czasu. Zadaj nowe pytanie; jeśli problem wraca, poproś operatora o sprawdzenie dostawcy.' :
+    'Dostawca AI nie zwrócił prawidłowej odpowiedzi. Zadaj nowe pytanie; jeśli problem wraca, poproś operatora o sprawdzenie logowania i dostępności dostawcy.';
+  if (!diagnostic) return t(fallback, {}, locale);
+  const hint = diagnostic.code === 'COACH_CODEX_AUTH_REQUIRED'
+    ? 'Zaloguj ponownie Codex CLI na serwerze poleceniem codex login i powtórz prośbę.'
+    : diagnostic.code === 'COACH_CODEX_MODEL_UNAVAILABLE'
+    ? 'Sprawdź identyfikator modelu w paircoach.config.json albo wybierz inny model trenera.'
+    : diagnostic.code === 'COACH_CODEX_START_FAILED'
+    ? 'Sprawdź instalację Codex CLI i ścieżkę PAIRCOACH_CODEX_EXE na serwerze.'
+    : fallback;
+  const status = diagnostic.exitCode === undefined ? '' : ' · ' + t('Kod wyjścia {0}', { 0: diagnostic.exitCode }, locale);
+  return diagnostic.code + status + '\n' + t(hint, {}, locale);
 }
 
 /** Presentation only; the server still owns admission and write authority. */
@@ -22,11 +41,7 @@ export function coachStatusDetails(context: CoachStatusContext, ai: AiStatus, mo
     !context.exerciseOpen ? 'Nie otwarto ćwiczenia. Wybierz ćwiczenie w otwartym projekcie.' :
     !context.consent ? 'Projekt nie ma zgody na AI. Otwórz ustawienia projektu, zaznacz zgodę na asystę trenera AI i wybierz „Zapisz Ustawienia”.' :
     ai === 'OFF' ? 'Nie skonfigurowano dostawcy AI. Poproś operatora o skonfigurowanie dostawcy na lokalnym serwerze.' : null;
-  const failure =
-    context.reason === 'PROVIDER_UNAVAILABLE' ? 'Dostawca AI jest skonfigurowany, ale lokalna konfiguracja lub program jest niedostępny. Poproś operatora o sprawdzenie instalacji i ustawień dostawcy.' :
-    context.reason === 'CONTEXT_UNAVAILABLE' ? 'Trener nie mógł odczytać bieżącego kontekstu. Poczekaj na synchronizację i zadaj nowe pytanie w czacie.' :
-    context.reason === 'ANALYSIS_TIMEOUT' ? 'Analiza trenera przekroczyła limit czasu. Zadaj nowe pytanie; jeśli problem wraca, poproś operatora o sprawdzenie dostawcy.' :
-    'Dostawca AI nie zwrócił prawidłowej odpowiedzi. Zadaj nowe pytanie; jeśli problem wraca, poproś operatora o sprawdzenie logowania i dostępności dostawcy.';
+  const failure = coachFailureDetails(context.reason, context.diagnostic);
   const unavailable = blocking || (ai === 'FAILED' ? failure : null);
   const engine = unavailable || (ai === 'THINKING' ?
     'AI analizuje bieżące zgłoszenie. Możesz dalej pisać i przełączyć fokus. Automatyczny zapis wymaga zgodnej wersji pliku i aktywnego edytora.' :
@@ -65,6 +80,6 @@ export function CoachStatusBadge({ className, description, children }: {
     {children}
     {description && !visible && <span id={id} role="tooltip" hidden>{description}</span>}
     {visible && createPortal(<span id={id} role="tooltip" style={position}
-      className="fixed z-40 w-80 max-w-[calc(100vw-16px)] whitespace-normal rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 shadow-lg">{description}</span>, document.body)}
+      className="fixed z-40 w-80 max-w-[calc(100vw-16px)] whitespace-pre-line rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-100 shadow-lg">{description}</span>, document.body)}
   </span>;
 }

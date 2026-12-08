@@ -24,6 +24,13 @@ import { LiveBackend, type LiveOptions } from './LiveBackend';
 import type { ClientState, TransportMode, UpdatedFile } from './liveTypes';
 import type { EditHistoryAction } from '../shared/editHistory';
 
+import type { CoachModelTier } from '../shared/coachModel';
+import { emptyTokenTotals, type TokenUsageView } from '../shared/token-usage';
+
+const mockTotals = () => ({ ...emptyTokenTotals(), reasoningTokens: 0, missingCacheCalls: 0,
+  missingReasoningCalls: 0, missingCreditCalls: 0, freshInputTokens: 0, estimatedCredits: 0,
+  observedSubtotal: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningTokens: 0 } });
+
 export type StateListener = (state: ClientState) => void;
 export type CoachStepListener = (step: CoachEditStep) => void;
 
@@ -32,6 +39,10 @@ export class PairCoachClient {
   private authToken: string | null = null;
 
   private live: LiveBackend;
+  private mockCoachModelTier: CoachModelTier = 'auto';
+  private mockStateListeners = new Set<StateListener>();
+  private mockTokenUsage: TokenUsageView = { measurementId: '00000000-0000-4000-8000-000000000001',
+    revision: 0, startedAt: new Date().toISOString(), storageError: false, session: mockTotals(), project: mockTotals(), recent: [] };
   public readonly transportMode: TransportMode;
 
   public constructor(options: LiveOptions & { mode?: TransportMode } = {}) {
@@ -83,9 +94,9 @@ export class PairCoachClient {
   // Subscriptions
   public onStateChanged(cb: StateListener): () => void {
     if (this.transportMode === 'LIVE_BACKEND') return this.live.subscribe('state', cb);
-    return simulator.subscribe('STATE_CHANGED', () => {
-      cb(this.getState());
-    });
+    this.mockStateListeners.add(cb);
+    const unsubscribe = simulator.subscribe('STATE_CHANGED', () => cb(this.getState()));
+    return () => { unsubscribe(); this.mockStateListeners.delete(cb); };
   }
 
   public onCoachStep(cb: CoachStepListener): () => void {
@@ -112,7 +123,10 @@ export class PairCoachClient {
   // Getters
   public getState():ClientState {
     if (this.transportMode === 'LIVE_BACKEND') return this.live.getState();
-    return { ...simulator.getFullState(), durableProject:null, projectError:null,locale:'pl', transportMode: this.transportMode, connectionError: null, taskReadError: null, storageError: null, snapshotsError: null, pendingPaths: [] } satisfies ClientState;
+    const state = simulator.getFullState();
+    return { ...state, coachModelTier: this.mockCoachModelTier, tokenUsage: this.mockTokenUsage,
+      ...(state.aiStatus === 'FAILED' && { aiStatusReason: 'PROVIDER_FAILURE', coachFailure: { code: 'COACH_RESPONSE_REJECTED' } }),
+      durableProject:null, projectError:null,locale:'pl', transportMode: this.transportMode, connectionError: null, taskReadError: null, storageError: null, snapshotsError: null, pendingPaths: [] } satisfies ClientState;
   }
 
   // Scenario loading
@@ -185,8 +199,12 @@ export class PairCoachClient {
     if (this.transportMode === 'LIVE_BACKEND') this.live.unmuteCoach();
   }
 
-  public setCoachModelTier(tier: import('../shared/coachModel').CoachModelTier) {
-    if (this.transportMode === 'LIVE_BACKEND') this.live.setCoachModelTier(tier);
+  public async setCoachModelTier(tier: CoachModelTier): Promise<boolean> {
+    if (this.transportMode === 'LIVE_BACKEND') return this.live.setCoachModelTier(tier);
+    this.mockCoachModelTier = tier;
+    const state = this.getState();
+    for (const listener of this.mockStateListeners) listener(state);
+    return true;
   }
 
   public setPauseOnHidden(enabled: boolean) {

@@ -101,7 +101,7 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
 
   const lines = content.split('\n');
   const elements: React.ReactNode[] = [];
-  let inCodeBlock = false;
+  let codeFence = '';
   let codeBlockContent: string[] = [];
   let codeLang = '';
   let inTable = false;
@@ -162,22 +162,38 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
     }
   };
 
+  let ordered: { start: number; items: string[] } | null = null;
+  const flushOrdered = (key: number) => {
+    if (!ordered) return;
+    elements.push(<ol key={`ol-${key}`} start={ordered.start} className="list-decimal space-y-1 pl-6 text-xs text-zinc-300">
+      {ordered.items.map((item, index) => <li key={index}>{renderFormattedText(item)}</li>)}
+    </ol>);
+    ordered = null;
+  };
+
   lines.forEach((line, index) => {
-    // Code blocks ```
-    if (line.startsWith('```')) {
-      if (inCodeBlock) {
-        inCodeBlock = false;
+    const numbered = !codeFence && /^(\d{1,9})\.\s+(.+)$/.exec(line.trim());
+    if (numbered) {
+      if (inTable) flushTable(index);
+      ordered ??= { start: Number(numbered[1]), items: [] };
+      ordered.items.push(numbered[2]);
+      return;
+    }
+    flushOrdered(index);
+    const fence = /^(~{3,}|`{3,})(.*)$/.exec(line);
+    if (codeFence) {
+      if (fence && fence[1][0] === codeFence[0] && fence[1].length >= codeFence.length && !fence[2].trim()) {
+        codeFence = '';
         flushCodeBlock(index);
       } else {
-        if (inTable) flushTable(index);
-        inCodeBlock = true;
-        codeLang = line.replace('```', '').trim();
+        codeBlockContent.push(line);
       }
       return;
     }
-
-    if (inCodeBlock) {
-      codeBlockContent.push(line);
+    if (fence) {
+      if (inTable) flushTable(index);
+      codeFence = fence[1];
+      codeLang = fence[2].trim();
       return;
     }
 
@@ -280,7 +296,8 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
     );
   });
 
-  if (inCodeBlock) flushCodeBlock(9999);
+  flushOrdered(lines.length);
+  if (codeFence) flushCodeBlock(9999);
   if (inTable) flushTable(9999);
 
   return <div className={`safe-markdown select-text ${className}`}>{elements}</div>;

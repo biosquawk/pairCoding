@@ -54,9 +54,18 @@ async function fixture(t:TestContext,defaultReports=false) {
 test('TEST201 GET→POST→update(3), ACK bytes, no double next, stale action, durable restart, timer and no consent inheritance',async t=>{
  const f=await fixture(t);await f.command('start',{topics:['http'],level:1,budgetMinutes:60});await f.connect();
  assert.equal(currentAttempt(f.view.sprint!).taskId,'get-item');assert.equal(f.app.workspace.settings.aiConsent,false);
+ const version=f.app.workspace.workspaceVersion;
+ const tier=await f.req('POST','/api/durable-project/coach-model-tier',{requestId:randomUUID(),clientId:'sprint-tab',
+  projectId:f.metadata.durableProject.id,sessionId:f.app.session.state.sessionId,tier:'luna'});
+ assert.equal(tier.status,200,JSON.stringify(tier.body));
+ assert.equal(f.app.workspace.workspaceVersion,version);
+ const tierFrame=await f.wait(m=>m.type==='DURABLE_PROJECT_STATE'&&m.payload.coachModelTier==='luna');
+ assert.ok(validateV2WireShape('ServerMessage',tierFrame));
+
  await f.edit('package demo; // preserved student solution\n');const old=f.body('harder'),before=f.app.session.getSession().timer.elapsedMs;
  const moved=await f.req('POST','/api/durable-project/sprint',old);assert.equal(moved.status,200,JSON.stringify(moved.body));await f.refresh();await f.connect();
  assert.equal(currentAttempt(f.view.sprint!).taskId,'create-item');assert.equal(f.view.sprint!.attempts[0].outcome,'DECLARED_SKIP');
+ assert.equal(f.app.session.state.coachModelTier,'luna');
  const count=f.view.sprint!.attempts.length;
  const retry=await f.req('POST','/api/durable-project/sprint',old);assert.equal(retry.status,200);await f.refresh();assert.equal(f.view.sprint!.attempts.length,count);
  assert.equal((await f.req('POST','/api/durable-project/sprint',{...old,requestId:randomUUID(),sessionId:f.app.session.state.sessionId})).body.code,'SPRINT_STATE_CHANGED');
@@ -67,6 +76,7 @@ test('TEST201 GET→POST→update(3), ACK bytes, no double next, stale action, d
  assert.ok(f.app.session.getSession().timer.elapsedMs>=before);assert.equal(f.app.workspace.settings.aiConsent,false);
  const file=f.metadata.durableProject.projectFile,attempt=f.view.sprint!.activeAttemptId,history=f.view.sprint!.attempts.length;
  await f.restart();await f.reopen(file);assert.equal(f.view.sprint!.activeAttemptId,attempt);assert.equal(f.view.sprint!.attempts.length,history);assert.equal(f.view.sprint!.status,'ACTIVE');
+ assert.equal(f.metadata.coachModelTier,'luna');assert.equal(f.app.session.state.coachModelTier,'luna');
 });
 test('TEST201 backend Run identities/dedup, stale version not passing, failure opening preserves attempt/source',async t=>{
  const f=await fixture(t);await f.command('start',{topics:['http'],level:1,budgetMinutes:60});await f.connect();

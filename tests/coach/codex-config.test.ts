@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {loadCodexConfig,DEFAULT_CONFIG_PATH} from '../../src/server/coach/codexConfig';
+import {loadCodexConfig,routeCodex,DEFAULT_CONFIG_PATH} from '../../src/server/coach/codexConfig';
 import {codexCoachArgs} from '../../src/server/coach/CodexProvider';
 import {selectedCoachProvider} from '../../src/server/coach/provider';
 
@@ -14,7 +14,10 @@ test('configured Codex is enabled by default and an explicit off wins',()=>{
 
 test('shipped config defaults to Auto / gpt-6.1-terra low in explicit local CLI arguments',()=>{
   const config=loadCodexConfig(DEFAULT_CONFIG_PATH,{});
-  assert.deepEqual(config,{tier:'auto',model:'gpt-6.1-terra',reasoning_effort:'low'});
+  assert.deepEqual(config,{tier:'auto',model:'gpt-6.1-terra',reasoning_effort:'low',models:{
+    luna:'gpt-6-luna',terra:'gpt-6.1-terra',sol:'gpt-6.1-sol',
+  }});
+  assert.equal(routeCodex(config,undefined,'luna').model,'gpt-6-luna');
   assert(Object.isFrozen(config));
   const args=codexCoachArgs('schema.json','instruction',config);
   assert.equal(args[args.indexOf('--model')+1],'gpt-6.1-terra');
@@ -43,4 +46,17 @@ test('invalid or missing configuration fails explicitly rather than silently swi
   writeFileSync(file,JSON.stringify({codex:{model:'gpt-6.1-sol',reasoning_effort:'medium'}}));
   assert.throws(()=>loadCodexConfig(file,{PAIRCOACH_CODEX_MODEL:''}),/MODEL_INVALID/);
   assert.throws(()=>loadCodexConfig(file,{PAIRCOACH_CODEX_REASONING_EFFORT:'invalid'}),/REASONING_INVALID/);
+});
+
+test('configured tier IDs override family defaults and reject invalid IDs', t=>{
+  const dir=mkdtempSync(path.join(os.tmpdir(),'codex-models-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'config.json');
+  const codex={model:'gpt-5.6-terra',tier:'auto',reasoning_effort:'low',models:{luna:'gpt-6-luna'}};
+  writeFileSync(file,JSON.stringify({codex}));
+  const conf=loadCodexConfig(file,{});
+  assert.equal(routeCodex(conf,undefined,'luna').model,'gpt-6-luna');
+  assert.equal(routeCodex(conf,undefined,'terra').model,'gpt-5.6-terra');
+  assert.equal(routeCodex(conf,undefined,'sol').model,'gpt-5.6-sol');
+  writeFileSync(file,JSON.stringify({codex:{...codex,models:{luna:'--invalid'}}}));
+  assert.throws(()=>loadCodexConfig(file,{}),/MODELS_INVALID/);
 });

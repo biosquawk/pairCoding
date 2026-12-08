@@ -1,9 +1,10 @@
+import { t } from '../i18n';
 import {isLocale,validProjectWorkspace,type DurableProjectState,type Locale,type ProjectWorkspace} from '../shared/durable-project';
 import { ServicePreparationV2 } from './ServicePreparationV2';
 import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type RunV2, type SettingsV2, type RunRequestV2, type UpdateSettingsRequestV2 } from '../shared/runtime-v2';
 import type { MutationIdentity } from '../shared/runtime-mutation-v2';
 import type { LanguageAuthorityV2, AutosaveAckEnvelope } from './runtimeWiringV2';
-import { validateMutationOutcomeV2, validateReconcileMutationRequestV2, validateLanguageView, validateExecutionView, validateRunV2, validateV2WireShape, validateLanguageServerMessage } from '../shared/validation-v2';
+import { validateDurableProjectState, validateMutationOutcomeV2, validateReconcileMutationRequestV2, validateLanguageView, validateExecutionView, validateRunV2, validateV2WireShape, validateLanguageServerMessage } from '../shared/validation-v2';
 import { RuntimeWiringV2, type WiringControllerV2 } from './runtimeWiringV2';
 import type { SettingsSaveResultV2, RuntimeUnconfirmedMutationV2 } from './RuntimeClientV2';
 import type { EditorLanguageBinding } from './monacoLspBridge';
@@ -628,8 +629,9 @@ export class LiveBackend {
     if(authorityChanged) this.wiring.authoritativeState(session.controlEpoch);
     this.state.controlEpoch = session.controlEpoch; this.state.workspaceVersion = session.workspaceVersion;
     this.state.coachMode = session.coachMode; this.state.aiStatus = session.aiStatus;
-    this.state.aiStatusReason = session.aiStatusReason; this.state.coachSessionLifecycle = session.lifecycle;
-    this.state.coachModelTier = session.coachModelTier;
+    this.state.aiStatusReason = session.aiStatusReason; this.state.coachFailure = session.coachFailure;
+    this.state.coachSessionLifecycle = session.lifecycle;
+    this.state.coachModelTier = this.state.durableProject?.coachModelTier ?? session.coachModelTier ?? this.state.coachModelTier;
     this.state.sessionStatus = session.timer.status; this.state.pauseOnHidden = session.timer.pauseOnHidden;
     this.state.windowPresence = session.presence; this.state.elapsedMs = session.timer.elapsedMs; this.state.limitMs = session.timer.limitMs ?? 0;
     clearInterval(this.tick);
@@ -924,14 +926,14 @@ export class LiveBackend {
       ? { path: p.path, documentVersion: p.documentVersion, ...p.range } : null;
   }
   private applyCoachHint(p: ServerPayloads['COACH_HINT_BUBBLE']) {
-    if (p.path && !this.hasLiveCoachAnchor(p.path, p.documentVersion)) {
-      if (p.source === 'EDITOR_REQUEST' && !p.fullReplyInChat) this.appendCoachText(p.id, p);
-      return;
-    }
+    const editor = p.source === 'EDITOR_REQUEST';
+    if (editor ? p.path && p.path !== this.state.activePath : p.path && !this.hasLiveCoachAnchor(p.path, p.documentVersion)) return;
+    const chatPointer = p.fullReplyInChat ? ' · ' + t('Pełna odpowiedź w czacie.', {}, this.state.locale) : '';
+    const preview = Array.from(p.text).slice(0, 400 - chatPointer.length).join('').trimEnd();
     this.state.activeHintBubble = { id: p.id, path: p.path ?? this.state.activePath, documentVersion: p.documentVersion ?? 0,
-      line: p.range?.startLine ?? 1, text: p.text.slice(0, 400), severity: p.severity, createdAt: Date.now() };
-    // The editor request has a separate CHAT_REPLY, not a second chat entry from its bubble.
-    if (p.source !== 'EDITOR_REQUEST') this.appendCoachText(p.id, p);
+      line: Math.max(1, p.range?.startLine ?? 1), text: preview + chatPointer,
+      severity: p.severity, createdAt: Date.now() };
+    if (!editor) this.appendCoachText(p.id, p);
   }
   private applyCoachProposal(p: ServerPayloads['ACTION_PROPOSAL']) {
     this.proposals.set(p.proposalId, p);
@@ -1263,11 +1265,13 @@ export class LiveBackend {
     }
   }
   private acceptDurableState(value:DurableProjectState) {
+    if (!validateDurableProjectState(value)) throw Error('Invalid durable project state.');
     this.state.durableProject=value.durableProject;this.state.locale=value.locale;this.state.projectError=value.projectError;
+    this.state.coachModelTier=value.coachModelTier??value.durableProject?.coachModelTier;
     try {this.storage?.setItem('paircoach:locale',value.locale);}catch { /* server project is authoritative */ }
   }
   private installEmptyShell() {
-    const metadata:DurableProjectState={durableProject:this.state.durableProject,locale:this.state.locale,projectError:this.state.projectError};
+    const metadata:DurableProjectState={durableProject:this.state.durableProject,locale:this.state.locale,projectError:this.state.projectError,coachModelTier:this.state.coachModelTier};
     const ws=this.ws;this.ws=null;ws?.close();
     clearTimeout(this.reconnectTimer);clearTimeout(this.connectionTimer);clearInterval(this.tick);
     this.wiring.invalidate('SCOPE');this.invalidateEditorView();this.languageScope=null;
@@ -1455,7 +1459,27 @@ export class LiveBackend {
   pauseTimer() { this.safeSend('TIMER_ACTION', { action: 'PAUSE', pauseOnHidden: null }); }
   resumeTimer() { this.safeSend('TIMER_ACTION', { action: 'RESUME', pauseOnHidden: null }); }
   unmuteCoach() { this.safeSend('COACH_UNMUTE', {}); }
-  setCoachModelTier(tier: NonNullable<Wire.Session['coachModelTier']>) { this.safeSend('COACH_MODEL_TIER', { tier }); }
+  private settingCoachModelTier = false;
+  async setCoachModelTier(tier: NonNullable<Wire.Session['coachModelTier']>): Promise<boolean> {
+    const projectId=this.state.durableProject?.id;
+    if (!projectId || this.projectCommandPending || this.openingProject || this.settingCoachModelTier) return false;
+    this.settingCoachModelTier = true;
+    this.state.coachModelPending = true;
+    this.publish();
+    try {
+      const value=await this.http<DurableProjectState>('/api/durable-project/coach-model-tier','POST',this.durableBody({tier}));
+      if (this.state.durableProject?.id!==projectId || value.durableProject?.id!==projectId) return false;
+      this.acceptDurableState(value);
+      return true;
+    } catch (error) {
+      if (this.state.durableProject?.id===projectId) this.state.projectError=error instanceof Error?error.message:String(error);
+      return false;
+    } finally {
+      this.settingCoachModelTier = false;
+      this.state.coachModelPending = false;
+      this.publish();
+    }
+  }
   setPauseOnHidden(enabled: boolean) { this.safeSend('TIMER_ACTION', { action: 'SET_HIDDEN_POLICY', pauseOnHidden: enabled }); }
   sendWindowState(presence: WindowPresence) {
     // Presence belongs to this page, not the old session snapshot. Retain updates

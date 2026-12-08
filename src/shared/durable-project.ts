@@ -1,3 +1,5 @@
+import type { CoachModelTier } from './coachModel';
+
 /** A training project is independent of any exercise's runtime ProjectV2. */
 export type Locale = 'pl' | 'en';
 export interface ProjectEditorView {
@@ -21,11 +23,13 @@ export interface DurableProject {
   exercisePath: string | null;
   workspace: ProjectWorkspace;
   locale: Locale;
+  coachModelTier?: CoachModelTier;
   sprint?: import("./sprint").SprintState;
 }
 export interface DurableProjectState {
   durableProject: DurableProject | null;
   locale: Locale;
+  coachModelTier?: CoachModelTier;
   projectError: string | null;
 }
 export const isLocale = (value: unknown): value is Locale => value === 'pl' || value === 'en';

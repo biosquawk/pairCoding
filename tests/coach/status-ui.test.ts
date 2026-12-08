@@ -7,6 +7,8 @@ import { coachStatusDetails, type CoachStatusContext } from '../../src/component
 import { ProjectSettingsModal } from '../../src/components/ProjectSettingsModal';
 import { setUiLocale } from '../../src/i18n';
 
+import { TokenUsageMeter } from '../../src/components/TokenUsageMeter';
+import { estimateTokenCredits, type TokenUsageCall, type TokenUsageTotals } from '../../src/shared/token-usage';
 const context: CoachStatusContext = { consent: true, offline: false, exerciseOpen: true, presence: 'FOCUSED' };
 const header = { writeOwner: 'STUDENT', coachMode: 'UNAVAILABLE', aiStatus: 'OFF', sessionStatus: 'RUNNING', elapsedMs: 0,
   limitMs: 0, pauseOnHidden: true, taskMode: 'IMPLEMENTATION', capabilities: {}, executionStatus: 'IDLE',
@@ -60,4 +62,27 @@ test('safe status copy distinguishes provider setup/failure and actual coach blo
     setUiLocale('pl');
     assert.match(details('THINKING').engine,/Możesz dalej pisać i przełączyć fokus/);
   } finally { setUiLocale('pl'); }
+});
+
+
+test('coach failure badge shows the safe code, status and login action', () => {
+  const markup = renderToStaticMarkup(createElement(HeaderBar, { ...header, aiStatus:'FAILED',
+    coachStatusContext:{...context,reason:'PROVIDER_FAILURE',diagnostic:{code:'COACH_CODEX_AUTH_REQUIRED',exitCode:9}} }));
+  assert.match(markup,/COACH_CODEX_AUTH_REQUIRED/);
+  assert.match(markup,/Kod wyjścia 9/);
+  assert.match(markup,/codex login/);
+});
+
+test('the meter preserves partial subtotals and labels recent reasoning and credits', () => {
+  const counts = {totalTokens:1500,inputTokens:1000,cachedInputTokens:200,outputTokens:500,reasoningTokens:40};
+  const call:TokenUsageCall = {callId:'partial-call',reason:'CHAT',provider:'CODEX',model:'gpt-6-luna',
+    startedAt:'2026-12-01T10:00:00Z',status:'MEASURED',counts};
+  const aggregate:TokenUsageTotals = {...counts,calls:2,pending:1,unmeasured:0,cachedInputTokens:null,missingCacheCalls:1,
+    observedSubtotal:counts,estimatedCredits:estimateTokenCredits(call)};
+  const html = renderToStaticMarkup(createElement(TokenUsageMeter,{locale:'en',exerciseOpen:true,offline:false,
+    usage:{measurementId:'measurement',revision:2,startedAt:call.startedAt,storageError:false,session:aggregate,project:aggregate,recent:[call]}}));
+  assert.match(html,/≥ 1,300 fresh \+ output · ≥ 200 cached/);
+  assert.match(html,/fresh input 800.*including reasoning 40/);
+  assert.equal((html.match(/Estimated credits/g)??[]).length,3);
+  assert.doesNotMatch(html,/uncached/);
 });

@@ -143,3 +143,35 @@ test('coach presentation shares the anchor fence but an editor bubble never appe
   assert.equal(f.client.getState().activePointer, null);
   assert.deepEqual(f.client.getState().chatEntries.map(e => e.id), ['h', 'prop']);
 });
+
+
+test('a stale editor hint still attaches to the active file and never duplicates chat', async t => {
+  const f = await fixture(t);
+  const text = 'Use the current index. '.repeat(22).trim();
+  f.client.saveFileContent('main.txt', 'local draft');
+  f.receive(6, 'CHAT_REPLY', {...reply, text, source:'EDITOR_REQUEST', replyTo:null});
+  f.receive(7, 'COACH_HINT_BUBBLE', {id:'old-anchor', text:text.slice(0,400), path:'main.txt', documentVersion:99,
+    range, severity:'NEUTRAL', evidenceIds:[], source:'EDITOR_REQUEST', fullReplyInChat:true});
+  assert.equal(f.client.getState().activeHintBubble?.id,'old-anchor');
+  assert.match(f.client.getState().activeHintBubble!.text,/Pełna odpowiedź w czacie/);
+  assert.deepEqual(f.client.getState().chatEntries.map(entry=>entry.message),[text]);
+});
+
+test('V2 snapshots and updates accept incomplete telemetry and sanitized failure diagnostics', async t => {
+  const f = await fixture(t);
+  const total = {totalTokens:20, inputTokens:16, outputTokens:4, cachedInputTokens:null, reasoningTokens:2,
+    calls:1, pending:0, unmeasured:0, missingCacheCalls:1, missingCreditCalls:1, estimatedCredits:0,
+    observedSubtotal:{inputTokens:16,cachedInputTokens:0,outputTokens:4,reasoningTokens:2}};
+  const tokenUsage={measurementId:randomUUID(),startedAt:createdAt,revision:1,storageError:false,session:total,project:total,recent:[]};
+  const coachFailure={code:'COACH_CODEX_MODEL_UNAVAILABLE',exitCode:1} as const;
+  const snapshot={...f.b, session:{...f.b.session, aiStatus:'FAILED' as const, coachFailure}, tokenUsage};
+  assert.ok(validateV2WireShape('SessionBundle',snapshot));
+  assert.ok(!validateV2WireShape('SessionBundle',{...snapshot,session:{...snapshot.session,coachFailure:{...coachFailure,raw:'private'}}}));
+  f.receive(6,'SESSION_SNAPSHOT',snapshot);
+  await setImmediate();
+  f.receive(7,'TOKEN_USAGE_UPDATED',{...tokenUsage,revision:2});
+  assert.deepEqual(f.client.getState().coachFailure,coachFailure);
+  assert.equal(f.client.getState().tokenUsage?.revision,2);
+  assert.equal(f.client.getState().isOffline,false);
+  assert.equal(f.ws.readyState,1);
+});

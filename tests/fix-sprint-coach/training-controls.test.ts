@@ -27,7 +27,7 @@ test('coach status distinguishes real THINKING, active observation, manual mute,
   assert.match(markup(),/Trener aktywny/);assert.doesNotMatch(markup(),/Wznów trening/);
   assert.match(markup({coachMode:'MUTED_MANUAL'}),/Włącz trenera/);
   assert.match(markup({coachMode:'COOLDOWN_AFTER_VETO'}),/po wecie/);
-  assert.match(markup({aiStatus:'FAILED',coachMode:'UNAVAILABLE'}),/awaria dostawcy AI/);
+  assert.match(markup({aiStatus:'FAILED',coachMode:'UNAVAILABLE'}),/Dostawca AI nie zwrócił prawidłowej odpowiedzi/);
   assert.match(markup({aiStatus:'OFF',coachMode:'UNAVAILABLE'}),/wyłączony lub niedostępny/);
   const without=markup({projectSettings:{...emptyLiveState().projectSettings,aiConsent:false}});
   assert.match(without,/brak zgody AI/);assert.match(without,/Ustawienia zgody AI/);assert.doesNotMatch(without,/Trener aktywny/);
@@ -53,7 +53,10 @@ test('task retains explicit resume/start, consent, offline/provider errors and r
   assert.match(markup({sessionStatus:'STOPPED'},false),/Rozpocznij trening/);
   assert.match(markup({sessionStatus:'PAUSED',isOffline:true},false),/disabled=""/);
   assert.match(markup({isOffline:true},false),/Brak połączenia/);
-  assert.match(markup({aiStatus:'FAILED'},false),/awaria dostawcy AI/);
+  assert.match(markup({aiStatus:'FAILED'},false),/Dostawca AI nie zwrócił prawidłowej odpowiedzi/);
+  const authError=markup({aiStatus:'FAILED',coachFailure:{code:'COACH_CODEX_AUTH_REQUIRED',exitCode:9}},false);
+  assert.match(authError,/COACH_CODEX_AUTH_REQUIRED.*Kod wyjścia 9/s);
+  assert.match(authError,/codex login/);
   const without=markup({projectSettings:{...emptyLiveState().projectSettings,aiConsent:false}},false);
   assert.match(without,/brak zgody AI/);assert.match(without,/Ustawienia zgody AI/);
   assert.match(markup({runtime:{pending:'RUN'} as ClientState['runtime']},false),/Run\/Test: przygotowanie/);
