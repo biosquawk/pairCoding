@@ -260,7 +260,7 @@ export function contextFingerprint(context: CoachContext): string {
 
 export function isCoachWriteAllowed(path: string, settings: Settings): boolean {
   if (!isContextPathAllowed(path) || path.toLowerCase() === settings.taskFilePath?.toLowerCase()) return false;
-  if (/(^|\/)(?:tests?|__tests__|fixtures?|goldens?|config|\.github)(\/|\.|$)|(?:^|[.\/_-])(?:test|spec|config)(?:[.\/_-]|$)/i.test(path)) return false;
+  if (/(^|\/)(?:fixtures?|goldens?|config|\.github)(\/|\.|$)|(?:^|[.\/_-])config(?:[.\/_-]|$)/i.test(path)) return false;
   if (/\.(json|json5|ya?ml|toml|ini|xml|lock|gradle|bat|cmd|ps1|sh)$/i.test(path) || /(^|\/)(?:Dockerfile|Makefile|AGENTS\.md)$/i.test(path)) return false;
   if (/(^|\/)(?:requirements[^/]*\.txt|CMakeLists\.txt|\.editorconfig|\.vscode)(\/|$)/i.test(path)) return false;
   if (settings.taskMode === 'CODE_REVIEW') return path.toLowerCase() === settings.reviewNotesPath.toLowerCase();

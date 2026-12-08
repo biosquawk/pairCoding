@@ -79,18 +79,22 @@ test('AC-026 TEST-026: wrong lease/session/epoch are rejected without disk effec
   }
 });
 
-test('AC-026 TEST-026: AI cannot mutate task/tests/config even with current coach epoch', async t => {
+test('AC-026 TEST-026: AI can edit a test with current authority; task/config stay protected', async t => {
   const protectedFiles = { 'main.py': 'original\n', 'test_main.py': 'assert True\n', 'package.json': '{}\n' };
   const f = await coreFixture(t, protectedFiles);
   f.workspace.updateSettings({ ...f.workspace.settings, aiConsent: true }); f.session.start(null, true);
   f.session.setAiStatus('READY'); // explicit local fixture provider, not a Gemini availability claim
   const epoch = f.session.acquireCoach(id());
-  for (const p of ['challenge.md', 'test_main.py', 'package.json']) {
+  for (const p of ['challenge.md', 'package.json']) {
     const doc = f.workspace.getDocument(p);
     assert.throws(() => f.gate.write({ clientId: f.clientId, sessionId: f.sessionId,
       actor: 'COACH', controlEpoch: epoch, path: p, baseVersion: doc.version, content: 'tampered\n' }));
     assert.equal(f.workspace.getDocument(p).content, doc.content);
   }
+  const test = f.workspace.getDocument('test_main.py');
+  const changed = f.gate.write({ clientId: f.clientId, sessionId: f.sessionId,
+    actor: 'COACH', controlEpoch: epoch, path: test.path, baseVersion: test.version, content: 'assert 1 == 1\n' });
+  assert.equal(changed.content, 'assert 1 == 1\n');
 });
 
 // Negative/control for the corrected readiness fixture: OFF is genuinely ineligible.

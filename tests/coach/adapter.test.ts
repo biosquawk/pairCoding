@@ -303,11 +303,11 @@ test('max1inflight/latest coalescing and unchanged fingerprint is not reanalyzed
   assert.equal(contexts.length, 2); assert.equal(maximum, 1);
 });
 
-test('TEST-021 protected files and CODE_REVIEW source are rejected before control; notes accepted', async t => {
-  const f = fixture(t, { name: 'injected', decide: async ctx => plan(ctx, [insertion], 'tests.py') });
+test('TEST-021 task description is rejected before control; review notes accepted', async t => {
+  const f = fixture(t, { name: 'injected', decide: async ctx => plan(ctx, [insertion], 'challenge.md') });
   f.adapter.trigger('START'); await until(() => f.events.some(event => event.type === 'ERROR'));
   assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'), false);
-  assert.equal(readFileSync(join(f.root, 'tests.py'), 'utf8'), 'protected');
+  assert.equal(readFileSync(join(f.root, 'challenge.md'), 'utf8'), '# challenge');
   f.adapter.close();
   f.workspace.updateSettings({ ...f.workspace.settings, taskMode: 'CODE_REVIEW' });
   let adapter!: CoachAdapter;

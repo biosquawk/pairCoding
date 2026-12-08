@@ -79,11 +79,12 @@ test('coach document payload has a strict 64 KiB cap and omits oversized multiby
   assert.deepEqual(context.omittedPaths, ['large.ts']);
 });
 
-test('TEST-021 immutable task/tests/config; CODE_REVIEW notes only', () => {
-  for (const path of ['challenge.md', 'tests/a.py', 'src/a.test.ts', 'src/a.spec.ts', 'config.py', 'package.json', 'foo.config.ts', 'AGENTS.md', 'Dockerfile', 'test_main.py', '.env']) {
+test('TEST-021 source and test edits, protected task/config and CODE_REVIEW notes only', () => {
+  for (const path of ['challenge.md', 'fixtures/expected.py', 'config.py', 'package.json', 'foo.config.ts', 'AGENTS.md', 'Dockerfile', '.env']) {
     assert.equal(isCoachWriteAllowed(path, settings), false, path);
   }
-  assert.equal(isCoachWriteAllowed('main.py', settings), true);
+  for (const path of ['main.py', 'tests/a.py', 'src/a.test.ts', 'src/a.spec.ts', 'test_main.py', 'src/test/java/demo/ArrayProcessorTest.java'])
+    assert.equal(isCoachWriteAllowed(path, settings), true, path);
   assert.equal(isCoachWriteAllowed('main.py', { ...settings, taskMode: 'CODE_REVIEW' }), false);
   assert.equal(isCoachWriteAllowed('review.md', { ...settings, taskMode: 'CODE_REVIEW' }), true);
 });
@@ -101,7 +102,7 @@ test('teacher character lives in AGENTS while the runtime prompt retains only th
   assert.ok(COACH_SYSTEM_PROMPT.includes('weto'));
   assert.ok(!COACH_SYSTEM_PROMPT.startsWith('„Jesteś trenerem'));
   assert.match(character, /wecie|weto/i);
-  assert.match(character, /Nie zmieniaj testów/i);
+  assert.match(character, /Na jawną prośbę ucznia możesz edytować plik testowy/i);
   assert.ok(!character.includes('na żywo z jednym użytkownikiem w jednym edytorze'));
 });
 

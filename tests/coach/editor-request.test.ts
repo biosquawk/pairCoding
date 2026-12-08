@@ -99,6 +99,17 @@ test('a newly added presence question in an existing comment requests a hint', (
   assert.equal(committedEditorRequest('', 'String label = "Jesteś?";', undefined, false), undefined);
 });
 
+test('Javadoc commands request an edit, including TODO and a leading presence question', () => {
+  for (const text of [
+    'dopisz tuu prosze javadoc i skasuuj ten komentarz,',
+    'jestes? dopisz tuu prosze javadoc i skasuuj ten komentarz, nie w dymku udopisz w kodzie w klasie',
+    'TODO: dopisz tuu javadoc natycmiast nie w dymku!!!!!',
+    'Add a Javadoc above this class.',
+  ]) assert.equal(committedEditorRequest('', '//'+text, undefined, false)?.intent, 'EDIT', text);
+  for (const text of ['// TODO: dopisać Javadoc', '// Nie dopisuj Javadoc', 'String t = "Add a Javadoc";'])
+    assert.equal(committedEditorRequest('', text, undefined, false), undefined, text);
+});
+
 test('an explicit request for the complete solution in a new comment asks for a source edit', () => {
   for (const text of [
     'TODO: pokaz cale rozwiazanie zaimplementuu j tu',

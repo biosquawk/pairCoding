@@ -43,11 +43,11 @@ export class WriteGate {
     const parts = relative.toLowerCase().split('/');
     const name = parts[parts.length - 1];
     // Hard exclusions precede the review-notes exception and never trust model instructions.
-    if (parts.some(p => /^(tests?|__tests__|specs?|fixtures?|goldens?|\.git|\.paircoach|\.aws|\.ssh|credentials?)$/.test(p)) ||
+    if (parts.some(p => /^(fixtures?|goldens?|\.git|\.paircoach|\.aws|\.ssh|credentials?)$/.test(p)) ||
         /^\.env/i.test(name) || /\.(pem|key|pfx|p12|keystore)$/i.test(name) ||
-        /(?:^|[._-])(test|spec|golden|fixture)(?:[._-]|$)/i.test(name) || /(?:test|tests|spec)\.[^.]+$/i.test(name) ||
+        /(?:^|[._-])(golden|fixture)(?:[._-]|$)/i.test(name) ||
         relative.toLowerCase() === settings.taskFilePath?.toLowerCase()) {
-      throw new AppError(403, 'COACH_PATH_FORBIDDEN', 'Coach cannot modify task, tests, secrets, or protected files.');
+      throw new AppError(403, 'COACH_PATH_FORBIDDEN', 'Coach cannot modify the task description, secrets, or protected files.');
     }
     if (settings.taskMode === 'CODE_REVIEW') {
       if (relative !== settings.reviewNotesPath) throw new AppError(403, 'COACH_REVIEW_ONLY', 'Coach may write only the configured review notes.');

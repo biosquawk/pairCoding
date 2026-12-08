@@ -24,6 +24,7 @@ export function requestsFullSolution(text: string): boolean {
 }
 
 export type SourceRequest = { text: string; line: number; intent: 'COMMENT' | 'EDIT' | 'HINT'; fullSolution?: true };
+const javadocAction = /(?:^|[\s,:.!?])(?:napisz|dopisz|dodaj|wstaw|uzupe[lł]nij|write|add|insert)\s+(?:(?:mi|prosz[ęe]|tu+|tutaj|kr[oó]tki|w kodzie|me|a|an|the|here)\s+){0,4}javadoc(?![\p{L}\p{N}_])/iu;
 
 export function canRequestCoachFromEdit(editKind?: string): boolean {
   return editKind !== 'UNDO' && editKind !== 'REDO' && editKind !== 'RECOVERY';
@@ -52,11 +53,12 @@ function candidates(source: string, python: boolean): Map<string, SourceRequest>
       if (text.length > 600) continue; // Never cut a request or the surrounding redaction span.
       const write = closed && !negatedEdit.test(text);
       const fullSolution = write && (lineComment || block) && requestsFullSolution(text);
+      const javadoc = write && (lineComment || block) && javadocAction.test(text);
       const comment = write && commentAction.test(text);
       const edit = write && editAction.test(text) && (topic.test(text) || editTarget.test(text));
       const presence = (lineComment || block) && presenceQuestion.test(text);
-      if (fullSolution || comment || edit || presence || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
-        const intent = fullSolution ? 'EDIT' : comment ? 'COMMENT' : edit ? 'EDIT' : 'HINT';
+      if (fullSolution || javadoc || comment || edit || presence || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
+        const intent = fullSolution || javadoc ? 'EDIT' : comment ? 'COMMENT' : edit ? 'EDIT' : 'HINT';
         result.set(text, { text, line: tokenLine + (intent === 'COMMENT' && block ? lines.length - 1 : offset), intent,
           ...(fullSolution ? { fullSolution: true } : {}) });
       }

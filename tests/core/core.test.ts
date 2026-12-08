@@ -343,16 +343,20 @@ test('AI status THINKING never steals ownership; consent/settings change invalid
   } finally { f.close(); }
 });
 
-test('AC021/026: coach cannot edit task/tests/config/secrets; CODE_REVIEW notes only', () => {
-  const protectedFiles = ['challenge.md', 'tests/main.ts', 'main.test.ts', 'MainTest.java', 'vite.config.ts', 'config/main.ts', '.env.ts', 'private.key'];
-  const f = fixture(Object.fromEntries(['main.ts', 'review.md', ...protectedFiles].map(file => [file, 'original'])));
+test('AC021/026: coach edits source and tests; protected paths and CODE_REVIEW stay checked', () => {
+  const protectedFiles = ['challenge.md', 'fixtures/main.ts', 'vite.config.ts', 'config/main.ts', '.env.ts', 'private.key'];
+  const allowedFiles = ['main.ts', 'tests/main.ts', 'main.test.ts', 'MainTest.java'];
+  const f = fixture(Object.fromEntries([...allowedFiles, 'review.md', ...protectedFiles].map(file => [file, 'original'])));
   try {
     f.coach(); f.session.acquireCoach('show');
     for (const relative of protectedFiles) {
       assert.throws(() => write(f, 'bad', relative, 'COACH'), error('COACH_PATH_FORBIDDEN', 403));
       assert.equal(fs.readFileSync(path.join(f.root, relative), 'utf8'), 'original');
     }
-    write(f, 'allowed source', 'main.ts', 'COACH');
+    for (const relative of allowedFiles) {
+      write(f, 'allowed source', relative, 'COACH');
+      assert.equal(fs.readFileSync(path.join(f.root, relative), 'utf8'), 'allowed source');
+    }
     f.session.releaseCoach();
     f.workspace.updateSettings({ ...f.workspace.settings, taskMode: 'CODE_REVIEW' });
     f.session.acquireCoach('review');

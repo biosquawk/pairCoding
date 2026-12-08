@@ -189,6 +189,45 @@ test('student request for a comment commits below the originating line through W
  assert.deepEqual((await f.request('GET','/api/session/chat')).body,[]);
 });
 
+test('a committed Javadoc request edits the active Java test once through WriteGate', async t=>{
+ const target='src/test/java/demo/ArrayProcessorTest.java';
+ const body='class ArrayProcessorTest {\n    @Test void pusteWejscie() {}\n}\n';
+ const first='//jestes? dopisz tuu prosze javadoc i skasuuj ten komentarz, nie w dymku udopisz w kodzie w klasie\n';
+ const second='//TODO: dopisz tuu javadoc natycmiast nie w dymku!!!!!\n';
+ const javadoc='/** Sprawdza puste wejście. */\n';
+ const calls:Parameters<CoachProvider['decide']>[0][]=[];
+ const f=await fixture(t,{name:'code-edit-fixture',mode:'CODEX',async decide(context){
+   calls.push(context);
+   const doc=context.documents.find(d=>d.path===target)!;
+   assert.equal(context.editorRequest?.intent,'EDIT');
+   assert.equal(context.editorRequest?.text,second.trim().slice(2));
+   assert.equal(doc.content,first+second+'//wykonaj\n'+body);
+   return {kind:'EDIT',purpose:'Dopisz Javadoc',path:target,documentVersion:doc.version,workspaceVersion:context.workspaceVersion,
+     steps:[{range:{startLine:1,startColumn:1,endLine:4,endColumn:1},textBlock:javadoc}]};
+ }});
+ const disk=path.join(f.A,target);
+ fs.mkdirSync(path.dirname(disk),{recursive:true});
+ fs.writeFileSync(disk,body);
+ fs.writeFileSync(path.join(f.A,'.paircoach','settings.json'),JSON.stringify({...settings,contextPatterns:['**/*.java']}));
+ await f.command('create',{directory:f.P,name:'Javadoc in a test'});
+ await f.exercise(f.A);
+ const observed=(await f.request('GET','/api/file?path='+target)).body;
+ const view=f.send('VIEW_CHANGED',{path:target,documentVersion:observed.version,cursor:null,selection:null});
+ assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===view)).payload.status,'OK');
+ for (const content of [first+body,first+second+body,first+second+'//wykonaj\n'+body])
+   assert.equal((await saveEdit(f,content,target)).ack.payload.status,'OK');
+ const prepare=await f.wait(m=>m.type==='CONTROL_PREPARE');
+ assert.equal(calls.length,1);
+ assert.equal(prepare.payload.path,target);
+ f.send('CONTROL_READY',{requestId:prepare.payload.requestId,workspaceVersion:prepare.payload.basedOnWorkspaceVersion,ready:true});
+ const step=await f.wait(m=>m.type==='COACH_STEP_EDIT');
+ assert.equal(step.payload.path,target);
+ f.send('STEP_RENDERED',{stepId:step.payload.stepId,interventionId:step.payload.interventionId,documentVersion:step.payload.version});
+ await until(()=>f.app.session.state.writeOwner==='STUDENT');
+ assert.equal(fs.readFileSync(disk,'utf8'),javadoc+body);
+ assert.equal(f.frames.some(editReply),false);
+});
+
 test('a code edit request cannot redirect its plan to a different file',async t=>{
  const f=await fixture(t,{name:'controlled',async decide(c){
   if(c.editorRequest?.intent!=='EDIT')return {kind:'SILENT',reason:'ordinary'};

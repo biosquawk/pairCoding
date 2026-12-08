@@ -713,6 +713,10 @@ export class CoachAdapter {
         this.clearDeferredEditorRequest();
         return;
       }
+      // CODE_CHANGED classifies the saved text after this event. Keep an undispatched
+      // request long enough to rebind it to the new version or drop it if removed.
+      if (event.actor === 'STUDENT' && this.editorRequest?.path === event.path &&
+          !this.activeRequest && !this.owned && !this.readyWaiter) return;
       if (event.actor !== 'COACH' && (this.activeRequest || this.pending || this.editTimer || this.owned || this.readyWaiter))
         this.abort();
       return;
