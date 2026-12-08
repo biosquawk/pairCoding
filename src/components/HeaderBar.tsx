@@ -1,5 +1,6 @@
 import { type UiTheme, uiThemeLabel } from '../shared/uiTheme';
 import { t, problemText, stateText } from '../i18n';
+import { coachModelTiers, isCoachModelTier, type CoachModelTier } from '../shared/coachModel';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -52,6 +53,8 @@ interface HeaderBarProps {
   coachStatusContext?: CoachStatusContext;
   onOpenCoachSettings?: () => void;
   onUnmuteCoach?: () => void;
+  coachModelTier?: CoachModelTier;
+  onCoachModelTier?: (tier: CoachModelTier) => void;
   tokenMeter?: Omit<React.ComponentProps<typeof TokenUsageMeter>, 'locale'>;
   sessionStatus: SessionStatus;
   elapsedMs: number;
@@ -81,7 +84,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   writeOwner,
   coachMode,
   aiStatus,
-  coachStatusContext, onOpenCoachSettings, onUnmuteCoach, tokenMeter,
+  coachStatusContext, onOpenCoachSettings, onUnmuteCoach, coachModelTier, onCoachModelTier, tokenMeter,
   sessionStatus,
   elapsedMs,
   limitMs,
@@ -201,6 +204,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 <Sparkles aria-hidden="true" className={`w-3 h-3 ${visibleAiStatus === 'THINKING' ? 'text-amber-400 animate-spin' : 'text-zinc-500'}`} />
                 <span className="font-mono text-[10px]">AI: {stateText(visibleAiStatus)}</span>
               </CoachStatusBadge>
+              {onCoachModelTier && <select aria-label={locale === 'en' ? 'Coach model' : 'Model trenera'}
+                value={coachModelTier ?? 'auto'} disabled={coachStatusContext?.offline}
+                onChange={event => {
+                  if (isCoachModelTier(event.target.value)) onCoachModelTier(event.target.value);
+                }} className="rounded border border-zinc-800 bg-zinc-900 px-1 text-[11px]">
+                {coachModelTiers.map(tier => <option key={tier} value={tier}>{tier[0].toUpperCase()+tier.slice(1)}</option>)}
+              </select>}
               {onOpenCoachSettings && <button type="button" onClick={onOpenCoachSettings}
                 className="px-2 py-1 text-xs underline rounded focus-visible:outline focus-visible:outline-2">{t("Ustawienia AI")}</button>}
             {coachMode === 'MUTED_MANUAL' && onUnmuteCoach && <button type="button" onClick={onUnmuteCoach} disabled={coachStatusContext?.offline}

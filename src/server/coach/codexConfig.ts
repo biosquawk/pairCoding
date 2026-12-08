@@ -1,10 +1,13 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isCoachModelTier, type CoachModelTier } from '../../shared/coachModel';
+import type { CoachContext } from './context';
 
 export interface CodexConfig {
   readonly model: string;
-  readonly reasoning_effort: 'low' | 'medium' | 'high' | 'xhigh';
+  readonly reasoning_effort: 'none' | 'low' | 'medium' | 'high' | 'xhigh';
+  readonly tier?: CoachModelTier;
 }
 
 // Resolve against the installed application, never the student's workspace or child cwd.
@@ -19,10 +22,28 @@ export function loadCodexConfig(configPath = process.env.PAIRCOACH_CONFIG || DEF
   const codex = (value as Record<string, unknown>).codex;
   if (!codex || typeof codex !== 'object' || Array.isArray(codex)) throw new Error('CODEX_CONFIG_INVALID');
   const fields = codex as Record<string, unknown>;
-  if (Object.keys(fields).some(key => !['model', 'reasoning_effort'].includes(key))) throw new Error('CODEX_CONFIG_INVALID');
+  if (Object.keys(fields).some(key => !['model', 'reasoning_effort', 'tier'].includes(key))) throw new Error('CODEX_CONFIG_INVALID');
   const model = env.PAIRCOACH_CODEX_MODEL ?? fields.model;
   const effort = env.PAIRCOACH_CODEX_REASONING_EFFORT ?? fields.reasoning_effort;
   if (typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(model)) throw new Error('CODEX_CONFIG_MODEL_INVALID');
-  if (typeof effort !== 'string' || !['low', 'medium', 'high', 'xhigh'].includes(effort)) throw new Error('CODEX_CONFIG_REASONING_INVALID');
-  return Object.freeze({ model, reasoning_effort: effort as CodexConfig['reasoning_effort'] });
+  if (typeof effort !== 'string' || !['none', 'low', 'medium', 'high', 'xhigh'].includes(effort)) throw new Error('CODEX_CONFIG_REASONING_INVALID');
+  if (fields.tier !== undefined && !isCoachModelTier(fields.tier)) throw new Error('CODEX_CONFIG_TIER_INVALID');
+  const tier = env.PAIRCOACH_CODEX_MODEL ? undefined : fields.tier;
+  return Object.freeze({ model, reasoning_effort: effort as CodexConfig['reasoning_effort'], ...(tier && { tier }) });
+}
+
+export function routeCodex(configuration: Readonly<CodexConfig>, context?: Readonly<CoachContext>,
+  override?: CoachModelTier): Readonly<CodexConfig> {
+  const tier = override ?? context?.modelTier ?? configuration.tier;
+  const turnText = context?.editorRequest?.text ?? context?.messages.at(-1)?.text ?? '';
+  const failed = !!context?.lastRun && (context.lastRun.status !== 'SUCCEEDED' || context.lastRun.testOutcome === 'FAILED');
+  const advanced = failed || !!context?.editorRequest?.fullSolution ||
+    /\b(?:debug\w*|stack trace|segfault|diagnose|full solution|błąd|kompilacj\w*|następny krok)\b/iu.test(turnText);
+  const trivial = !!context && context.editorRequest?.intent === 'COMMENT' && !advanced;
+  if (tier === undefined) return { ...configuration, reasoning_effort: !context || advanced ? 'medium' : 'low' };
+  const modelTier = tier === 'auto' ? trivial ? 'luna' : advanced ? 'sol' : 'terra' : tier;
+  const model = tier === 'auto' && modelTier === 'terra' ? configuration.model :
+    modelTier === 'luna' ? 'gpt-6-luna' : 'gpt-6.1-' + modelTier;
+  return { model,
+    reasoning_effort: !context || advanced ? 'medium' : trivial && modelTier === 'luna' ? 'none' : 'low' };
 }

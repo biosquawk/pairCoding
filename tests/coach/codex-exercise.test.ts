@@ -1,0 +1,122 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { exerciseTurn } from '../../src/server/coach/exerciseContext';
+import { projectCoachRunFacts, projectRunFacts, type CoachRunFacts } from '../../src/server/coach/runFacts';
+import { redactSecrets, type CoachContext } from '../../src/server/coach/context';
+import { readTurnUsage } from '../../src/server/coach/CodexUsage';
+import { journalCodexCall, recoverCalls } from '../../src/server/coach/CodexCallJournal';
+import { TokenUsageStore } from '../../src/server/coach/TokenUsageStore';
+import { acquireCodexHome, sharedCodexHome } from '../../src/server/coach/CodexHome';
+import { routeCodex } from '../../src/server/coach/codexConfig';
+
+const failed: CoachRunFacts = {
+  runId: 'failed-run', mode: 'RUN_TESTS', status: 'FAILED', exitCode: 1, workspaceVersionAtStart: 1,
+  workspaceChangedDuringRun: false, testOutcome: 'FAILED', testCount: 1, startedAt: null, finishedAt: null,
+  outputTail: 'x'.repeat(2600) + '\nexpected 2 got 3\nsecret-fixture',
+  processProblem: { code: 'COMPILE', message: 'Compilation failed with secret-fixture', recovery: 'Fix line 2', retryable: false },
+};
+
+const context: CoachContext = {
+  locale: 'en', taskMode: 'IMPLEMENTATION', taskFilePath: 'challenge.md', reviewNotesPath: 'notes.md',
+  workspaceVersion: 1, controlEpoch: 0, activeFilePath: 'main.py', timer: {status:'STOPPED',elapsedMs:0,limitMs:null},
+  documents: [
+    { path: 'challenge.md', version: 1, content: 'ą'.repeat(4000) },
+    { path: 'main.py', version: 1, content: 'print(1)\n' },
+    { path: 'tests/test_main.py', version: 1, content: 'assert 2 == 3\n' },
+  ], omittedPaths: [], messages: [], lastRun: null, previousInterventions: [],
+};
+
+test('only failed runs supply redacted diagnostics and the next turn sends a run only once', () => {
+  const clean = projectCoachRunFacts(failed, text => redactSecrets(text, ['secret-fixture']));
+  assert.equal(clean.outputTail?.length, 2500);
+  assert.match(clean.outputTail!, /expected 2 got 3/);
+  assert.match(clean.processProblem!.message, /\[REDACTED\]/);
+  assert.doesNotMatch(JSON.stringify(clean), /secret-fixture/);
+  assert.equal(projectCoachRunFacts({ ...failed, status: 'SUCCEEDED', testOutcome: 'PASSED' }, redactSecrets).outputTail, undefined);
+  assert.equal(Object.hasOwn(projectRunFacts(failed), 'outputTail'), false);
+  const first = exerciseTurn({ ...context, lastRun: clean });
+  assert.match(first.input.lastRun!.outputTail!, /expected 2 got 3/);
+  assert.match(JSON.stringify(first.input), /assert 2 == 3/);
+  assert.equal(Buffer.byteLength(first.state.sent.get('challenge.md')!.content), 6000);
+  const second = exerciseTurn({ ...context, lastRun: clean, activeFilePath: 'tests/test_main.py' }, first.state);
+  assert.equal(second.input.lastRun, undefined);
+  assert.deepEqual((second.input as { changes?: object[] }).changes, []);
+});
+
+test('automatic routing selects fast comments, normal teaching and failed-run debugging', () => {
+  const config = { tier: 'auto', model: 'gpt-6.1-terra', reasoning_effort: 'low' } as const;
+  assert.deepEqual(routeCodex(config, context), {model:'gpt-6.1-terra',reasoning_effort:'low'});
+  const comment = { path: 'main.py', documentVersion: 1, line: 1, text: 'Add a comment', intent: 'COMMENT' as const };
+  assert.equal(routeCodex(config, { ...context, editorRequest: comment }).reasoning_effort, 'none');
+  assert.deepEqual(routeCodex(config, { ...context, lastRun: failed }), {model:'gpt-6.1-sol',reasoning_effort:'medium'});
+  assert.equal(routeCodex(config, undefined, 'sol').reasoning_effort, 'medium');
+});
+
+test('rollout sums current-turn receipts and ignores previous cumulative totals', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'codex-rollout-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const file = path.join(root,'rollout.jsonl');
+  const line = (payload: object) => JSON.stringify({type:'event_msg',payload}) + '\n';
+  const receipt = (total: number) => line({type:'token_count',info:{
+    total_token_usage:{input_tokens:total},last_token_usage:{input_tokens:111,input_tokens_details:{cached_tokens:64},
+      output_tokens:9,output_tokens_details:{reasoning_tokens:2}},
+  }});
+  const earlier = line({type:'task_started'}) + receipt(111) + line({type:'task_complete'});
+  await writeFile(file, earlier + line({type:'task_started'}) + receipt(222) + receipt(222));
+  assert.deepEqual(await readTurnUsage(file, Buffer.byteLength(earlier)),
+    {inputTokens:111,cachedInputTokens:64,outputTokens:9,reasoningTokens:2});
+});
+
+test('startup recovers measured Codex calls and retains subtotals across missing cache receipts', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'codex-audit-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const projectId = randomUUID(), measurementId = randomUUID();
+  for (const cache of [null, 50]) {
+    const audit = journalCodexCall(root, { provider:'CODEX', model:'gpt-6.1-terra', reason:'EDITOR', callId:randomUUID(),
+      startedAt:new Date().toISOString(),measurementId });
+    audit.started();
+    audit.measured({totalTokens:110,inputTokens:100,cachedInputTokens:cache,outputTokens:10,
+      ...(cache!==null && {reasoningTokens:2})});
+    assert.equal(recoverCalls(root).some(({call})=>call.counts?.cachedInputTokens===cache),false);
+    audit.close(0, 100);
+  }
+  const read = () => new TokenUsageStore(root,projectId).snapshot(measurementId).session;
+  const first = read();
+  assert.equal(first.totalTokens,220);
+  assert.equal(first.cachedInputTokens,50);
+  assert.equal(first.freshInputTokens,50);
+  assert.equal(first.reasoningTokens,2);
+  assert.equal(first.missingCacheCalls,1);
+  assert.equal(first.missingReasoningCalls,1);
+  assert.ok(first.estimatedCredits! > 0);
+  assert.deepEqual(read(),first);
+});
+
+test('shared auth waits for the lease and preserves the synthetic CLI refresh', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(),'codex-auth-'));
+  const env = { CODEX_HOME: process.env.CODEX_HOME, PAIRCOACH_CODEX_STATE: process.env.PAIRCOACH_CODEX_STATE };
+  t.after(async () => {
+    for (const [k,v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    await rm(root,{recursive:true,force:true});
+  });
+  process.env.CODEX_HOME = path.join(root,'host');
+  process.env.PAIRCOACH_CODEX_STATE = path.join(root,'managed');
+  await mkdir(process.env.CODEX_HOME);
+  const host = path.join(process.env.CODEX_HOME,'auth.json');
+  await writeFile(host,'{"fixture":"initial"}',{mode:0o600});
+  const first = await acquireCodexHome(new AbortController().signal);
+  const waiting = acquireCodexHome(new AbortController().signal);
+  const managed = path.join(sharedCodexHome(),'auth.json');
+  assert.match(await readFile(managed,'utf8'), /initial/);
+  await writeFile(managed,'{"fixture":"refreshed"}',{mode:0o600});
+  await first.close();
+  const second = await waiting;
+  assert.ok(second.authWaitMs >= 25);
+  await second.close();
+  assert.match(await readFile(host,'utf8'), /refreshed/);
+  assert.match(await readFile(managed,'utf8'), /refreshed/);
+});

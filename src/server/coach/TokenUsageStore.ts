@@ -4,26 +4,48 @@ import { emptyTokenTotals, type TokenUsageCall, type TokenUsageTotals, type Toke
 import { validateTokenUsageCall } from '../../shared/validation-v2';
 import { JournalLease } from '../runtime-coordinator/JournalLease';
 import { createRecord, readRecord, replaceRecord } from '../runtime-coordinator/storage';
+import { recoverCalls } from './CodexCallJournal';
 
 type Entry = TokenUsageCall & { measurementId: string; owner: string };
 type State = { version: 1; projectId: string; startedAt: string; revision: number; entries: Entry[] };
 const maxBytes = 8 * 1024 * 1024;
 const validId = (value: unknown) => typeof value === 'string' && /^[a-z0-9-]{36}$/i.test(value);
 
+// Standard input/output rates from https://learn.chatgpt.com/docs/pricing.
+// The estimate applies the requested MVN 10% cache weight, not a billing receipt.
+const inputOutputRates: Record<string, readonly [number, number]> = {
+  'gpt-6.1-sol': [50, 250], 'gpt-6.1-terra': [25, 125], 'gpt-6-luna': [2.5, 12.5],
+  'gpt-5.6-sol': [100, 500], 'gpt-5.6-terra': [50, 300], 'gpt-5.6-luna': [5, 30],
+};
+
 function sum(entries: Entry[]): TokenUsageTotals {
-  const totals = emptyTokenTotals();
+  const totals = { ...emptyTokenTotals(), reasoningTokens: 0, missingCacheCalls: 0,
+    missingReasoningCalls: 0, missingCreditCalls: 0, freshInputTokens: 0, estimatedCredits: 0 };
   for (const entry of entries) {
     totals.calls++;
     if (entry.status === 'PENDING') totals.pending++;
     else if (entry.status === 'UNMEASURED') totals.unmeasured++;
-    if (!entry.counts) continue;
-    totals.totalTokens += entry.counts.totalTokens;
+    const counts = entry.counts;
+    if (counts?.cachedInputTokens == null) totals.missingCacheCalls++;
+    if (counts?.reasoningTokens == null) totals.missingReasoningCalls++;
+    const rate = entry.provider === 'CODEX' ? inputOutputRates[entry.model] : undefined;
+    if (!counts || !rate || counts.inputTokens === null || counts.cachedInputTokens === null || counts.outputTokens === null)
+      totals.missingCreditCalls++;
+    else totals.estimatedCredits += ((counts.inputTokens - counts.cachedInputTokens + 0.1 * counts.cachedInputTokens) * rate[0] +
+      counts.outputTokens * rate[1]) / 1_000_000;
+    if (!counts) continue;
+    totals.totalTokens += counts.totalTokens;
     for (const key of ['inputTokens', 'cachedInputTokens', 'outputTokens'] as const) {
-      const value = entry.counts[key], previous = totals[key];
-      totals[key] = value === null || previous === null ? null : previous + value;
+      totals[key] = (totals[key] ?? 0) + (counts[key] ?? 0);
     }
+    if (counts.inputTokens !== null && counts.cachedInputTokens !== null)
+      totals.freshInputTokens += counts.inputTokens - counts.cachedInputTokens;
+    totals.reasoningTokens += counts.reasoningTokens ?? 0;
   }
-  return totals;
+  return { ...totals, observedSubtotal: {
+    inputTokens: totals.inputTokens ?? 0, cachedInputTokens: totals.cachedInputTokens ?? 0,
+    outputTokens: totals.outputTokens ?? 0, reasoningTokens: totals.reasoningTokens,
+  } };
 }
 
 /** Project-local accounting. The lock covers only an atomic read/modify/write, not an AI call. */
@@ -39,6 +61,7 @@ export class TokenUsageStore {
   constructor(directory: string, private readonly projectId: string) {
     this.file = path.join(directory, 'token-usage.json');
     this.current = { version: 1, projectId, startedAt: new Date().toISOString(), revision: 0, entries: [] };
+    const recovered = recoverCalls(directory);
     this.update(state => {
       let changed = false;
       for (const entry of state.entries) {
@@ -46,6 +69,15 @@ export class TokenUsageStore {
           entry.status = 'UNMEASURED';
           changed = true;
         }
+      }
+      for (const { call, measurementId } of recovered) {
+        if (!validId(measurementId)) continue;
+        const index = state.entries.findIndex(entry => entry.callId === call.callId);
+        const previous = state.entries[index];
+        if (previous && (previous.measurementId !== measurementId || previous.status === 'MEASURED' || call.status !== 'MEASURED')) continue;
+        const entry = { ...call, measurementId, owner: this.owner };
+        if (previous) state.entries[index] = entry; else state.entries.push(entry);
+        changed = true;
       }
       return changed;
     });

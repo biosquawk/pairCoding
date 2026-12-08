@@ -19,6 +19,7 @@ export type ClientState = import('../shared/durable-project').DurableProjectStat
   tokenUsage?: import('../shared/token-usage').TokenUsageView;
   tokenUsageReceivedAt?: number;
   aiStatusReason?: Wire.AiStatusReason;
+  coachModelTier?: Wire.Session['coachModelTier'];
   coachSessionLifecycle?: Wire.Session['lifecycle'];
   runtime?: RuntimeClientV2State;
   language?: LanguageView | null;
@@ -38,7 +39,7 @@ export interface ServerPayloads {
   EXTERNAL_FILE_SYNC: { operation: 'CREATED' | 'UPDATED' | 'DELETED'; path: string; version: number; workspaceVersion: number;
     document: Wire.Document | null; historyAction?: import('../shared/editHistory').EditHistoryAction };
   COACH_POINTER: { id: string; path: string; documentVersion: number; range: Wire.Range | null; clear: boolean };
-  COACH_HINT_BUBBLE: { source?: 'EDITOR_REQUEST'; locale?: import('../shared/durable-project').Locale;createdAt?:string; id: string; severity: 'POSITIVE' | 'NEUTRAL' | 'WARNING'; text: string; path: string | null; documentVersion: number | null; range: Wire.Range | null; evidenceIds: string[] };
+  COACH_HINT_BUBBLE: { source?: 'EDITOR_REQUEST'; fullReplyInChat?: boolean; locale?: import('../shared/durable-project').Locale;createdAt?:string; id: string; severity: 'POSITIVE' | 'NEUTRAL' | 'WARNING'; text: string; path: string | null; documentVersion: number | null; range: Wire.Range | null; evidenceIds: string[] };
   ACTION_PROPOSAL: Wire.Proposal;
   CHAT_REPLY: { source?: 'EDITOR_REQUEST'; locale?: import('../shared/durable-project').Locale; createdAt?:string; replyTo: string | null; text: string };
   RUN_OUTPUT: { runId: string; outputSeq: number; stream: 'STDOUT' | 'STDERR'; chunk: string };

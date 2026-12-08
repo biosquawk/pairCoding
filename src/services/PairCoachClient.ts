@@ -185,6 +185,10 @@ export class PairCoachClient {
     if (this.transportMode === 'LIVE_BACKEND') this.live.unmuteCoach();
   }
 
+  public setCoachModelTier(tier: import('../shared/coachModel').CoachModelTier) {
+    if (this.transportMode === 'LIVE_BACKEND') this.live.setCoachModelTier(tier);
+  }
+
   public setPauseOnHidden(enabled: boolean) {
     if (this.transportMode === 'LIVE_BACKEND') return this.live.setPauseOnHidden(enabled);
     simulator.setPauseOnHidden(enabled);

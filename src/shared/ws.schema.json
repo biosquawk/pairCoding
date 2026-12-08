@@ -533,6 +533,7 @@
             "FAILED"
           ]
         },
+        "coachModelTier": { "type": "string", "enum": ["auto", "luna", "terra", "sol"] },
         "aiStatusReason": {
           "type": "string",
           "enum": ["PROVIDER_UNAVAILABLE", "PROVIDER_FAILURE", "CONTEXT_UNAVAILABLE", "ANALYSIS_TIMEOUT"]
@@ -3020,6 +3021,9 @@
             "createdAt": {
               "type": "string",
               "format": "date-time"
+            },
+            "fullReplyInChat": {
+              "type": "boolean"
             },
             "source": {
               "type": "string",

@@ -128,7 +128,7 @@ export interface CoachService {
   savedEdit?(document: Readonly<Document>, previousContent: string, editKind?: string): void;
   updateRun?(run:Run):void;
   presenceChanged?(): void;
-  resetEditorThread?(): void;
+  resetExerciseThread?(): void;
   resetAttempt?():void;
   controlReady(payload: any): void; stepRendered(payload: any): void; abort(): void; close(): void;
 }
@@ -489,7 +489,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if (!scope) return;
       usageStore.record(scope, call);
       if (binding?.usageStore === usageStore && !transitioning && !closing) emit('TOKEN_USAGE_UPDATED', binding.usage());
-    }, () => measurementId);
+    }, () => measurementId, usageDirectory);
     let active=false, disposed=false;
     let boundCoach:CoachService|undefined, boundExecution:ExecutionServices|undefined;
     let boundReports:ExecutionServices['reports']|undefined;
@@ -656,7 +656,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       const reason = retry ? 'REPORT_RETRY' : 'REPORT';
       // Invalid provider configuration fails only this report, not exercise startup.
       if(useCodex) return new CodexCoachProvider(undefined, undefined, undefined, undefined, undefined, modelBudget)
-        .generateReport(projected, REPORT_SYSTEM_PROMPT, signal, reportLocale, reason, measurementId);
+        .generateReport(projected, REPORT_SYSTEM_PROMPT, signal, reportLocale, reason, measurementId, session.state.coachModelTier);
       const {GoogleGenAI}=await import('@google/genai');
       signal.throwIfAborted();
       const ai=new GoogleGenAI({apiKey:apiKey!});
@@ -966,7 +966,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         if(!isLocale(b.locale))fail(400,'INVALID_LOCALE','Choose pl or en.');
         if(transitioning || closing)fail(409,'SESSION_TRANSITION','Project transition in progress.');
         // Cut off stale answers BEFORE saving or awaiting anything, also when abort is ignored.
-        coach?.abort();if(startup.core)session.releaseCoach();proposals=[];reports?.cancelLocale?.();
+        coach?.abort();coach?.resetExerciseThread?.();if(startup.core)session.releaseCoach();proposals=[];reports?.cancelLocale?.();
         durable?.setLocale(b.locale);locale=b.locale;
         if(startup.core){emit('COACH_POINTER',{id:randomUUID(),path:session.state.activeFilePath??'unused',documentVersion:1,range:null,clear:true});emit('CONTROL_STATE',{writeOwner:session.state.writeOwner,controlEpoch:session.state.controlEpoch,coachMode:session.state.coachMode,cooldownAfterVeto:session.state.cooldownAfterVeto,interventionId:session.state.interventionId,purpose:null});}
         respondState();return durableState();
@@ -1384,9 +1384,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             // with WORKSPACE_BUSY after the original Run was already reserved.
             return admitted.core!.workspace._withQueuedRead(()=>{
               assertPeerCurrent();
-              const priorPath=session.state.activeFilePath;
               const viewVersion=admitted.core!.session.setEditorView(command.clientId,command.sessionId,{path:p.path,documentVersion:p.documentVersion,cursor:p.cursor,selection:p.selection});
-              if (p.path !== priorPath) coach?.resetEditorThread?.();
               emit('SESSION_STATE',admitted.core!.session.getSession());return viewVersion;
             });
           }
@@ -1401,6 +1399,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             return null;
           case 'TIMER_ACTION': session.timerAction(p.action,p.pauseOnHidden);return null;
           case 'COACH_UNMUTE': session.unmute();return null;
+          case 'COACH_MODEL_TIER': session.setCoachModelTier(p.tier);return null;
           case 'CHAT_MESSAGE': {
             const entry:ChatEntry={messageId:command.messageId,author:'STUDENT',text:redactSecrets(p.text,[token,process.env.GEMINI_API_KEY||'']),createdAt:new Date().toISOString(),locale};
             const nextChat=[...chat,entry];durable?.capture(nextChat,session.getSession(),[],binding?.measurementId);chat=durable?nextChat:nextChat.slice(-100);
@@ -1436,7 +1435,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
                       coach?.abort();session.releaseCoach();
                       await gate.restoreSnapshot({...authInput(command.clientId,command.sessionId,session.state.controlEpoch),
                         snapshotId:proposal.snapshotId!,paths:proposal.paths,expectedWorkspaceVersion:proposal.basedOnWorkspaceVersion});
-                      coach?.resetEditorThread?.();
+                      coach?.resetExerciseThread?.();
                     } catch(error) {
                       // Only documented pre-effect failures map to stale. Ambiguous recovery stays visible.
                       if(['SNAPSHOT_BACKUP_FAILED','DISK_CONFLICT','WORKSPACE_VERSION_CONFLICT'].includes((error as {code?:string}).code||''))

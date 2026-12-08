@@ -36,6 +36,8 @@ test('durable receipts deduplicate, recover interrupted calls, and accept a late
   const result=new TokenUsageStore(directory,project);
   assert.deepEqual(result.snapshot(first).session,{
     totalTokens:107,inputTokens:100,cachedInputTokens:64,outputTokens:7,calls:1,pending:0,unmeasured:0,
+    reasoningTokens:0,missingCacheCalls:0,missingReasoningCalls:1,missingCreditCalls:1,freshInputTokens:36,estimatedCredits:0,
+    observedSubtotal:{inputTokens:100,cachedInputTokens:64,outputTokens:7,reasoningTokens:0},
   });
   assert.equal(result.snapshot(second).session.totalTokens,0);
   assert.equal(result.snapshot(second).project.totalTokens,107);
@@ -57,21 +59,21 @@ test('PairCoach streams one receipt per real CLI dispatch and restores totals ac
   const executable=path.join(root,'fake-codex');
   fs.writeFileSync(executable,`#!${process.execPath}
 const {randomUUID}=require('node:crypto');
+const fs=require('node:fs');
 const emit=value=>process.stdout.write(JSON.stringify(value)+'\\n');
 let input='';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data',chunk=>input+=chunk);
 process.stdin.on('end',()=>{
-  if(process.argv.includes('resume'))throw Error('Test expects a fresh thread');
-  const editor=input.startsWith('Answer the explicit PairCoach editor request');
-  const context=editor ? {messages:[]} : JSON.parse(input.startsWith('Project context JSON') ? input.split('\\n')[1] : input);
-  const activeMessage=context.messages.find(message=>message.messageId===context.trigger?.messageId);
-  emit({type:'thread.started',thread_id:randomUUID()});
+  const context=JSON.parse(input), activeMessage=context.request;
+  const editor=!!activeMessage?.intent, resumed=process.argv.indexOf('resume');
+  emit({type:'thread.started',thread_id:resumed===-1?randomUUID():process.argv[resumed+1]});
+  if(activeMessage?.text==='Measured after server restart')fs.writeFileSync(${JSON.stringify(path.join(root,'restart-mode'))},resumed===-1?'fresh':'resumed');
   emit({type:'turn.started'});
   setTimeout(()=>{
     const decision=activeMessage?.text==='Inspect edit history' && !context.fileHistory?.preview ?
       {kind:'HISTORY_READ', action:'UNDO', steps:1} : {kind:'REPLY',text:'Local fixture reply.'};
-    const text=JSON.stringify({decision,...(editor ? {} : {memoryNote:''})});
+    const text=JSON.stringify({decision,memoryNote:''});
     emit({type:'item.completed',item:{type:'agent_message',text}});
     emit({type:'turn.completed',usage: activeMessage?.text==='Missing usage' ? undefined : {
       input_tokens: editor ? 150 : 100, cached_input_tokens:64, output_tokens:7,
@@ -135,11 +137,15 @@ process.stdin.on('end',()=>{
   assert.equal(usage().measurementId,measurement);
   assert.equal(usage().session.totalTokens,585);
   assert.equal(usage().session.unmeasured,1);
+  await client.sendChatMessage('Measured after server restart');
+  await until(()=>usage().session.totalTokens===692);
+  assert.equal(fs.readFileSync(path.join(root,'restart-mode'),'utf8'),'resumed');
+  assert.equal(usage().recent[0].reason,'CHAT');
   assert.equal(await client.openProject(next),true);
   await until(()=>!!usage()&&!client.getState().isOffline);
   assert.notEqual(usage().measurementId,measurement);
   assert.equal(usage().session.totalTokens,0);
-  assert.equal(usage().project.totalTokens,585);
+  assert.equal(usage().project.totalTokens,692);
 });
 
 test('report receipts include a failed response with valid usage and a separately measured retry', {timeout:30000}, async t=>{

@@ -308,6 +308,27 @@ test('a code edit request cannot redirect its plan to a different file',async t=
  assert.equal(fs.readFileSync(path.join(f.A,'other.js'),'utf8'),"const other = 'A';\n");
 });
 
+test('a new inline question releases veto immediately and preserves the full long answer',async t=>{
+ const full='Check the bounds before indexing. '.repeat(22).trim();
+ const f=await fixture(t,{name:'controlled',mode:'CODEX',async decide(context) {
+   return context.editorRequest ? {kind:'REPLY',text:full} : {kind:'SILENT',reason:'ordinary'};
+ }});
+ await f.command('create',{directory:f.P,name:'Inline after veto'});await f.exercise(f.A);
+ const view=f.send('VIEW_CHANGED',{path:'main.js',documentVersion:1,cursor:null,selection:null});
+ assert.equal((await f.wait(m=>m.type==='ACK'&&m.payload.replyTo===view)).payload.status,'OK');
+ f.app.session.veto();
+ assert.equal(f.app.session.state.cooldownAfterVeto,true);
+ const saved=await saveEdit(f,'// AI: Explain the bounds.\nconst value = 2;\n');
+ assert.equal(saved.ack.payload.status,'OK');
+ assert.equal(f.app.session.state.cooldownAfterVeto,false);
+ const bubble=await f.wait(editReply);
+ assert.ok(bubble.payload.text.length<=400);
+ assert.equal(bubble.payload.fullReplyInChat,true);
+ assert.ok(validateV2WireShape('ServerMessage',bubble));
+ const reply=await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.source==='EDITOR_REQUEST');
+ assert.equal(reply.payload.text,full);
+});
+
 test('versioned file history is shared by HTTP and coach commands on the normal WriteGate', async t => {
   const before = "const identity = 'A';\n";
   const after = "const identity = 'edited';\n";

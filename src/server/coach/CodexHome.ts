@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import { JournalLease } from '../runtime-coordinator/JournalLease';
 import { createRecord, privateDirectory, readRecord, replaceRecord, sha256 } from '../runtime-coordinator/storage';
 
 const config = Buffer.from('mcp_servers = {}\nsandbox_mode = "read-only"\ncli_auth_credentials_store = "file"\n');
@@ -10,29 +12,82 @@ export function durableCodexHome(desk: string): string {
   return path.join(root, sha256(desk));
 }
 
-/** Reuse CLI-owned state and refresh only the single imported credential file. */
-export async function prepareCodexHome(directory: string): Promise<void> {
+export function sharedCodexHome(): string {
+  return path.join(process.env.PAIRCOACH_CODEX_STATE || path.join(os.homedir(), '.paircoach-codex'), 'auth-home');
+}
+
+const authLimit = 1024 * 1024;
+const writeRecord = (file: string, value: Buffer, current: Buffer | null) =>
+  current ? replaceRecord(file, value) : createRecord(file, value);
+
+function prepareConfiguration(directory: string): void {
   privateDirectory(directory);
   const configuration = path.join(directory, 'config.toml');
   const current = readRecord(configuration, 4096, true);
   if (!current) createRecord(configuration, config);
   else if (!current.equals(config)) replaceRecord(configuration, config);
+}
+
+/** Serialize Codex processes so they cannot race to refresh the same OAuth login. */
+export async function acquireCodexHome(signal: AbortSignal) {
+  const started = performance.now();
+  const directory = sharedCodexHome();
+  privateDirectory(path.dirname(directory));
+  privateDirectory(directory);
+  let lease: JournalLease;
+  for (;;) {
+    signal.throwIfAborted();
+    try { lease = new JournalLease(path.join(directory, 'auth.lock')); break; }
+    catch (error) {
+      if (!(error instanceof Error) || !/live kernel owner/.test(error.message)) throw error;
+      await delay(50, undefined, { signal });
+    }
+  }
+  const authWaitMs = Math.round(performance.now() - started);
+  try {
+    prepareConfiguration(directory);
+    const sync = await prepareCredentials(directory);
+    return {
+      directory, authWaitMs,
+      async close() {
+        try { lease.assertCurrent(); await sync(); } finally { lease.close(); }
+      },
+    };
+  } catch (error) {
+    lease.close();
+    throw error;
+  }
+}
+
+async function prepareCredentials(directory: string): Promise<() => Promise<void>> {
   const source = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json');
   const original = await fs.realpath(source).catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return undefined;
   });
-  if (!original) return;
+  if (!original) return async () => {};
   const target = path.join(directory, 'auth.json');
-  const stored = readRecord(target, 1024 * 1024, true);
-  if (stored && (await fs.stat(target)).mtimeMs >= (await fs.stat(original)).mtimeMs) return;
-  const auth = readRecord(original, 1024 * 1024)!;
-  if (stored) replaceRecord(target, auth); else createRecord(target, auth);
+  if (original === target) return async () => {};
+  const auth = readRecord(original, authLimit)!;
+  let stored = readRecord(target, authLimit, true);
+  if (!stored || (await fs.stat(target)).mtimeMs < (await fs.stat(original)).mtimeMs) {
+    if (!stored?.equals(auth)) writeRecord(target, auth, stored);
+    stored = auth;
+  }
+  return async () => {
+    const refreshed = readRecord(target, authLimit, true);
+    if (!refreshed || refreshed.equals(stored!)) return;
+    const host = readRecord(original, authLimit, true);
+    // The host CLI has its own lifecycle. A concurrent host login wins.
+    if (host?.equals(auth)) replaceRecord(original, refreshed);
+  };
 }
 
 export function codexChildEnvironment(scratch: string, directory: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const name of ['PATH', 'Path', 'SystemRoot', 'WINDIR', 'LANG', 'LC_ALL']) {
+  for (const name of ['PATH', 'Path', 'SystemRoot', 'WINDIR', 'LANG', 'LC_ALL', 'SystemDrive', 'APPDATA', 'LOCALAPPDATA',
+    'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy', 'no_proxy',
+    'SSL_CERT_FILE', 'SSL_CERT_DIR']) {
     if (process.env[name] !== undefined) env[name] = process.env[name];
   }
   return { ...env, HOME: directory, USERPROFILE: directory, CODEX_HOME: directory, TMPDIR: scratch, TMP: scratch, TEMP: scratch, NO_COLOR: '1' };

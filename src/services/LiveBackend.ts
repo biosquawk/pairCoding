@@ -629,6 +629,7 @@ export class LiveBackend {
     this.state.controlEpoch = session.controlEpoch; this.state.workspaceVersion = session.workspaceVersion;
     this.state.coachMode = session.coachMode; this.state.aiStatus = session.aiStatus;
     this.state.aiStatusReason = session.aiStatusReason; this.state.coachSessionLifecycle = session.lifecycle;
+    this.state.coachModelTier = session.coachModelTier;
     this.state.sessionStatus = session.timer.status; this.state.pauseOnHidden = session.timer.pauseOnHidden;
     this.state.windowPresence = session.presence; this.state.elapsedMs = session.timer.elapsedMs; this.state.limitMs = session.timer.limitMs ?? 0;
     clearInterval(this.tick);
@@ -924,7 +925,7 @@ export class LiveBackend {
   }
   private applyCoachHint(p: ServerPayloads['COACH_HINT_BUBBLE']) {
     if (p.path && !this.hasLiveCoachAnchor(p.path, p.documentVersion)) {
-      if (p.source === 'EDITOR_REQUEST') this.appendCoachText(p.id, p);
+      if (p.source === 'EDITOR_REQUEST' && !p.fullReplyInChat) this.appendCoachText(p.id, p);
       return;
     }
     this.state.activeHintBubble = { id: p.id, path: p.path ?? this.state.activePath, documentVersion: p.documentVersion ?? 0,
@@ -1454,6 +1455,7 @@ export class LiveBackend {
   pauseTimer() { this.safeSend('TIMER_ACTION', { action: 'PAUSE', pauseOnHidden: null }); }
   resumeTimer() { this.safeSend('TIMER_ACTION', { action: 'RESUME', pauseOnHidden: null }); }
   unmuteCoach() { this.safeSend('COACH_UNMUTE', {}); }
+  setCoachModelTier(tier: NonNullable<Wire.Session['coachModelTier']>) { this.safeSend('COACH_MODEL_TIER', { tier }); }
   setPauseOnHidden(enabled: boolean) { this.safeSend('TIMER_ACTION', { action: 'SET_HIDDEN_POLICY', pauseOnHidden: enabled }); }
   sendWindowState(presence: WindowPresence) {
     // Presence belongs to this page, not the old session snapshot. Retain updates

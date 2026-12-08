@@ -6,6 +6,7 @@ interface TokenUsage {
   inputTokens?: number;
   cachedInputTokens?: number;
   outputTokens?: number;
+  reasoningTokens?: number;
 }
 
 const isTokenCount = (value: unknown): value is number =>
@@ -29,6 +30,7 @@ export function geminiTokenUsage(usage: {
     inputTokens: addReported(usage.promptTokenCount, usage.toolUsePromptTokenCount),
     cachedInputTokens: usage.cachedContentTokenCount,
     outputTokens: addReported(usage.candidatesTokenCount, usage.thoughtsTokenCount),
+    reasoningTokens: usage.thoughtsTokenCount,
   };
 }
 
@@ -36,7 +38,7 @@ export class ModelBudget {
   private readonly totals = { calls: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, unmeasuredAborts: 0 };
 
   constructor(private readonly onCall?: (call: TokenUsageCall, measurementId?: string) => void,
-    private readonly currentMeasurement?: () => string) {}
+    private readonly currentMeasurement?: () => string, readonly auditDirectory?: string) {}
 
   snapshot() {
     return { ...this.totals };
@@ -59,6 +61,7 @@ export class ModelBudget {
       publish('PENDING');
     };
     return {
+      callId, measurementId: measurement,
       markStarted,
       complete: (usage?: Partial<TokenUsage>) => {
         if (settled) return;
@@ -75,7 +78,10 @@ export class ModelBudget {
         if (isTokenCount(total)) {
           const cachedInputTokens = isTokenCount(usage?.cachedInputTokens) && (inputTokens === null || usage.cachedInputTokens <= inputTokens)
             ? usage.cachedInputTokens : null;
-          publish('MEASURED', { totalTokens: total, inputTokens, cachedInputTokens, outputTokens });
+          const reasoningTokens = isTokenCount(usage?.reasoningTokens) &&
+            (outputTokens === null || usage.reasoningTokens <= outputTokens) ? usage.reasoningTokens : undefined;
+          publish('MEASURED', { totalTokens: total, inputTokens, cachedInputTokens, outputTokens,
+            ...(reasoningTokens !== undefined && { reasoningTokens }) });
         } else publish('UNMEASURED');
       },
       abort: () => {

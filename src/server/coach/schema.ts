@@ -1,5 +1,5 @@
 import Ajv2020 from 'ajv/dist/2020.js';
-import { CoachResponseRejected } from './authorization';
+import { CoachResponseRejected, hasDirectMuteRequest } from './authorization';
 import type { CoachDecision, Range } from '../../shared/protocol';
 import type { CoachContext } from './context';
 import { requestedHistoryAction } from './historyIntent';
@@ -28,7 +28,7 @@ export const COACH_DECISION_SCHEMA: Schema = {
     object({ kind: { const: 'SILENT' }, reason: str(200) }),
     object({ kind: { const: 'HISTORY_APPLY' }, action: choices('UNDO', 'REDO') }),
     object({ kind: { const: 'HISTORY_READ' }, action: choices('UNDO', 'REDO'), steps: integer(1, 20) }),
-    object({ kind: { const: 'HINT' }, severity: choices('POSITIVE', 'NEUTRAL', 'WARNING'), text: str(400),
+    object({ kind: { const: 'HINT' }, severity: choices('POSITIVE', 'NEUTRAL', 'WARNING'), text: str(1200),
       path: nullable(path), documentVersion: nullable(integer(1)), range: nullable(range),
       showPointer: { type: 'boolean' }, evidenceIds: array(id, 20) }),
     object({ kind: { const: 'EDIT' }, purpose: str(240), path, documentVersion: integer(1), workspaceVersion: integer(0),
@@ -44,26 +44,60 @@ export const COACH_DECISION_SCHEMA: Schema = {
 export const COACH_CHAT_SCHEMA: Schema = {
   oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch => branch.properties?.kind.const !== 'SILENT'),
 };
-export const COACH_EDITOR_SCHEMA = { oneOf: [
-  COACH_REPLY_SCHEMA,
-  object({ kind: { const: 'HINT' }, text: str(400) }),
-  object({ kind: { const: 'EDIT' }, steps: array(object({ range, textBlock: str(4096) }), 10, 1) }),
-  object({ kind: { const: 'SILENT' }, reason: str(200) }),
-] };
-const validateEditorDecision = new Ajv2020({ strict: true }).compile(COACH_EDITOR_SCHEMA);
+const compactHint = object({ kind: { const: 'HINT' }, text: str(1200),
+  evidenceIndices: nullable(array(integer(0), 20)) });
+const compactEdit = object({ kind: { const: 'EDIT' }, steps: array(object({ range, textBlock: str(4096) }), 10, 1) });
+const compactMute = object({ kind: { const: 'MUTE' }, durationSeconds: nullable(integer(1, 86400)) });
+const compactProposal = object({ kind: { const: 'PROPOSE' }, proposalKind: choices('RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'),
+  text: str(600), snapshotIndex: nullable(integer(0)) });
+const compactAjv = new Ajv2020({ strict: true });
 
-export function parseEditorDecision(value: any, context: Readonly<CoachContext>): CoachDecision {
-  if (!validateEditorDecision(value) || !context.editorRequest) throw Error('COACH_INVALID_EDITOR_DECISION');
+export function codexDecisionContract(context: Readonly<CoachContext>) {
   const request = context.editorRequest;
-  if (value.kind === 'EDIT') {
-    if (request.intent !== 'EDIT') throw Error('COACH_INVALID_EDITOR_DECISION');
-    return parseCoachDecision({ ...value, purpose: context.locale === 'en' ? 'Requested edit' : 'Żądana edycja',
-      path: request.path, documentVersion: request.documentVersion, workspaceVersion: context.workspaceVersion });
+  const message = context.messages.find(entry => entry.author === 'STUDENT' && entry.messageId === context.trigger?.messageId);
+  const document = context.documents.find(item => item.path === (request?.path ?? context.activeFilePath));
+  const history = context.fileHistory;
+  const action = message && requestedHistoryAction(message.text);
+  const historyQuestion = !!message && /\b(?:history|previous|older|compare|before|histori\w*|poprzedni\w*|wcze[sś]niejsz\w*|por[oó]wnaj)\b/iu.test(message.text);
+  const branches = [COACH_REPLY_SCHEMA];
+  const base = (kind: string) => COACH_DECISION_SCHEMA.oneOf!.find(branch => branch.properties?.kind.const === kind)!;
+  if (!history?.preview) {
+    branches.push(compactHint);
+    if (!message) branches.push(base('SILENT'));
+    if (document && context.taskMode !== 'CODE_REVIEW' && (!request || request.intent === 'EDIT')) branches.push(compactEdit);
+    if (!request && context.allowedProposalKinds?.length) branches.push(compactProposal);
+    if (message && hasDirectMuteRequest(message.text)) branches.push(compactMute);
+    if (history && message && (history.undo > 0 || history.redo > 0)) {
+      if (action && (action === 'UNDO' ? history.undo : history.redo) > 0)
+        branches.push(object({ kind: { const: 'HISTORY_APPLY' }, action: choices(action) }));
+      if (historyQuestion) branches.push(base('HISTORY_READ'));
+    }
   }
-  if (value.kind === 'HINT' && typeof value.text === 'string')
-    return { kind: 'HINT', severity: 'NEUTRAL', text: value.text, path: null, documentVersion: null, range: null, showPointer: false, evidenceIds: [] };
-  return parseCoachDecision(value);
+  const schema = { oneOf: branches };
+  const validateCompact = compactAjv.compile<any>(schema);
+  return { schema, parse(value: any): CoachDecision {
+    if (!validateCompact(value)) throw Error('COACH_INVALID_COMPACT_DECISION');
+    if (value.kind === 'HINT') {
+      const evidenceIds = (value.evidenceIndices ?? []).map((index: number) => context.allowedEvidenceIds?.[index]);
+      if (evidenceIds.some((id: string | undefined) => !id)) throw Error('COACH_INVALID_EVIDENCE');
+      return parseCoachDecision({ kind: 'HINT', severity: 'NEUTRAL', text: value.text, path: null,
+        documentVersion: null, range: null, showPointer: false, evidenceIds });
+    }
+    if (value.kind === 'EDIT' && document)
+      return parseCoachDecision({ ...value, purpose: context.locale === 'en' ? 'Requested edit' : 'Żądana edycja',
+        path: document.path, documentVersion: document.version, workspaceVersion: context.workspaceVersion });
+    if (value.kind === 'MUTE' && message) return parseCoachDecision({ ...value, sourceUserMessageId: message.messageId });
+    if (value.kind === 'PROPOSE') {
+      if (!context.allowedProposalKinds?.includes(value.proposalKind)) throw Error('COACH_INVALID_PROPOSAL');
+      const snapshot = value.snapshotIndex === null ? undefined : context.availableSnapshots?.[value.snapshotIndex];
+      if (value.snapshotIndex !== null && !snapshot) throw Error('COACH_INVALID_SNAPSHOT');
+      return parseCoachDecision({ kind: 'PROPOSE', proposalKind: value.proposalKind, questionText: value.text,
+        snapshotId: snapshot?.snapshotId ?? null, paths: snapshot?.paths ?? [], resetTimer: false });
+    }
+    return parseCoachDecision(value);
+  } };
 }
+
 const passiveSchema = {
   oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch => !String(branch.properties?.kind.const).startsWith('HISTORY_')),
 };

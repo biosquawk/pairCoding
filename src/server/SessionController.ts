@@ -177,10 +177,10 @@ export class SessionController extends EventEmitter {
     return this.getSession();
   }
 
-  canDiscuss(retryProvider = false, finishHidden = false): boolean {
+  canDiscuss(retryProvider = false, finishHidden = false, explicitEditor = false): boolean {
     return !this.closed && this.leaseClientId !== null && this.state.lifecycle !== 'FINISHED' &&
       (this.state.presence !== 'HIDDEN' || finishHidden && !this.state.timer.pauseOnHidden) &&
-      !this.state.cooldownAfterVeto && !this.manualMute && this.workspace.settings.aiConsent &&
+      (!this.state.cooldownAfterVeto || explicitEditor) && !this.manualMute && this.workspace.settings.aiConsent &&
       (['READY', 'THINKING'].includes(this.state.aiStatus) || retryProvider && this.state.aiStatus === 'FAILED');
   }
 
@@ -197,6 +197,12 @@ export class SessionController extends EventEmitter {
       this.releaseCoach();
       this.emit('invalidate');
     }
+    this.publish();
+  }
+
+  setCoachModelTier(tier: NonNullable<Session['coachModelTier']>): void {
+    if (this.state.coachModelTier === tier) return;
+    this.state.coachModelTier = tier;
     this.publish();
   }
 
@@ -284,8 +290,8 @@ export class SessionController extends EventEmitter {
     this.cooldownTimer.unref();
   }
 
-  noteNewFact(kind: 'CHAT' | 'RUN'): void {
-    if (kind !== 'CHAT' && kind !== 'RUN') throw new AppError(400, 'INVALID_FACT', 'Only explicit chat or a new run result unlocks cooldown.');
+  noteNewFact(kind: 'CHAT' | 'EDITOR' | 'RUN'): void {
+    if (kind !== 'CHAT' && kind !== 'EDITOR' && kind !== 'RUN') throw new AppError(400, 'INVALID_FACT', 'Only an explicit request or a new run result unlocks cooldown.');
     if (this.state.cooldownAfterVeto) this.unlockCooldown();
   }
 

@@ -16,13 +16,16 @@ for(const [label,abort,stdio,reply] of [
   ['complete reply cannot bypass retained-pipe deadline',false,"['ignore',1,2]",true],
 ] as const)test('Codex exited leader: '+label,async t=>{
   const dirs=await workspaceFiles(t);t.after(()=>dirs.cleanup());
+  const stateBefore=process.env.PAIRCOACH_CODEX_STATE;
+  process.env.PAIRCOACH_CODEX_STATE=path.join(dirs.base,'managed-codex');
+  t.after(()=>{if(stateBefore===undefined)delete process.env.PAIRCOACH_CODEX_STATE;else process.env.PAIRCOACH_CODEX_STATE=stateBefore;});
   const sentinel=path.join(dirs.base,'delayed.sentinel'),record=path.join(dirs.base,'lifecycle.json'),exe=path.join(dirs.base,'fake.cjs');
   const childCode=`setTimeout(()=>{require('fs').writeFileSync(${JSON.stringify(sentinel)},'SURVIVED');process.exit(0)},1100)`;
   const output=reply?`process.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'ok'}})}})+'\\n');process.stdout.write(JSON.stringify({type:'turn.completed'})+'\\n');`:'';
-  await fs.writeFile(exe,`#!${process.execPath}\nconst fs=require('fs'),cp=require('child_process');process.stdin.resume();process.stdin.on('end',()=>{cp.spawn(process.execPath,['-e',${JSON.stringify(childCode)}],{stdio:${stdio}});fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({pid:process.pid,cwd:process.cwd()}));${output}process.exit(0);});\n`,{mode:0o700});
+  await fs.writeFile(exe,`#!${process.execPath}\nconst fs=require('fs'),cp=require('child_process');process.stdin.resume();process.stdin.on('end',()=>{cp.spawn(process.execPath,['-e',${JSON.stringify(childCode)}],{stdio:${stdio}});fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({pid:process.pid,scratch:require('node:path').dirname(process.argv[process.argv.indexOf('--output-schema')+1])}));${output}process.exit(0);});\n`,{mode:0o700});
   const controller=new AbortController(),provider=new CodexCoachProvider(exe,abort?2000:250),start=performance.now();
   const pending=assert.rejects(provider.decide(context,controller.signal),{message:abort?'COACH_CODEX_ABORTED':'COACH_CODEX_TIMEOUT'});
-  let r:{pid:number,cwd:string}|undefined;
+  let r:{pid:number,scratch:string}|undefined;
   for(let i=0;i<100;i++){try{r=JSON.parse(await fs.readFile(record,'utf8'));break;}catch{await delay(10);}}
   assert(r,'leader started');
   // Independently confirm the leader has actually exited before issuing abort.
@@ -33,7 +36,7 @@ for(const [label,abort,stdio,reply] of [
   await pending;
   const elapsedMs=performance.now()-start;
   assert(elapsedMs<750,`bounded rejection: ${elapsedMs}ms`);
-  await assert.rejects(fs.stat(path.dirname(r.cwd)),{code:'ENOENT'});
+  await assert.rejects(fs.stat(r.scratch),{code:'ENOENT'});
   // Unlike the review probe's immediate check, wait past the child's effect time.
   await delay(1200);
   await assert.rejects(fs.stat(sentinel),{code:'ENOENT'});

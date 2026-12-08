@@ -9,6 +9,7 @@ export interface TokenCounts {
   inputTokens: number | null;
   cachedInputTokens: number | null;
   outputTokens: number | null;
+  reasoningTokens?: number | null;
 }
 
 export interface TokenUsageCall {
@@ -25,6 +26,12 @@ export interface TokenUsageTotals extends TokenCounts {
   calls: number;
   pending: number;
   unmeasured: number;
+  missingCacheCalls?: number;
+  missingReasoningCalls?: number;
+  missingCreditCalls?: number;
+  freshInputTokens?: number;
+  estimatedCredits?: number;
+  observedSubtotal?: { inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningTokens: number };
 }
 
 export interface TokenUsageView {
@@ -39,8 +46,12 @@ export interface TokenUsageView {
 
 const date = { type: 'string', format: 'date-time' };
 const numbers = { totalTokens: integer(), inputTokens: nullable(integer()), cachedInputTokens: nullable(integer()), outputTokens: nullable(integer()) };
-const counts = object(numbers);
-const totals = object({ ...numbers, calls: integer(), pending: integer(), unmeasured: integer() });
+const counts = { ...object({ ...numbers, reasoningTokens: nullable(integer()) }), required: Object.keys(numbers) };
+const aggregate = { ...numbers, calls: integer(), pending: integer(), unmeasured: integer() };
+const totals = { ...object({ ...aggregate, reasoningTokens: nullable(integer()), missingCacheCalls: integer(),
+  missingReasoningCalls: integer(), missingCreditCalls: integer(), freshInputTokens: integer(),
+  observedSubtotal: object({ inputTokens: integer(), cachedInputTokens: integer(), outputTokens: integer(), reasoningTokens: integer() }),
+  estimatedCredits: { type: 'number', minimum: 0 } }), required: Object.keys(aggregate) };
 export const TokenUsageCallSchema = object({
   callId: id, provider: enumeration('CODEX', 'GEMINI'), model: string(128), reason: enumeration(...tokenUsageReasons),
   startedAt: date, status: enumeration('PENDING', 'MEASURED', 'UNMEASURED'), counts: nullable(counts),

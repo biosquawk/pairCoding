@@ -15,12 +15,13 @@ const context:CoachContext={workspaceVersion:4,controlEpoch:2,taskMode:'IMPLEMEN
 async function fake(t:TestContext,body:string,timeoutMs=5000) {
   const dirs=await workspaceFiles(t),exe=path.join(dirs.base,'fake codex.cjs'),record=path.join(dirs.base,'record.json');
   // Linux test fixture only. Production Windows uses native codex.exe, never shell.
-  const source=`#!${process.execPath}\nconst fs=require('node:fs');const cp=require('node:child_process');const record=${JSON.stringify(record)};let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>input+=s);process.stdin.on('end',()=>{const argv=process.argv.slice(2);fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({pid:process.pid,cwd:process.cwd(),entries:fs.readdirSync(process.cwd()),argv,input,env:process.env,schema:JSON.parse(fs.readFileSync(argv[argv.indexOf('--output-schema')+1],'utf8'))}));const emit=v=>process.stdout.write(JSON.stringify(v)+'\\n');${body}\n});\n`;
+  const source=`#!${process.execPath}\nconst fs=require('node:fs');const cp=require('node:child_process');const record=${JSON.stringify(record)};let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>input+=s);process.stdin.on('end',()=>{const argv=process.argv.slice(2);fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({pid:process.pid,cwd:process.cwd(),entries:fs.readdirSync(process.cwd()),argv,input,env:process.env,instructions:fs.readFileSync(JSON.parse(argv.find(a=>a.startsWith('model_instructions_file=')).split('model_instructions_file=')[1]),'utf8'),schema:JSON.parse(fs.readFileSync(argv[argv.indexOf('--output-schema')+1],'utf8'))}));const emit=v=>process.stdout.write(JSON.stringify(v)+'\\n');${body}\n});\n`;
   await fs.writeFile(exe,source,{mode:0o700});
   let closeOwner: (()=>Promise<void>) | undefined;
   t.after(async()=>{try {await closeOwner?.();} finally {await dirs.cleanup();}});
   return {...dirs,closeBeforeCleanup(close:()=>Promise<void>){closeOwner=close;},record,provider:new CodexCoachProvider(exe,timeoutMs),read:async()=>JSON.parse(await fs.readFile(record,'utf8'))};
 }
+const scratchOf = (record: {argv:string[]}) => path.dirname(record.argv[record.argv.indexOf('--output-schema')+1]);
 const success=`emit({type:'thread.started',thread_id:'synthetic'});emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'preview_sum odejmuje zamiast dodawać.'}})}});emit({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}});`;
 async function until<T>(read:()=>Promise<T>, timeoutMs = 1000) {
   const deadline = Date.now() + timeoutMs;
@@ -33,23 +34,23 @@ async function until<T>(read:()=>Promise<T>, timeoutMs = 1000) {
   }
 }
 
-test('Codex fakeCLI success: fixed argv, copied isolated character cwd, filtered env and context only stdin; scratch removed',async t=>{
+test('Codex fakeCLI success: fixed argv, embedded character instructions, filtered env and context only stdin; scratch removed',async t=>{
   const f=await fake(t,success);
   const previous=process.env.PAIRCOACH_TOKEN,key=process.env.GEMINI_API_KEY;
   process.env.PAIRCOACH_TOKEN='PRIVATE_HTTP_TOKEN';process.env.GEMINI_API_KEY='PRIVATE_GEMINI_KEY';
   t.after(()=>{if(previous===undefined)delete process.env.PAIRCOACH_TOKEN;else process.env.PAIRCOACH_TOKEN=previous;if(key===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=key;});
   const dirty={...context,rootPath:'PRIVATE_ROOT',future:'PRIVATE_FUTURE',lastRun:{runId:'run-1',mode:'RUN_MAIN',status:'SUCCEEDED',exitCode:0,workspaceVersionAtStart:4,workspaceChangedDuringRun:false,testOutcome:'NOT_APPLICABLE',testCount:null,startedAt:'s',finishedAt:'e',outputTail:'PRIVATE_STDOUT'}} as any;
   assert.deepEqual(await f.provider.decide(dirty,new AbortController().signal),{kind:'REPLY',text:'preview_sum odejmuje zamiast dodawać.'});
-  const r=await f.read();assert.deepEqual(r.entries.sort(),['.agents','AGENTS.md']);assert.notEqual(r.cwd,process.cwd());assert.equal(r.cwd.startsWith(f.rootPath+path.sep),false);
-  assert.equal(r.argv[0],'exec');for(const a of ['--ephemeral','--ignore-user-config','--ignore-rules','--skip-git-repo-check','--json'])assert(r.argv.includes(a));
+  const r=await f.read();assert.deepEqual(r.entries,[]);assert.notEqual(r.cwd,process.cwd());assert.equal(r.cwd.startsWith(f.rootPath+path.sep),false);
+  assert.equal(r.argv[0],'exec');for(const a of ['--skip-git-repo-check','--json'])assert(r.argv.includes(a));
   assert.equal(r.argv[r.argv.indexOf('--sandbox')+1],'read-only');assert.equal(r.argv.at(-1),'-');
-  for(const c of ['mcp_servers={}','web_search="disabled"','project_doc_max_bytes=32768','skills.include_instructions=true','features.shell_tool=false','features.apps=false','features.plugins=false','features.hooks=false'])assert(r.argv.includes(c));
-  const sent=JSON.parse(r.input);assert.equal(sent.documents[0].content,context.documents[0].content);assert.equal(sent.messages[0].text,context.messages[0].text);assert.equal(sent.lastRun.runId,'run-1');
+  for(const c of ['mcp_servers={}','web_search="disabled"','project_doc_max_bytes=0','skills.include_instructions=false','cli_auth_credentials_store="file"','features.shell_tool=false','features.apps=false','features.plugins=false','features.hooks=false'])assert(r.argv.includes(c));
+  const sent=JSON.parse(r.input);assert.equal(sent.documents[0].content,context.documents[0].content);assert.equal(sent.recentChat[0].text,context.messages[0].text);assert.equal(sent.lastRun.runId,'run-1');
   for(const privateValue of ['PRIVATE_HTTP_TOKEN','PRIVATE_GEMINI_KEY','PRIVATE_ROOT','PRIVATE_FUTURE','PRIVATE_STDOUT'])assert.equal(JSON.stringify(r.argv).includes(privateValue)||r.input.includes(privateValue)||JSON.stringify(r.env).includes(privateValue),false);
-  const {decision}=CODEX_COACH_SCHEMA.properties;
-  assert.deepEqual(r.schema,{...CODEX_COACH_SCHEMA,properties:{decision:{anyOf:
-    decision.anyOf.filter((branch:any)=>!branch.properties.kind.const.startsWith('HISTORY_'))}}});
-  await assert.rejects(fs.stat(path.dirname(r.cwd)),{code:'ENOENT'});
+  assert.ok(r.instructions.includes(f.provider.character.files[0].content.toString('utf8')));
+  for (const removed of ['--ephemeral','--ignore-user-config','--ignore-rules']) assert.ok(!r.argv.includes(removed));
+  const instructionsPath = JSON.parse(r.argv.find((arg:string)=>arg.startsWith('model_instructions_file=')).split('model_instructions_file=')[1]);
+  await assert.rejects(fs.stat(instructionsPath),{code:'ENOENT'});
 });
 
 for(const [label,body,code] of [
@@ -59,27 +60,27 @@ for(const [label,body,code] of [
   ['invalid decision',`emit({type:'item.completed',item:{type:'agent_message',text:'{"decision":{"kind":"EDIT","path":"../../foreign"}}'}});`,'COACH_CODEX_INVALID_RESPONSE'],
   ['stdout bound',`process.stdout.write('x'.repeat(524289));setInterval(()=>{},1000);`,'COACH_CODEX_OUTPUT_LIMIT'],
   ['stderr bound',`process.stderr.write('x'.repeat(65537));setInterval(()=>{},1000);`,'COACH_CODEX_OUTPUT_LIMIT'],
-  ['missing completion',`emit({type:'thread.started'});`,'COACH_CODEX_INCOMPLETE'],
+  ['missing completion',`emit({type:'thread.started',thread_id:'synthetic'});`,'COACH_CODEX_INCOMPLETE'],
   ['nonzero exit',success+'process.exitCode=2;','COACH_CODEX_INCOMPLETE'],
   ['unexpected event',`emit({type:'future.tool'});setInterval(()=>{},1000);`,'COACH_CODEX_UNEXPECTED_EVENT'],
 ] as const)test('Codex fakeCLI rejects '+label+' and removes scratch',async t=>{
   const f=await fake(t,body);await assert.rejects(f.provider.decide(context,new AbortController().signal),{message:code});
-  const r=await f.read();await assert.rejects(fs.stat(path.dirname(r.cwd)),{code:'ENOENT'});
+  const r=await f.read();await assert.rejects(fs.stat(scratchOf(r)),{code:'ENOENT'});
 });
 
 test('Codex fakeCLI AbortSignal kills own process tree before scratch cleanup; no delayed child sentinel',async t=>{
-  const f=await fake(t,`const child=cp.spawn(process.execPath,['-e',"setTimeout(()=>require('fs').writeFileSync(process.argv[1],'BAD'),1200)",record+'.sentinel'],{stdio:'ignore'});fs.writeFileSync(${JSON.stringify('child.pid')},String(child.pid));setInterval(()=>{},1000);`);
+  const f=await fake(t,`const child=cp.spawn(process.execPath,['-e',"setTimeout(()=>require('fs').writeFileSync(process.argv[1],'BAD'),1200)",record+'.sentinel'],{stdio:'ignore'});fs.writeFileSync(record+'.child.pid',String(child.pid));setInterval(()=>{},1000);`);
   const controller=new AbortController(),pending=f.provider.decide(context,controller.signal);
   // Attach immediately: a rejection is the expected completion, never an unhandled error.
   const rejected=assert.rejects(pending,{message:'COACH_CODEX_ABORTED'});
-  const r=await until(f.read);await until(()=>fs.readFile(path.join(r.cwd,'child.pid')));controller.abort();await rejected;
-  await delay(1400);await assert.rejects(fs.stat(f.record+'.sentinel'),{code:'ENOENT'});await assert.rejects(fs.stat(path.dirname(r.cwd)),{code:'ENOENT'});
+  const r=await until(f.read);await until(()=>fs.readFile(f.record+'.child.pid'));controller.abort();await rejected;
+  await delay(1400);await assert.rejects(fs.stat(f.record+'.sentinel'),{code:'ENOENT'});await assert.rejects(fs.stat(scratchOf(r)),{code:'ENOENT'});
 });
 
 test('Codex fakeCLI timeout and already-aborted input fail closed',async t=>{
   const f=await fake(t,'setInterval(()=>{},1000);',150);
   await assert.rejects(f.provider.decide(context,new AbortController().signal),{message:'COACH_CODEX_TIMEOUT'});
-  const r=await f.read();await assert.rejects(fs.stat(path.dirname(r.cwd)),{code:'ENOENT'});
+  const r=await f.read();await assert.rejects(fs.stat(scratchOf(r)),{code:'ENOENT'});
   const c=new AbortController();c.abort();await assert.rejects(f.provider.decide(context,c.signal),{name:'AbortError'});
 });
 
@@ -113,7 +114,7 @@ test('Codex records completed usage and counts unmeasured aborts only after disp
   });
 });
 
-test('editor isolates the Codex home, resumes with a diff, and rotates after ten turns',async t=>{
+test('chat and editor share a managed Codex home and thread across tab switches, then rotate',async t=>{
   const f=await fake(t,[
     "const home=process.env.CODEX_HOME, resume=argv.indexOf('resume');",
     "const usagePath=require('node:path').join(home,'fixture-turn');",
@@ -122,8 +123,8 @@ test('editor isolates the Codex home, resumes with a diff, and rotates after ten
     "fs.writeFileSync(record+'.home',JSON.stringify({entries:fs.readdirSync(home).sort(),config:fs.readFileSync(require('node:path').join(home,'config.toml'),'utf8'),digest:require('node:crypto').createHash('sha256').update(fs.readFileSync(require('node:path').join(home,'auth.json'))).digest('hex')}));",
     "fs.writeFileSync(usagePath,String(turns));",
     "emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});",
-    "emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'HINT',text:'Local hint.'}})}});",
-    "emit({type:'turn.completed',usage:{input_tokens:100*turns,cached_input_tokens:60*(turns-1),output_tokens:5*turns}});",
+    "emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'HINT',text:'Local hint.',evidenceIndices:null}})}});",
+    "emit({type:'turn.completed',usage:{input_tokens:100,cached_input_tokens:turns===1?0:60,output_tokens:5}});",
   ].join('\n'));
   const {createHash}=await import('node:crypto');
   const userHome=path.join(f.base,'global-codex');
@@ -138,7 +139,7 @@ test('editor isolates the Codex home, resumes with a diff, and rotates after ten
   const budget=new ModelBudget();
   const provider=new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget);
   t.after(()=>{
-    provider.resetEditorThread();
+    provider.resetExerciseThread();
     if(previous===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=previous;
   });
   const active='main.py', first='def preview_sum(a, b):\n    return a - b\n';
@@ -150,7 +151,7 @@ test('editor isolates the Codex home, resumes with a diff, and rotates after ten
   const one=await f.read(), home=JSON.parse(await fs.readFile(f.record+'.home','utf8'));
   assert.notEqual(one.env.CODEX_HOME,userHome);
   assert.deepEqual(one.entries,[]);
-  assert.deepEqual(home.entries,['auth.json','config.toml']);
+  assert.deepEqual(home.entries,['auth.json','auth.lock','config.toml','work']);
   assert.match(home.config,/mcp_servers = \{\}/);
   assert.match(home.config,/sandbox_mode = "read-only"/);
   assert.equal(home.digest,createHash('sha256').update(auth).digest('hex'));
@@ -160,24 +161,26 @@ test('editor isolates the Codex home, resumes with a diff, and rotates after ten
   assert.ok(one.argv.includes('skills.include_instructions=false'));
   assert.ok(one.argv.includes('model_reasoning_effort="low"'));
   assert.ok(one.argv.some((arg:string)=>arg.startsWith('model_instructions_file=')));
-  assert.deepEqual(one.schema.properties.decision.anyOf.map((item:any)=>item.properties.kind.const).sort(),['EDIT','HINT','REPLY','SILENT']);
+  assert.deepEqual(one.schema.properties.decision.anyOf.map((item:any)=>item.properties.kind.const).sort(),['HINT','REPLY','SILENT']);
   await provider.decide(request(first+'# second\n'),signal);
   const two=await f.read();
   assert.ok(two.argv.includes('resume'));assert.equal(two.env.CODEX_HOME,one.env.CODEX_HOME);
   assert.equal(two.input.includes('preview_sum'),false);
-  assert.deepEqual(JSON.parse(two.input).diff,{startLine:3,deleteLines:0,insertLines:['# second']});
+  assert.deepEqual(JSON.parse(two.input).changes,[{path:active,version:2,startLine:3,deleteLines:0,insertLines:['# second']}]);
   assert.deepEqual(budget.snapshot(),{calls:2,inputTokens:200,outputTokens:10,cachedInputTokens:60,unmeasuredAborts:0});
-  for(let turn=3;turn<=10;turn++)await provider.decide(request(first+'# '+turn+'\n'),signal);
+  const switched = request(first,'another.py');
+  await provider.decide({...switched,editorRequest:undefined,activeFilePath:'another.py',
+    trigger:{reason:'CHAT',messageId:context.messages[0].messageId}},signal);
+  const chat=await f.read();
+  assert.ok(chat.argv.includes('resume'));
+  assert.equal(chat.argv.at(-2),two.argv.at(-2));
+  assert.equal(JSON.parse(chat.input).request.text,context.messages[0].text);
+  for(let turn=4;turn<=15;turn++)await provider.decide(request(first+'# '+turn+'\n'),signal);
   await provider.decide(request(first),signal);
   const rotated=await f.read();
   assert.equal(rotated.argv.includes('resume'),false);
-  assert.equal(rotated.input.split('\nFile:\n')[0],one.input.split('\nFile:\n')[0]);
-  assert.notEqual(rotated.env.CODEX_HOME,one.env.CODEX_HOME);
-  await provider.decide(request(first,'another.py'),signal);
-  const switched=await f.read();
-  assert.equal(switched.argv.includes('resume'),false);
-  assert.notEqual(switched.env.CODEX_HOME,rotated.env.CODEX_HOME);
-  provider.resetEditorThread();
+  assert.equal(rotated.env.CODEX_HOME,one.env.CODEX_HOME);
+  provider.resetExerciseThread();
   await provider.decide(request(first,'another.py'),signal);
   assert.equal((await f.read()).argv.includes('resume'),false);
 });
@@ -250,7 +253,7 @@ test('Codex selection reaches real backend/WS consented chat via fakeCLI, not a 
   const reply=await peer.take(m=>m.type==='CHAT_REPLY'&&m.payload.text.includes('preview_sum'));
   assert(reply.payload.text.includes('odejmuje'));const record=await f.read();const sent=JSON.parse(record.input);
   assert(sent.documents.some((d:any)=>d.path==='main.py'&&d.content.includes('return a-b')));
-  assert(sent.messages.some((m:any)=>m.text.includes('Dlaczego preview_sum')));assert.equal(record.env.PAIRCOACH_TOKEN,undefined);
+  assert.match(sent.request.text,/Dlaczego preview_sum/);assert.equal(record.env.PAIRCOACH_TOKEN,undefined);
   peer.assertProtocol();
 });
 
@@ -260,12 +263,12 @@ test('Codex report uses report schema/instruction and preserves bounded isolated
   assert.equal(result,'# Podsumowanie\nTesty: 3 zaliczone.');
   const r=await f.read();
   assert.deepEqual(r.schema.required,['markdown']);
-  assert(r.argv.some((a:string)=>a.includes('developer_instructions=')&&a.includes('REPORT_INSTRUCTION')));
+  assert.ok(r.instructions.includes('REPORT_INSTRUCTION'));
   assert.equal(JSON.parse(r.input).runs[0].testCount,3);
   assert.equal(r.env.GEMINI_API_KEY,undefined);
   assert.deepEqual(r.entries,[]);
   for(const flag of ['--ephemeral','project_doc_max_bytes=0','skills.include_instructions=false']) assert.ok(r.argv.includes(flag));
-  await assert.rejects(fs.stat(r.cwd));
+  await assert.rejects(fs.stat(scratchOf(r)));
 });
 
 for (const mode of ['codex', 'disabled', 'injected', 'factory', 'injected-report'] as const)
@@ -330,14 +333,14 @@ test('public Finish report source and projection: '+mode,async t=>{
 });
 
 test('coach and report use the pinned model with different effort; API credentials stay outside child',async t=>{
-  const f=await fake(t,`const report=JSON.parse(fs.readFileSync(argv[argv.indexOf('--output-schema')+1],'utf8')).required[0]==='markdown';emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(report?{markdown:'Raport Codex.'}:{decision:{kind:'REPLY',text:'Odpowiedź Codex.'}})}});emit({type:'turn.completed'});`);
+  const f=await fake(t,`const report=JSON.parse(fs.readFileSync(argv[argv.indexOf('--output-schema')+1],'utf8')).required[0]==='markdown';if(!report)emit({type:'thread.started',thread_id:'synthetic'});emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(report?{markdown:'Raport Codex.'}:{decision:{kind:'REPLY',text:'Odpowiedź Codex.'}})}});emit({type:'turn.completed'});`);
   const oldKey=process.env.OPENAI_API_KEY,oldUrl=process.env.OPENAI_BASE_URL;
   process.env.OPENAI_API_KEY='SYNTHETIC_DO_NOT_FORWARD';process.env.OPENAI_BASE_URL='https://synthetic.invalid';
   t.after(()=>{if(oldKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=oldKey;if(oldUrl===undefined)delete process.env.OPENAI_BASE_URL;else process.env.OPENAI_BASE_URL=oldUrl;});
   await f.provider.decide(context,new AbortController().signal);const coach=await f.read();
   assert.equal(await f.provider.generateReport({aiConsent:true},'Report',new AbortController().signal),'Raport Codex.');const report=await f.read();
   for(const record of [coach,report]){
-    assert.equal(record.argv[record.argv.indexOf('--model')+1],'gpt-6.1-sol');
+    assert.equal(record.argv[record.argv.indexOf('--model')+1],'gpt-6.1-terra');
     assert.equal(record.env.OPENAI_API_KEY,undefined);assert.equal(record.env.OPENAI_BASE_URL,undefined);
   }
   assert.ok(coach.argv.includes('model_reasoning_effort="low"'));
@@ -363,14 +366,14 @@ test('native calls start fresh even after reopening a project with an existing t
       await provider.decide(turn,new AbortController().signal);
       const sessions = reopened.snapshot().nativeSessions;
       assert.equal(sessions['default:gpt-6.1-sol:medium'],legacy);
-      assert.notEqual(sessions['default:gpt-6.1-sol:low:latest'],latest);
-      latest = sessions['default:gpt-6.1-sol:low:latest'];
+      assert.notEqual(sessions['default:exercise:latest'],latest);
+      latest = sessions['default:exercise:latest'];
       assert.match(latest,/^[a-f0-9-]{36}$/u);
     } finally {
       reopened.close();
     }
     const r=await f.read();
-    assert.match(r.input,locale==='en'?/ALL future user-facing replies.*MUST be in English/:/Wszystkie przyszłe odpowiedzi.*po polsku/);
+    assert.equal(JSON.parse(r.input).locale,locale);
     assert.ok(r.input.includes('Dlaczego suma jest błędna?'));
     assert.ok(r.input.includes('Old request must not be replayed.'));
     assert.equal(r.argv.includes('resume'),false);
@@ -462,19 +465,21 @@ test('local Codex readiness rejects absent or non-file executables without a pro
   await assert.rejects(fs.stat(f.record),{code:'ENOENT'});
 });
 
-test('plain saves skip Codex, an explicit editor question produces a bubble, and chat uses a fresh call',async t=>{
+test('plain saves skip Codex, an explicit editor question produces a bubble, and chat resumes its thread',async t=>{
   const thread='11111111-1111-4111-8111-111111111111';
   const f=await fake(t,`
-    const isEditor=input.startsWith('Answer the explicit PairCoach editor request');
-    const context=isEditor?{}:JSON.parse(input.split('\\n')[1]);
+    const context=JSON.parse(input),isEditor=!!context.request?.intent;
     emit({type:'thread.started',thread_id:${JSON.stringify(thread)}});
-    const decision=isEditor?{kind:'REPLY',text:'Check the bounds before indexing.'}:
-      context.trigger?.reason==='CHAT'?{kind:'REPLY',text:'Distinct chat answer.'}:{kind:'SILENT',reason:'not a question'};
-    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(isEditor?{decision}:{decision,memoryNote:''})}});
+    if (!isEditor)emit({type:'item.completed',item:{type:'error',
+      message:'This session was recorded with model \`gpt-6.1-terra\` but is resuming with \`gpt-6.1-sol\`. Consider switching back to \`gpt-6.1-terra\` as it may affect Codex performance.'}});
+    const decision=isEditor?{kind:'REPLY',text:'Check the bounds before indexing.'}:{kind:'REPLY',text:'Distinct chat answer.'};
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision,memoryNote:''})}});
     emit({type:'turn.completed'});`);
   const {createPairCoachServer}=await import('../../src/server/http');
   const {LiveBackend}=await import('../../src/services/LiveBackend');
   const {seedRuntimeSettings,settings}=await import('../qa/helpers');
+  const otherContent='def second(xs):\n    return xs[1]\n';
+  await fs.writeFile(path.join(f.rootPath,'other.py'),otherContent);
   const baseContent='def first(xs):\n    return xs[0]\n';
   await fs.writeFile(path.join(f.rootPath,'main.py'),baseContent);
   await seedRuntimeSettings(f.rootPath,{...settings,aiConsent:true});
@@ -515,24 +520,32 @@ test('plain saves skip Codex, an explicit editor question produces a bubble, and
   assert.equal(live.getState().pendingPaths.length,0);assert.equal(await fs.readFile(path.join(f.rootPath,'main.py'),'utf8'),content);
   const first=await f.read();
   assert.equal(first.argv.includes('resume'),false);
-  assert.deepEqual(first.schema.required,['decision']);
-  assert.deepEqual(first.schema.properties.decision.anyOf.map((branch:any)=>branch.properties.kind.const).sort(),['EDIT','HINT','REPLY','SILENT']);
+  assert.deepEqual(first.schema.required,['decision','memoryNote']);
+  assert.deepEqual(first.schema.properties.decision.anyOf.map((branch:any)=>branch.properties.kind.const).sort(),['HINT','REPLY','SILENT']);
   assert.equal(first.argv.includes('--ephemeral'),false);
-  assert.deepEqual((await savedState()).nativeSessions,{});
-  const projection=JSON.parse(first.input.split('\nRequest:\n')[1]);
+  assert.equal((await savedState()).nativeSessions['default:exercise:latest'],thread);
+  const projection=JSON.parse(first.input).request;
   assert.equal(projection.intent,'HINT');
   assert.equal(projection.text,'Please give me a brief hint.');
+  await live.selectFile('other.py');
+  live.updateEditorView({projectId:app.workspace.projectId,path:'other.py',content:otherContent,cursor:{line:2,column:5},
+    selection:{startLine:2,startColumn:5,endLine:2,endColumn:11}});
+  await until(async()=>assert.equal(app.session.getEditorView()?.path,'other.py'));
+  live.setCoachModelTier('sol');
+  await until(async()=>assert.equal(live.getState().coachModelTier,'sol'));
   assert.equal(await live.sendChatMessage('Which line indexes the collection?'),true,live.getState().connectionError??undefined);
   await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.message,'Distinct chat answer.'));
   const second=await f.read();
   assert.ok(Object.values((await savedState()).nativeSessions).includes(thread));
-  assert.equal(second.argv.includes('resume'),false);
+  assert.deepEqual(second.argv.slice(-3),['resume',thread,'-']);
+  assert.equal(second.argv[second.argv.indexOf('--model')+1],'gpt-6.1-sol');
   assert.deepEqual(second.schema.required,['decision','memoryNote']);
   assert.equal(second.schema.properties.decision.anyOf.some((branch:any)=>branch.properties.kind.const==='SILENT'),false);
-  const instructions = (record: {argv:string[]}) => record.argv.find(arg=>arg.startsWith('developer_instructions='));
+  const instructions = (record: {instructions:string}) => record.instructions;
   assert.ok(instructions(first)!.length<instructions(second)!.length);
   assert.match(second.input,/Which line indexes the collection/);
-  assert.equal(JSON.parse(second.input.split('\n')[1]).view.selectedText,'return');
+  assert.equal(JSON.parse(second.input).view.selectedText,'return');
+  assert.ok(JSON.parse(second.input).changes.some((change:{path:string})=>change.path==='other.py'));
 });
 
 for(const [label,decision,memory,reason] of [

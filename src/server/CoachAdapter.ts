@@ -71,6 +71,8 @@ export class CoachAdapter {
   constructor(private readonly options: CoachOptions) {
     this.messages.push(...structuredClone(options.restoredMessages?.slice(-100) ?? []));
     this.provider = options.provider ?? defaultCoachProvider();
+    if (this.provider.defaultModelTier && !options.session.state.coachModelTier)
+      options.session.setCoachModelTier(this.provider.defaultModelTier);
     this.explicitOnly = this.provider.mode === 'CODEX' || this.provider.mode === 'GEMINI';
     this.sensitive = [...(options.sensitiveValues ?? []), ...(process.env.GEMINI_API_KEY ? [process.env.GEMINI_API_KEY] : [])];
     options.session.on('veto', this.onVeto);
@@ -140,7 +142,7 @@ export class CoachAdapter {
     const { workspace, session } = this.options;
     const { path, version, content } = document;
     if (this.closed || this.options.canAnalyze?.() === false || !workspace.settings.aiConsent ||
-        !session.canDiscuss(true)) return;
+        !session.canDiscuss(true, false, true)) return;
     if (/\.(java|py|js|jsx|ts|tsx)$/i.test(path) && isContextPathAllowed(path) &&
         workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) {
       const safe = redactSecrets(content, this.sensitive);
@@ -149,10 +151,13 @@ export class CoachAdapter {
       const previous = this.editorRequest?.path === path ? this.editorRequest.text : undefined;
       const request = Buffer.byteLength(safe, 'utf8') <= CONTEXT_DOCUMENT_BYTES
         ? committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, /\.py$/i.test(path)) : undefined;
-      if (request) this.editorRequest = { ...request, path, documentVersion: version };
+      if (request) {
+        this.editorRequest = { ...request, path, documentVersion: version };
+        session.noteNewFact('EDITOR');
+      }
       else if (previous !== undefined) this.editorRequest = undefined;
     }
-    if (!this.editorRequest && (session.state.aiStatus === 'FAILED' || this.activeRequest?.editorRequest)) return;
+    if (session.state.cooldownAfterVeto || !this.editorRequest && (session.state.aiStatus === 'FAILED' || this.activeRequest?.editorRequest)) return;
     if (!this.explicitOnly && !this.editorRequest && !this.isExplicit(this.activeRequest) && !this.isExplicit(this.pending) &&
         session.state.lifecycle === 'READY' && session.state.aiStatus === 'READY') {
       session.start(session.state.timer.limitMs, session.state.timer.pauseOnHidden);
@@ -426,6 +431,7 @@ export class CoachAdapter {
           throw new CoachResponseRejected('EDITOR_SCOPE');
         if (decision.kind === 'HINT') this.assertHintEvidence(decision, context);
         if (request.intent === 'COMMENT' && decision.kind === 'REPLY' && mayWrite) {
+          if (Array.from(decision.text).length > 400) this.deliverEditorText(decision.text, request, pending);
           const document = context.documents.find(doc => doc.path === request.path)!;
           const step = commentInsertion(document.content, request, /\.py$/i.test(request.path), decision.text);
           const purpose = context.locale === 'en' ? 'Add a comment' : 'Dopisanie komentarza';
@@ -449,6 +455,7 @@ export class CoachAdapter {
         return this.replyToChat(decision.text, pending);
       case 'HINT': {
         this.assertHintEvidence(decision, context);
+        if (Array.from(decision.text).length > 400) return this.replyToChat(decision.text, pending);
         if (decision.path) {
           const document = context.documents.find(doc => doc.path === decision.path);
           if (!document) throw new Error('STALE_HINT');
@@ -520,7 +527,10 @@ export class CoachAdapter {
         const document = this.options.workspace.getDocument(request.path);
         const matches = editorRequestMatches(redactSecrets(document.content, this.sensitive), request.text, /\.py$/i.test(request.path));
         if (matches.length === 1) {
-          this.inlineHint(text, document, matches[0].line);
+          const safe = redactSecrets(text, this.sensitive).trim();
+          const fullReplyInChat = Array.from(safe).length > 400;
+          this.inlineHint(safe, document, matches[0].line, fullReplyInChat);
+          if (fullReplyInChat) this.replyToChat(safe, pending);
           return;
         }
       } catch { /* The chat can still display the answer when the anchor is unavailable. */ }
@@ -528,16 +538,18 @@ export class CoachAdapter {
     this.replyToChat(text, pending);
   }
 
-  private inlineHint(text: string, document: CoachContext['documents'][number] | undefined, line: number): void {
+  private inlineHint(text: string, document: CoachContext['documents'][number] | undefined, line: number, fullReplyInChat = false): void {
     if (!document) return;
-    const safeText = Array.from(redactSecrets(text, this.sensitive).trim()).slice(0, 400).join('');
+    const characters = Array.from(redactSecrets(text, this.sensitive).trim());
+    const safeText = fullReplyInChat ? characters.slice(0, 399).join('').trimEnd() + '…' : characters.slice(0, 400).join('');
     if (!safeText) return;
     const anchor = Math.min(line, document.content.split('\n').length);
     this.clearPointer();
     this.options.emit('COACH_HINT_BUBBLE', { id: randomUUID(), severity: 'NEUTRAL', text: safeText,
       source: 'EDITOR_REQUEST', path: document.path, documentVersion: document.version, evidenceIds: [],
+      ...(fullReplyInChat && { fullReplyInChat }),
       range: { startLine: anchor, startColumn: 1, endLine: anchor, endColumn: 1 } });
-    this.rememberReply(safeText);
+    if (!fullReplyInChat) this.rememberReply(safeText);
   }
 
   private rememberReply(text: string): void {
@@ -808,18 +820,17 @@ export class CoachAdapter {
     if (!this.closed && this.options.session.getSession().aiStatus === 'THINKING') this.setIdleStatus();
   }
   resetAttempt():void {
-    this.abort();this.resetEditorThread();this.lastRun=null;this.interventions.length=0;this.fingerprints.clear();
+    this.abort();this.resetExerciseThread();this.lastRun=null;this.interventions.length=0;this.fingerprints.clear();
   }
 
-  resetEditorThread(): void {
-    this.provider.resetEditorThread?.();
+  resetExerciseThread(): void {
+    this.provider.resetExerciseThread?.();
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
     this.abort();
-    this.resetEditorThread();
     this.options.session.off('veto', this.onVeto);
     this.options.session.off('invalidate', this.onInvalidate);
     this.options.session.off('state', this.onState);

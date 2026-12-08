@@ -9,8 +9,9 @@ import { APPLICATION_TURN_POLICY, COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES,
 export interface CoachProvider {
   readonly name: string;
   readonly mode?: 'GEMINI' | 'CODEX' | 'LOCAL_FALLBACK' | 'INJECTED';
+  readonly defaultModelTier?: import('../../shared/coachModel').CoachModelTier;
   locallyAvailable?(): boolean;
-  resetEditorThread?(): void;
+  resetExerciseThread?(): void;
   decide(context: Readonly<CoachContext>, signal: AbortSignal): Promise<unknown>;
   generateReport?(facts: unknown, systemPrompt: string, signal: AbortSignal, locale?: 'pl' | 'en'): Promise<string>;
 }

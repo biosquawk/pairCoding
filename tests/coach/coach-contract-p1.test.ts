@@ -154,45 +154,24 @@ test('MUTE is bound to current pending STUDENT CHAT, never old ID, nonCHAT, coac
   }
 });
 
-test('synthetic child: actual Codex stdin copies capabilities/evidence/proposals, excludes nested future metadata, legacy defaults',async t=>{
-  let provider!: CodexCoachProvider, completed=0;
-  const f=await fixture(t,{name:'synthetic-codex',decide:async(c,signal)=>{const result=await provider.decide(c,signal);completed++;return result;}});
+test('synthetic child captures explicit request and index map without private future fields',async t=>{
+  const f=await fixture(t,{name:'synthetic-codex',decide:async()=>({kind:'REPLY',text:'Fixture'})});
   const context=buildContext(f.workspace,f.session.getSession(),[chat('current','help')],null,[]);
   const record=path.join(f.base,'child.json'),exe=path.join(f.base,'capture.cjs');
   await writeFile(exe,`#!${process.execPath}
 const fs=require('node:fs');let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>input+=s);process.stdin.on('end',()=>{
- const context=JSON.parse(input);fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({input:context,args:process.argv.slice(2)}));
- const emit=v=>process.stdout.write(JSON.stringify(v)+'\\n');
- const decision=context.trigger?.reason==='CHAT'?{kind:'REPLY',text:'Synthetic reply'}:{kind:'SILENT',reason:'synthetic'};
- emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision})}});emit({type:'turn.completed'});
+ fs.writeFileSync(${JSON.stringify(record)},input);
+ for(const frame of [{type:'thread.started',thread_id:'synthetic'},
+ {type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'Synthetic reply'}})}},
+ {type:'turn.completed'}])console.log(JSON.stringify(frame));
 });\n`,{mode:0o700});
-  provider=new CodexCoachProvider(exe,5000);
-  f.adapter.trigger('CHAT',chat('actual-chat','help'));
-  await until(()=>completed===1);
-  const actual=JSON.parse(await readFile(record,'utf8')).input;
-  assert.deepEqual(actual.trigger,{reason:'CHAT',messageId:'actual-chat'});
-  assert.deepEqual(actual.allowedEvidenceIds,['actual-chat']);
-  assert.deepEqual(actual.capabilities,{canGenerateTests:false});
-  assert.deepEqual(actual.allowedProposalKinds,[...ALLOWED_PROPOSAL_KINDS]);
-  assert.equal(f.events.some(e=>e.type==='ERROR'),false);
-  await provider.decide({...context,capabilities:{canGenerateTests:false,privateFuture:'PRIVATE_FUTURE'} as any,
-    privateFuture:'PRIVATE_ROOT'} as any,new AbortController().signal);
+  const provider=new CodexCoachProvider(exe,5000);
+  await provider.decide({...context,trigger:{reason:'CHAT',messageId:'current'},
+    capabilities:{canGenerateTests:false,privateFuture:'PRIVATE_FUTURE'},privateFuture:'PRIVATE_ROOT'} as any,new AbortController().signal);
   const sent=JSON.parse(await readFile(record,'utf8'));
-  assert.deepEqual(sent.input.capabilities,{canGenerateTests:false});
-  assert.deepEqual(sent.input.allowedProposalKinds,[...ALLOWED_PROPOSAL_KINDS]);
-  assert.deepEqual(sent.input.allowedEvidenceIds,['current']);
+  assert.equal(sent.request.text,'help');
+  assert.deepEqual(sent.evidence,[{index:0,id:'current'}]);
   assert.doesNotMatch(JSON.stringify(sent),/PRIVATE_FUTURE|PRIVATE_ROOT/);
-  assert.match(sent.args.join(' '),/allowedEvidenceIds/);
-  const schemaPath=sent.args[sent.args.indexOf('--output-schema')+1];
-  const defaultsArgs=codexCoachArgs(schemaPath,undefined,provider.configuration),key='developer_instructions=';
-  const baseInstruction=JSON.parse(defaultsArgs.find(arg=>arg.startsWith(key))!.slice(key.length));
-  assert.deepEqual(sent.args,codexCoachArgs(schemaPath,baseInstruction+coachLocaleInstruction(context.locale),provider.configuration));
-  assert.equal(sent.input.applicationTurnRules,DURABLE_COACH_RULES);
-  const {capabilities:_,allowedEvidenceIds:__,allowedProposalKinds:___,...legacy}=context;
-  await provider.decide(legacy,new AbortController().signal);
-  const defaults=JSON.parse(await readFile(record,'utf8')).input;
-  assert.deepEqual(defaults.capabilities,{canGenerateTests:false});
-  assert.deepEqual(defaults.allowedEvidenceIds,[]);assert.deepEqual(defaults.allowedProposalKinds,[]);
 });
 
 test('actual adapter RUN evidence is available and valid without fabricating a file/snapshot ID',async t=>{

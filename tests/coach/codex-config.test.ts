@@ -12,14 +12,14 @@ test('configured Codex is enabled by default and an explicit off wins',()=>{
   assert.equal(selectedCoachProvider({PAIRCOACH_COACH_PROVIDER:'off'}),'off');
 });
 
-test('shipped config pins gpt-6.1-sol low in explicit local CLI arguments',()=>{
+test('shipped config defaults to Auto / gpt-6.1-terra low in explicit local CLI arguments',()=>{
   const config=loadCodexConfig(DEFAULT_CONFIG_PATH,{});
-  assert.deepEqual(config,{model:'gpt-6.1-sol',reasoning_effort:'low'});
+  assert.deepEqual(config,{tier:'auto',model:'gpt-6.1-terra',reasoning_effort:'low'});
   assert(Object.isFrozen(config));
   const args=codexCoachArgs('schema.json','instruction',config);
-  assert.equal(args[args.indexOf('--model')+1],'gpt-6.1-sol');
+  assert.equal(args[args.indexOf('--model')+1],'gpt-6.1-terra');
   assert(args.includes('model_reasoning_effort="low"'));
-  assert(args.includes('--ignore-user-config'));
+  assert(args.includes('cli_auth_credentials_store="file"'));
   assert(!args.some(a=>/api_key|base_url|--oss/.test(a)));
 });
 

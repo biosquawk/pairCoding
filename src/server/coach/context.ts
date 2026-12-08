@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ChatEntry, Document, Run, Session, Settings, Snapshot } from '../../shared/protocol';
-import {projectRunFacts, type RunFacts} from './runFacts';
+import {projectCoachRunFacts, type CoachRunFacts} from './runFacts';
 import { viewOffsets, type VersionedEditorView } from '../EditorView';
 import type { SourceRequest } from './editorRequest';
 
@@ -16,6 +16,7 @@ export const CONTEXT_DOCUMENT_BYTES = 65536;
 export const ALLOWED_PROPOSAL_KINDS = ['RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'] as const;
 export type EditorRequest = SourceRequest & { path: string; documentVersion: number };
 export interface CoachContext {
+  modelTier?: import('../../shared/coachModel').CoachModelTier;
   sprint?: import("../sprint/sprintFacts").SprintCoachContext;
   locale?: import("../../shared/durable-project").Locale;
   durableProject?: {projectId:string;rules:string[];notes:string[];transitions:unknown[];observations:unknown[]};
@@ -39,7 +40,7 @@ export interface CoachContext {
     preview?: { action: import('../../shared/editHistory').EditHistoryAction; steps: number; content: string; truncated: boolean };
   };
   messages: ChatEntry[];
-  lastRun: RunFacts | null;
+  lastRun: CoachRunFacts | null;
   previousInterventions: { kind: string; path: string | null; workspaceVersion: number }[];
 }
 
@@ -164,14 +165,14 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
       snapshotId:snapshot.snapshotId,label:snapshot.label,workspaceVersion:snapshot.workspaceVersion,
       paths:snapshot.paths.filter(isContextPathAllowed),
     })).filter(snapshot=>snapshot.paths.length>0),
-    workspaceVersion: workspace.workspaceVersion, controlEpoch: session.controlEpoch,
+    workspaceVersion: workspace.workspaceVersion, controlEpoch: session.controlEpoch, modelTier: session.coachModelTier,
     taskMode: settings.taskMode, taskFilePath: allowed(settings.taskFilePath),
     reviewNotesPath: isContextPathAllowed(settings.reviewNotesPath) ? settings.reviewNotesPath : '[EXCLUDED]',
     activeFilePath: allowed(activePath),
     timer: { status: session.timer.status, elapsedMs: session.timer.elapsedMs, limitMs: session.timer.limitMs },
     documents, omittedPaths, view: !request || view?.path === request.path ? projectView(view, workspace, session, rawDocuments, sensitiveValues) : null,
     messages: messages.slice(-20).map(message => ({ ...message, text: redact(message.text) })),
-    lastRun: lastRun ? projectRunFacts(lastRun) : null,
+    lastRun: lastRun ? projectCoachRunFacts(lastRun, redact) : null,
     previousInterventions: previousInterventions.slice(-20),
   };
   // Metadata can also contain a pasted token (filename/message ID), not just code.

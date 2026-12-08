@@ -21,12 +21,12 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
   const label = text('Tokeny sesji', 'Session tokens');
   const pending = usage?.session.pending ?? 0;
   const missing = usage?.session.unmeasured ?? 0;
-  const lowerBound = pending > 0 || missing > 0 || usage?.storageError;
+  const lowerBound = pending > 0 || missing > 0 || !!usage?.session.missingCacheCalls || usage?.storageError;
   const session = usage?.session;
   const empty = !!projectName && !exerciseOpen && !offline;
   const cached = session ? session.cachedInputTokens : empty ? 0 : null;
   const fresh = session && session.inputTokens !== null && cached !== null && session.outputTokens !== null
-    ? session.inputTokens - cached + session.outputTokens : empty ? 0 : null;
+    ? (session.freshInputTokens ?? session.inputTokens - cached) + session.outputTokens : empty ? 0 : null;
   const caption = (f: Intl.NumberFormat) => {
     const show = (count: number | null) => count === null ? '—' : (lowerBound ? '≥ ' : '') + f.format(count);
     return show(fresh) + ' ' + text('świeże', 'uncached') + ' · ' + show(cached) + ' ' + text('cache', 'cached');
@@ -35,10 +35,11 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
   const callLabel = (reason: TokenUsageReason) => text(...reasons[reason]);
   const status = pending > 0 && inFlight ? text('W toku', 'In progress')+' · '+callLabel(inFlight.reason) : '';
   const unmeasured = missing ? format(missing)+' '+text('bez pomiaru', 'unmeasured') : '';
-  function breakdown(counts: TokenCounts) {
-    const uncached = counts.inputTokens === null || counts.cachedInputTokens === null ? null : counts.inputTokens - counts.cachedInputTokens;
+  function breakdown(counts: TokenCounts, freshInput?: number) {
+    const uncached = freshInput ?? (counts.inputTokens === null || counts.cachedInputTokens === null ? null : counts.inputTokens - counts.cachedInputTokens);
     return text('Wejście', 'Input')+' '+format(counts.inputTokens)+' · '+text('z cache', 'cached')+' '+format(counts.cachedInputTokens)+
-      ' · '+text('poza cache', 'uncached')+' '+format(uncached)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens);
+      ' · '+text('poza cache', 'uncached')+' '+format(uncached)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens)+
+      ' · '+text('w tym rozumowanie', 'including reasoning')+' '+format(counts.reasoningTokens ?? null);
   }
   return <>
     <button type="button" id="session-token-meter" popoverTarget={panel}
@@ -65,7 +66,11 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
           <div key={title}>
             <h3 className="font-semibold">{title} · {total.pending || total.unmeasured || usage.storageError ? '≥ ' : ''}{format(total.totalTokens)}</h3>
             <p>{format(total.calls)} {text('wywołań', 'calls')} · {format(total.pending)} {text('w toku', 'in progress')} · {format(total.unmeasured)} {text('bez pomiaru', 'unmeasured')}</p>
-            <p className="text-zinc-400">{breakdown(total)}</p>
+            <p className="text-zinc-400">{breakdown(total, total.freshInputTokens)}</p>
+            {!!total.missingCacheCalls && <p>{text('Wywołania bez danych o cache', 'Calls missing cache counts')} {format(total.missingCacheCalls)}</p>}
+            {!!total.missingReasoningCalls && <p>{text('Wywołania bez danych o rozumowaniu', 'Calls missing reasoning counts')} {format(total.missingReasoningCalls)}</p>}
+            {total.estimatedCredits !== undefined && <p>{text('Szacowane kredyty', 'Estimated credits')}{' '}
+              {!!total.missingCreditCalls && '≥ '}{new Intl.NumberFormat(localeTag, { maximumFractionDigits: 4 }).format(total.estimatedCredits)}</p>}
           </div>)}
         {usage.recent.length>0 && <div>
           <h3 className="font-semibold">{text('Ostatnie wywołania w projekcie','Recent project calls')}</h3>

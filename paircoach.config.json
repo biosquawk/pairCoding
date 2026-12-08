@@ -1,6 +1,7 @@
 {
   "codex": {
-    "model": "gpt-6.1-sol",
+    "tier": "auto",
+    "model": "gpt-6.1-terra",
     "reasoning_effort": "low"
   },
   "character": "default"
