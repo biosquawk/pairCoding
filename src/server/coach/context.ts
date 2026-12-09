@@ -32,7 +32,7 @@ export interface CoachContext {
   reviewNotesPath: string;
   activeFilePath: string | null;
   timer: { status: Session['timer']['status']; elapsedMs: number; limitMs: number | null };
-  documents: { path: string; version: number; content: string }[];
+  documents: { path: string; version: number; content: string; readOnly?: boolean }[];
   omittedPaths: string[];
   trigger?: { reason: string; messageId: string | null };
   editorRequest?: EditorRequest;
@@ -155,7 +155,7 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
       if (bytes + size > CONTEXT_DOCUMENT_BYTES) { omittedPaths.push(entry.path); continue; }
       bytes += size;
       rawDocuments.set(entry.path, doc);
-      documents.push({ path: entry.path, version: doc.version, content });
+      documents.push({ path: entry.path, version: doc.version, content, ...(doc.readOnly && { readOnly: true }) });
     } catch { omittedPaths.push(entry.path); }
   }
   const allowed = (path: string | null) => path && entries.some(entry => entry.path === path) ? path : null;
@@ -259,11 +259,25 @@ export function contextFingerprint(context: CoachContext): string {
   return createHash('sha256').update(JSON.stringify({ ...facts, messages: facts.messages.filter(m => m.author === 'STUDENT'), timer })).digest('hex');
 }
 
-export function isCoachWriteAllowed(path: string, settings: Settings): boolean {
-  if (!isContextPathAllowed(path) || path.toLowerCase() === settings.taskFilePath?.toLowerCase()) return false;
-  if (/(^|\/)(?:fixtures?|goldens?|config|\.github)(\/|\.|$)|(?:^|[.\/_-])config(?:[.\/_-]|$)/i.test(path)) return false;
-  if (/\.(json|json5|ya?ml|toml|ini|xml|lock|gradle|bat|cmd|ps1|sh)$/i.test(path) || /(^|\/)(?:Dockerfile|Makefile|AGENTS\.md)$/i.test(path)) return false;
-  if (/(^|\/)(?:requirements[^/]*\.txt|CMakeLists\.txt|\.editorconfig|\.vscode)(\/|$)/i.test(path)) return false;
-  if (settings.taskMode === 'CODE_REVIEW') return path.toLowerCase() === settings.reviewNotesPath.toLowerCase();
-  return /\.(java|py|js|jsx|ts|tsx)$/i.test(path);
+type CoachWriteSettings = Pick<Settings, 'taskFilePath' | 'taskMode' | 'reviewNotesPath'>;
+
+export function coachWriteDenial(path: string, settings: CoachWriteSettings): 'PROTECTED' | 'REVIEW_ONLY' | 'SOURCE_ONLY' | null {
+  const parts = path.toLowerCase().split('/');
+  const name = parts.at(-1)!;
+  if (!isContextPathAllowed(path) || path.toLowerCase() === settings.taskFilePath?.toLowerCase() ||
+      parts.some(part => /^(fixtures?|goldens?|credentials?|configs|scripts|build)$/.test(part)) ||
+      /(?:^|[._-])(golden|fixture)(?:[._-]|$)/i.test(name) ||
+      /(^|\/)(?:fixtures?|goldens?|config|\.github)(\/|\.|$)|(?:^|[.\/_-])config(?:[.\/_-]|$)/i.test(path) ||
+      /\.(json|json5|ya?ml|toml|ini|xml|lock|gradle|bat|cmd|ps1|sh|keystore)$/i.test(path) ||
+      /(^|\/)(?:Dockerfile|Makefile|AGENTS\.md|requirements[^/]*\.txt|CMakeLists\.txt|\.editorconfig|\.vscode)(\/|$)/i.test(path) ||
+      /^(.*config\.[^.]+|vite\..*|setup\.py|conftest\.py|.*\.d\.ts)$/i.test(name)) {
+    return 'PROTECTED';
+  }
+  if (settings.taskMode === 'CODE_REVIEW') return path === settings.reviewNotesPath ? null : 'REVIEW_ONLY';
+  if (!/\.(java|py|js|jsx|ts|tsx)$/i.test(name)) return 'SOURCE_ONLY';
+  return null;
+}
+
+export function isCoachWriteAllowed(path: string, settings: CoachWriteSettings): boolean {
+  return coachWriteDenial(path, settings) === null;
 }

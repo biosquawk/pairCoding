@@ -1062,8 +1062,12 @@
         },
         "textBlock": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "minLength": 0,
+          "maxLength": 4097,
+          "anyOf": [
+            { "maxLength": 4096 },
+            { "pattern": "^\\n|\\n$" }
+          ]
         }
       },
       "required": [
@@ -2748,8 +2752,12 @@
             },
             "textBlock": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 4096
+              "minLength": 0,
+              "maxLength": 4097,
+              "anyOf": [
+                { "maxLength": 4096 },
+                { "pattern": "^\\n|\\n$" }
+              ]
             },
             "contentHash": {
               "type": "string",

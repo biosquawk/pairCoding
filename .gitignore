@@ -30,5 +30,6 @@ docs/qa/teacher-unslop/**/.lock
 *.iws
 
 # Local full-source exports for code review.
+/export/
 /ingest/
 /.ingest/

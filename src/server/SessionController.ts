@@ -10,6 +10,7 @@ export class SessionController extends EventEmitter {
   readonly state: Session;
   leaseClientId: string | null = null;
   private editorView: { clientId: string; sessionId: string; view: VersionedEditorView } | null = null;
+  private explicitCoachPath: string | null = null;
   private elapsed = 0;
   private runningSince: number | null = null;
   private baseline = new Map<string, string>();
@@ -26,7 +27,7 @@ export class SessionController extends EventEmitter {
     // Any external/settings change invalidates coach authority before another step.
     if (change.actor === 'EXTERNAL' || change.actor === 'SETTINGS') {
       if (this.state.writeOwner === 'COACH') this.releaseCoach();
-      this.emit('invalidate');
+      this.emit('invalidate', change.actor);
     }
   };
 
@@ -67,6 +68,7 @@ export class SessionController extends EventEmitter {
     this.clearEditorView();
     this.state.writeOwner = 'STUDENT';
     this.state.interventionId = null;
+    this.explicitCoachPath = null;
     this.syncClock();
     this.emit('invalidate');
     this.publish();
@@ -79,6 +81,13 @@ export class SessionController extends EventEmitter {
   }
 
   clearEditorView(): void { this.editorView = null; }
+
+  noteCommittedEditorPath(path: string): boolean {
+    if (path === this.state.activeFilePath) return false;
+    this.clearEditorView();
+    this.state.activeFilePath = path;
+    return true;
+  }
 
   setEditorView(clientId: string, sessionId: string, payload: EditorViewPayload): number | null {
     this.assertClient(clientId, sessionId);
@@ -140,6 +149,7 @@ export class SessionController extends EventEmitter {
   adoptProgress(saved:Session):void {
     this.runningSince=null;this.elapsed=saved.timer.elapsedMs;this.overtimeSent=false;
     Object.assign(this.state,structuredClone(saved));this.clearEditorView();
+    this.explicitCoachPath = null;
     this.syncClock();this.emit('invalidate');
   }
 
@@ -166,6 +176,7 @@ export class SessionController extends EventEmitter {
     this.state.controlEpoch++; // THE CUTOFF: no await, filesystem read, or adapter callback before this.
     this.state.writeOwner = 'STUDENT';
     this.state.interventionId = null;
+    this.explicitCoachPath = null;
     this.state.cooldownAfterVeto = true;
     this.baseline = this.workspace._baseline(); // Already-computed normalized hashes, not disk I/O.
     this.cooldownEdits.clear();
@@ -184,8 +195,14 @@ export class SessionController extends EventEmitter {
       (['READY', 'THINKING'].includes(this.state.aiStatus) || retryProvider && this.state.aiStatus === 'FAILED');
   }
 
-  canCoach(retryProvider = false): boolean {
-    return this.state.presence === 'FOCUSED' && this.canDiscuss(retryProvider);
+  canCoach(retryProvider = false, explicitEditor = false): boolean {
+    return (explicitEditor ? this.state.presence !== 'HIDDEN' : this.state.presence === 'FOCUSED') &&
+      this.canDiscuss(retryProvider);
+  }
+
+  canCoachWrite(path?: string): boolean {
+    if (this.explicitCoachPath === null) return this.canCoach();
+    return path === this.explicitCoachPath && path === this.state.activeFilePath && this.canCoach(false, true);
   }
 
   setAiStatus(status: Session['aiStatus'], reason?: Session['aiStatusReason'], diagnostic?: Session['coachFailure']): void {
@@ -234,12 +251,15 @@ export class SessionController extends EventEmitter {
     this.publish();
   }
 
-  acquireCoach(interventionId: string): number {
+  acquireCoach(interventionId: string, explicitEditorPath?: string): number {
     if (!validId(interventionId)) throw new AppError(400, 'INVALID_INTERVENTION', 'Invalid interventionId.');
-    if (!this.canCoach() || this.state.writeOwner !== 'STUDENT') throw new AppError(409, 'CONTROL_UNAVAILABLE', 'Coach may not acquire control now.');
+    if (!this.canCoach(false, explicitEditorPath !== undefined) || this.state.writeOwner !== 'STUDENT' ||
+        (explicitEditorPath !== undefined && explicitEditorPath !== this.state.activeFilePath))
+      throw new AppError(409, 'CONTROL_UNAVAILABLE', 'Coach may not acquire control now.');
     this.state.controlEpoch++;
     this.state.writeOwner = 'COACH';
     this.state.interventionId = interventionId;
+    this.explicitCoachPath = explicitEditorPath ?? null;
     this.publish();
     return this.state.controlEpoch;
   }
@@ -249,18 +269,20 @@ export class SessionController extends EventEmitter {
     this.state.controlEpoch++;
     this.state.writeOwner = 'STUDENT';
     this.state.interventionId = null;
+    this.explicitCoachPath = null;
     this.publish();
   }
 
   setPresence(presence: Session['presence']): void {
     if (!['FOCUSED', 'BLURRED', 'HIDDEN'].includes(presence)) throw new AppError(400, 'INVALID_PRESENCE', 'Invalid window presence.');
     this.state.presence = presence;
-    if (presence !== 'FOCUSED') {
+    if (presence === 'HIDDEN' || (presence === 'BLURRED' && this.explicitCoachPath === null)) {
       this.releaseCoach();
-      this.emit('invalidate', 'PRESENCE');
     }
+    if (presence !== 'FOCUSED') this.emit('invalidate', 'PRESENCE');
     this.syncClock();
-    this.publish();
+    // A presence-only update must not clear the browser's CONTROL_PREPARE barrier.
+    this.emit('state', this.getSession());
   }
 
   timerAction(action: 'PAUSE' | 'RESUME' | 'SET_HIDDEN_POLICY', pauseOnHidden: boolean | null = null): void {
@@ -345,6 +367,7 @@ export class SessionController extends EventEmitter {
     this.state.controlEpoch++;
     this.state.writeOwner = 'STUDENT';
     this.state.interventionId = null;
+    this.explicitCoachPath = null;
     this.state.lifecycle = 'FINISHED';
     this.clearEditorView();
     this.syncClock();
@@ -358,6 +381,7 @@ export class SessionController extends EventEmitter {
     this.state.controlEpoch++;
     this.state.writeOwner = 'STUDENT';
     this.state.interventionId = null;
+    this.explicitCoachPath = null;
     this.leaseClientId = null;
     this.clearEditorView();
     this.syncClock();

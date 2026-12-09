@@ -12,6 +12,10 @@ import { LocalFallbackProvider } from '../../src/server/coach/provider';
 import type { CoachProvider } from '../../src/server/CoachAdapter';
 import type { CoachContext } from '../../src/server/coach/context';
 import type { ChatEntry, CoachDecision, Run, TextEdit } from '../../src/shared/protocol';
+import { codexDecisionContract } from '../../src/server/coach/schema';
+import { applyTextEdit } from '../../src/server/coach/edits';
+import { applyWireEdit } from '../../src/services/LiveBackend';
+import { validateV2WireShape } from '../../src/shared/validation-v2';
 
 const insertion: TextEdit = { range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 1 }, textBlock: 'x' };
 const plan = (ctx: Readonly<CoachContext>, steps = [insertion, insertion], path = 'main.py'): CoachDecision => ({ kind: 'EDIT', purpose: 'controlled test', path,
@@ -21,14 +25,14 @@ async function until(predicate: () => boolean, timeout = 1500): Promise<void> {
   const deadline = Date.now() + timeout;
   while (!predicate()) { if (Date.now() > deadline) assert.fail('condition did not become true'); await delay(5); }
 }
-function fixture(t: { after(fn: () => void): void }, provider: CoachProvider) {
+function fixture(t: { after(fn: () => void): void }, provider: CoachProvider, file = 'main.py') {
   const root = mkdtempSync(join(tmpdir(), 'coach-real-gate-'));
   const task = join(root, 'task');
   const data = join(root, 'data');
   // Workspace is an explicitly disposable task copy, never the product source tree.
   mkdirSync(task);
   writeFileSync(join(task, 'challenge.md'), '# challenge');
-  writeFileSync(join(task, 'main.py'), 'a\n');
+  writeFileSync(join(task, file), 'a\n');
   writeFileSync(join(task, 'review.md'), '');
   writeFileSync(join(task, 'tests.py'), 'protected');
   writeFileSync(join(task, '.env'), 'FIXTURE_EXCLUDED_ENV_VALUE');
@@ -50,12 +54,67 @@ function fixture(t: { after(fn: () => void): void }, provider: CoachProvider) {
   });
   t.after(() => { adapter.close(); session.close(); workspace.close(); rmSync(root, { recursive: true, force: true }); });
   const studentWrite = (content: string) => {
-    const doc = workspace.getDocument('main.py');
+    const doc = workspace.getDocument(file);
     return gate.write({ clientId: 'test-client', sessionId: session.getSession().sessionId, actor: 'STUDENT',
-      controlEpoch: session.getSession().controlEpoch, path: 'main.py', baseVersion: doc.version, content });
+      controlEpoch: session.getSession().controlEpoch, path: file, baseVersion: doc.version, content });
   };
   return { root: task, workspace, session, gate, adapter, events, proposals, controls, studentWrite };
 }
+
+test('explicit Java edit replaces line 8 and deletes a full line through WriteGate and the wire edit', async t => {
+  const file = 'ArrayProcessorTest.java';
+  const trigger = '//dodaj javadoc w tej klasie 😀';
+  const javadoc = '/**\n * Tests array processing.\n */';
+  const source = ['package demo;', '', 'import java.util.List;', '', '// fixture', '', '', trigger,
+    'class ArrayProcessorTest {', '    // remove this line', '}', ''].join('\n');
+  const f = fixture(t, { name: 'compact Codex fixture', mode: 'CODEX', async decide(ctx) {
+    assert.equal(ctx.editorRequest?.intent, 'EDIT');
+    assert.equal(ctx.editorRequest.line, 8);
+    return codexDecisionContract(ctx).parse({ kind: 'EDIT', steps: [
+      { startLine: 8, deleteLines: 1, insertText: javadoc },
+      { startLine: 12, deleteLines: 1, insertText: '' },
+    ] });
+  } }, file);
+  f.session.state.activeFilePath = file;
+  f.adapter.savedEdit(f.studentWrite(source), 'a\n');
+  const steps = () => f.events.filter(event => event.type === 'COACH_STEP_EDIT').map(event => event.payload);
+  await until(() => steps().length === 2);
+  const [replacement, deletion] = steps();
+  assert.deepEqual(replacement.range, { startLine: 8, startColumn: 1, endLine: 8, endColumn: trigger.length + 1 });
+  assert.deepEqual(deletion.range, { startLine: 12, startColumn: 1, endLine: 13, endColumn: 1 });
+  assert.equal(deletion.textBlock, '');
+  assert.equal(validateV2WireShape('ServerMessage', { protocolVersion: '3.0', messageId: 'delete-step',
+    sessionId: f.session.state.sessionId, seq: 1, type: 'COACH_STEP_EDIT', payload: deletion }), true);
+  const expected = source.replace(trigger, javadoc).replace('    // remove this line\n', '');
+  assert.equal(steps().reduce((content, step) => applyTextEdit(content, step), source), expected);
+  assert.equal(steps().reduce((content, step) => applyWireEdit(content, step.range, step.textBlock), source), expected);
+  assert.equal(readFileSync(join(f.root, file), 'utf8'), expected);
+  assert.equal(f.events.some(event => event.type === 'COACH_HINT_BUBBLE'), false);
+});
+
+test('writable edit requests reject provider replies and hints while inline questions show a bubble', async t => {
+  const replies: CoachDecision[] = [
+    { kind: 'REPLY', text: 'Code in reply' },
+    { kind: 'HINT', text: 'Code in hint', severity: 'NEUTRAL', path: null, documentVersion: null,
+      range: null, showPointer: false, evidenceIds: [] },
+    { kind: 'REPLY', text: 'Sprawdź warunek.' },
+  ];
+  const f = fixture(t, { name: 'explicit requests', mode: 'CODEX', async decide() { return replies.shift(); } });
+  f.session.state.activeFilePath = 'main.py';
+  const save = (text: string) => {
+    const previous = f.workspace.getDocument('main.py').content;
+    f.adapter.savedEdit(f.studentWrite(text), previous);
+  };
+  for (const [index, command] of ['# dodaj test', '# popraw tę metodę'].entries()) {
+    save(command);
+    await until(() => f.events.filter(event => event.type === 'ERROR').length === index + 1);
+    assert.match(f.events.filter(event => event.type === 'ERROR').at(-1)!.payload.message, /spoza zakresu/);
+    assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), command);
+    assert.equal(f.events.some(event => event.type === 'COACH_HINT_BUBBLE' || event.type === 'CONTROL_PREPARE'), false);
+  }
+  save('# co tu jest źle?');
+  await until(() => f.events.some(event => event.type === 'COACH_HINT_BUBBLE' && event.payload.text === 'Sprawdź warunek.'));
+});
 
 test('TEST-025 consent off = zero provider invocations, fallback honestly OFF', async t => {
   let calls = 0;

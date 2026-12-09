@@ -7,8 +7,8 @@ const question = /(?:^|[\s,:.!?])(?:(?:co (?:mam zrobi[ćc]|dalej)|jak (?:mam|mo
 const nextStep = /^(?:co (?:\p{L}{2,}[ćc] )?dalej(?:,?\s+[^?]+)?|what(?:'s| is) next)\s*\?+$/iu;
 const presenceQuestion = /(?:^|\s)(?:(?:jeste[śs](?:\s+tam)?|are\s+you\s+(?:still\s+)?(?:there|here))\s*\?+|daj zna[ćc],?\s+[żz]e jeste[śs](?!\p{L}))/iu;
 const commentAction = /(?:^|[\s,:.!?])(?:napisz|dopisz|dodaj|wstaw|umieść|write|add|insert)\s+(?:(?:mi|proszę|krótk\p{L}*|zwięz\p{L}*|jeden|tu|tutaj|poni[żz]ej|powy[żz]ej|w kodzie|me|a|an|one|short|brief|new|here|below|above)\s+){0,4}(?:komentarz|comment)(?![\p{L}])/iu;
-const editAction = /(?:^|[\s,:.!?])(?:(?:zmie[ńn]|popraw|zamie[ńn]|uzupełnij|przepisz|zaimplementuj|change|fix|replace|rewrite|implement)\s|(?:napisz|dopisz|dodaj|wstaw|write|add|insert)\s+(?:(?:mi|proszę|a|an|the|new)\s+){0,3}(?:kod|metod[ęe]|funkcj[ęe]|warunek|code|method|function|condition)(?!\p{L}))/iu;
-const editTarget = /(?:^|[^\p{L}])(?:operator\p{L}*|return|warun\p{L}*|zmienn\p{L}*|nazw\p{L}*|condition|variable|comparison|identifier)(?!\p{L})/iu;
+const editAction = /^(?:(?:ai|todo)\s*:\s*)?(?:(?:prosz[ęe]|please)\s+)?(?:napisz|dopisz|dodaj|wstaw|zmie[ńn]|popraw|zamie[ńn]|uzupe[łl]nij|przepisz|usu[ńn]|zrefaktoruj|upro[śs][ćc]|zaimplementuj|write|add|insert|change|fix|replace|rewrite|remove|delete|refactor|simplify|implement)\s+/iu;
+const editTarget = /(?:^|[^\p{L}])(?:operator\p{L}*|return|warun\p{L}*|zmienn\p{L}*|nazw\p{L}*|kod\p{L}*|metod\p{L}*|funkcj\p{L}*|test\p{L}*|klas\p{L}*|konstruktor\p{L}*|getter\p{L}*|setter\p{L}*|walidacj\p{L}*|obs[łl]ug\p{L}*|import\p{L}*|p[ęe]t[łl]\p{L}*|javadoc|adnotacj\p{L}*|@\p{L}+|code|class(?:es)?|validation|handling|(?:method|function|field|constructor|loop|annotation|condition|variable|comparison|identifier)s?)(?!\p{L})/iu;
 const negatedEdit = /(?:^|[\s,:.!?])(?:nie\s+(?:pisz|dopisuj|dodawaj|zmieniaj|poprawiaj|wstawiaj)|(?:do not|don't)\s+(?:write|add|insert|change|fix|replace|edit))\b/iu;
 
 const giveUp = /^(?:poddaje sie|rzucam (?:bialy )?recznik(?: na ring)?|i give up|i surrender)(?=[.!?,:\s]|$)/;
@@ -24,13 +24,16 @@ export function requestsFullSolution(text: string): boolean {
 }
 
 export type SourceRequest = { text: string; line: number; intent: 'COMMENT' | 'EDIT' | 'HINT'; fullSolution?: true };
-const javadocAction = /(?:^|[\s,:.!?])(?:napisz|dopisz|dodaj|wstaw|uzupe[lł]nij|write|add|insert)\s+(?:(?:mi|prosz[ęe]|tu+|tutaj|kr[oó]tki|w kodzie|me|a|an|the|here)\s+){0,4}javadoc(?![\p{L}\p{N}_])/iu;
+const javadocAction = /(?:^|[.!?:]\s*)(?:napisz|dopisz|dodaj|wstaw|uzupe[lł]nij|write|add|insert)\s+(?:[\p{L}]+\s+){0,8}javadoc(?![\p{L}\p{N}_])/iu;
+const javadocTarget = /(?:^|[^\p{L}\p{N}_])javadoc(?![\p{L}\p{N}_])/iu;
+const problemQuestion = /^co\s+(?:tu|tutaj)\s+jest\s+(?:[źz]le|nie tak)\s*\?/iu;
 
 export function canRequestCoachFromEdit(editKind?: string): boolean {
   return editKind !== 'UNDO' && editKind !== 'REDO' && editKind !== 'RECOVERY';
 }
 
 const normalizedComment = (text: string) => text.normalize('NFC').trim().replace(/\s+/gu, ' ');
+const requestLineText = (line: string) => line.replace(/^\s*\* ?/, '').trim();
 
 function candidates(source: string, python: boolean): SourceRequest[] {
   const result: SourceRequest[] = [];
@@ -51,17 +54,19 @@ function candidates(source: string, python: boolean): SourceRequest[] {
       lineComment ? token.slice(token.startsWith('#') ? 1 : 2) : token.slice(1, closed ? -1 : undefined);
     const lines = prose.split('\n');
     for (const [offset, line] of lines.entries()) {
-      const text = line.replace(/^\s*\* ?/, '').trim();
+      const text = requestLineText(line);
       if (text.length > 600) continue; // Never cut a request or the surrounding redaction span.
       const write = closed && !negatedEdit.test(text);
       const fullSolution = write && (lineComment || block) && requestsFullSolution(text);
       const javadoc = write && (lineComment || block) && javadocAction.test(text);
       const comment = write && commentAction.test(text);
-      const edit = write && editAction.test(text) && (topic.test(text) || editTarget.test(text));
+      const command = editAction.exec(text);
+      const target = command ? text.slice(command[0].length) : '';
+      const edit = write && editTarget.test(target) && ((lineComment || block) || !javadocTarget.test(target));
       const presence = (lineComment || block) && presenceQuestion.test(text);
       const addressed = (lineComment || block) && /^ai\s*:\s*\S/iu.test(text);
-      if (addressed || fullSolution || javadoc || comment || edit || presence || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
-        const intent = fullSolution || javadoc ? 'EDIT' : comment ? 'COMMENT' : edit ? 'EDIT' : 'HINT';
+      if (addressed || fullSolution || javadoc || comment || edit || presence || problemQuestion.test(text) || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
+        const intent = fullSolution || javadoc || (edit && javadocTarget.test(target)) ? 'EDIT' : comment ? 'COMMENT' : edit ? 'EDIT' : 'HINT';
         result.push({ text, line: tokenLine + (intent === 'COMMENT' && block ? lines.length - 1 : offset), intent,
           ...(fullSolution ? { fullSolution: true } : {}) });
       }
@@ -89,7 +94,15 @@ export function commentInsertion(source: string, request: SourceRequest, python:
   body = Array.from(body).slice(0, 220).join('');
   const line = source.split('\n')[request.line - 1];
   if (line === undefined || !body) throw new Error('INVALID_EDITOR_COMMENT');
-  const comment = /^\s*/.exec(line)![0] + (python ? '# ' : '// ') + body;
+  const marker = python ? '#' : '//';
+  const comment = /^\s*/.exec(line)![0] + marker + ' ' + body;
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith(marker) && normalizedComment(requestLineText(trimmed.slice(marker.length))) === normalizedComment(request.text)) {
+    return {
+      range: { startLine: request.line, startColumn: 1, endLine: request.line, endColumn: line.length + 1 },
+      textBlock: comment,
+    };
+  }
   const before = /(?:^|\s)(?:above|before|powyżej|przed)(?=\s|[.!?]|$)/iu.test(request.text);
   const column = before ? 1 : line.length + 1;
   return {

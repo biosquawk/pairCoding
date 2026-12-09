@@ -7,8 +7,30 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { httpRunFixture,until,sha } from './http-run-report-fixture';
 import { validateRunV2,validateMutationOutcomeV2 } from '../../src/shared/validation-v2';
+import { retainRuntimeExecutionLayout } from '../../src/server/runtime-coordinator/RuntimeExecutionLayout';
+
+test('a relocated workspace safely re-anchors only after unresolved Run reservations are absent', async t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(),'paircoach-relocated-layout-'));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  const original=path.join(root,'original'), moved=path.join(root,'moved'), state=path.join(root,'private-state');
+  fs.mkdirSync(original);
+  fs.mkdirSync(path.join(original,'.paircoach'));
+  const old = await retainRuntimeExecutionLayout(path.join(original,'.paircoach'),state,original,'original-project',[]);
+  fs.renameSync(original,moved);
+  const data = path.join(moved,'.paircoach');
+  const anchor = path.join(data,'runtime-execution-layout.json');
+  const before = fs.readFileSync(anchor);
+  await assert.rejects(retainRuntimeExecutionLayout(data,state,moved,'validated-current-project',[],[],true),/Foreign retained layout/);
+  assert.deepEqual(fs.readFileSync(anchor),before);
+  const next=await retainRuntimeExecutionLayout(data,state,moved,'validated-current-project',[]);
+  assert.equal(next.workspaceRoot,moved);
+  assert.equal(next.projectId,'validated-current-project');
+  assert.notEqual(next.installationId,old.installationId);
+  assert.deepEqual(await retainRuntimeExecutionLayout(data,state,moved,'validated-current-project',[]),next);
+});
 const command=(p:any)=>({requestId:randomUUID(),clientId:'tab',sessionId:p.sessionId});
 const finish=(p:any)=>({...command(p),expectedWorkspaceVersion:p.workspaceVersion,reason:'COMPLETED'});
 async function crashed(t:any,boundary:string) {

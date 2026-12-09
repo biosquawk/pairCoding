@@ -70,6 +70,18 @@ test('draft coordinates wait for latest content ACK; never use Monaco version or
   assert.equal(f.sent('VIEW_CHANGED')[0].payload.cursor.column, 4);
 });
 
+test('a save without Monaco coordinates republishes the active path at the acknowledged version', async t => {
+  const f = await fixture(); t.after(() => f.client.close());
+  f.client.saveFileContent('solution.ts', 'edited');
+  await pause(175);
+  const save = f.sent('CODE_CHANGED').at(-1);
+  assert.ok(save);
+  f.ack(save, 8);
+  await pause(140);
+  assert.deepEqual(f.sent('VIEW_CHANGED').at(-1)?.payload,
+    { path: 'solution.ts', documentVersion: 8, cursor: null, selection: null });
+});
+
 test('CHAT flushes save then matching view ACK then question, immediate latest not old throttle; duplicate submits blocked', async t => {
   const f = await fixture(); t.after(() => f.client.close());
   f.client.saveFileContent('solution.ts', 'new draft'); f.observe(4, 'new draft');

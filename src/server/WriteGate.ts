@@ -5,6 +5,7 @@ import { AppError } from './errors';
 import type { AcknowledgedRunInput, InputFile } from './execution/ports';
 import type { SettingsTransactionIdentity, SettingsWriteLease } from './settings-v2';
 import { EditHistory } from './EditHistory';
+import { coachWriteDenial } from './coach/context';
 import type { EditHistoryAction, EditHistoryStatus } from '../shared/editHistory';
 
 export type MutationAuth = { clientId: string; sessionId: string; controlEpoch: number; actor: 'STUDENT' | 'COACH' };
@@ -26,7 +27,7 @@ export class WriteGate {
     this.workspace._recoverSnapshots();
   }
 
-  private authorize(input: MutationAuth): void {
+  private authorize(input: MutationAuth & { path?: string }): void {
     this.session.assertClient(input.clientId, input.sessionId);
     const state = this.session.state;
     if (!Number.isSafeInteger(input.controlEpoch) || input.controlEpoch !== state.controlEpoch) {
@@ -35,29 +36,14 @@ export class WriteGate {
     if (input.actor !== 'STUDENT' && input.actor !== 'COACH') throw new AppError(400, 'INVALID_ACTOR', 'Invalid mutation actor.');
     if (input.actor !== state.writeOwner) throw new AppError(409, 'WRITE_OWNER_CONFLICT', 'Another actor currently owns the editor.');
     // Manual editing remains possible after finish; coach never gets that exception.
-    if (input.actor === 'COACH' && !this.session.canCoach()) throw new AppError(403, 'COACH_FORBIDDEN', 'Coach authority is unavailable.');
+    if (input.actor === 'COACH' && !this.session.canCoachWrite(input.path)) throw new AppError(403, 'COACH_FORBIDDEN', 'Coach authority is unavailable.');
   }
 
   private coachPath(relative: string): void {
-    const settings = this.workspace.settings;
-    const parts = relative.toLowerCase().split('/');
-    const name = parts[parts.length - 1];
-    // Hard exclusions precede the review-notes exception and never trust model instructions.
-    if (parts.some(p => /^(fixtures?|goldens?|\.git|\.paircoach|\.aws|\.ssh|credentials?)$/.test(p)) ||
-        /^\.env/i.test(name) || /\.(pem|key|pfx|p12|keystore)$/i.test(name) ||
-        /(?:^|[._-])(golden|fixture)(?:[._-]|$)/i.test(name) ||
-        relative.toLowerCase() === settings.taskFilePath?.toLowerCase()) {
-      throw new AppError(403, 'COACH_PATH_FORBIDDEN', 'Coach cannot modify the task description, secrets, or protected files.');
-    }
-    if (settings.taskMode === 'CODE_REVIEW') {
-      if (relative !== settings.reviewNotesPath) throw new AppError(403, 'COACH_REVIEW_ONLY', 'Coach may write only the configured review notes.');
-      return;
-    }
-    // Allow actual code, not arbitrary configuration/scripts disguised as source.
-    if (!/\.(java|py|js|jsx|ts|tsx)$/i.test(name) ||
-        /^(package(?:-lock)?\.json|.*config\.[^.]+|vite\..*|setup\.py|conftest\.py|.*\.d\.ts)$/i.test(name) ||
-        parts.some(p => /^(config|configs|scripts|build|\.github|\.idea)$/.test(p))) {
-      throw new AppError(403, 'COACH_PATH_FORBIDDEN', 'Coach edits are limited to task source code.');
+    switch (coachWriteDenial(relative, this.workspace.settings)) {
+      case 'PROTECTED': throw new AppError(403, 'COACH_PATH_FORBIDDEN', 'Coach cannot modify the task description, secrets, or protected files.');
+      case 'REVIEW_ONLY': throw new AppError(403, 'COACH_REVIEW_ONLY', 'Coach may write only the configured review notes.');
+      case 'SOURCE_ONLY': throw new AppError(403, 'COACH_PATH_FORBIDDEN', 'Coach edits are limited to task source code.');
     }
   }
 

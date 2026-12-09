@@ -23,6 +23,85 @@ async function fake(t:TestContext,body:string,timeoutMs=5000) {
 }
 const scratchOf = (record: {argv:string[]}) => path.dirname(record.argv[record.argv.indexOf('--output-schema')+1]);
 const success=`emit({type:'thread.started',thread_id:'synthetic'});emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'preview_sum odejmuje zamiast dodawać.'}})}});emit({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}});`;
+test('Codex reconnect notice lets an editor presence question finish, but an exhausted retry still fails', async t => {
+  const notice = `emit({type:'error',message:'Reconnecting... 1/1 (stream disconnected before completion: stream closed before response.completed)'});`;
+  const request: CoachContext = { ...context, trigger:{reason:'EDITOR_REQUEST',messageId:null},
+    editorRequest:{intent:'HINT',path:'main.py',documentVersion:2,line:1,text:'jestes?'} };
+  const recovered = success.replace("emit({type:'turn.started'});", "emit({type:'turn.started'});" + notice)
+    .replace('preview_sum odejmuje zamiast dodawać.', 'Tak, jestem.');
+  const f = await fake(t, recovered);
+  const signal = new AbortController().signal;
+  assert.deepEqual(await f.provider.decide(request, signal), {kind:'REPLY',text:'Tak, jestem.'});
+  const failed = await fake(t, `emit({type:'thread.started',thread_id:'synthetic'});emit({type:'turn.started'});` + notice +
+    `emit({type:'error',message:'stream disconnected before completion'});emit({type:'turn.failed',error:{message:'stream disconnected before completion'}});process.exitCode=1;`);
+  await assert.rejects(failed.provider.decide(request, signal), {message:'COACH_CODEX_INCOMPLETE'});
+});
+
+test('Codex accepts error notices and planning items, and discards a poisoned resumed thread once', async t => {
+  const normal = success.replace("emit({type:'turn.started'});", `emit({type:'turn.started'});
+    emit({type:'item.started',item:{type:'error',message:'An informational notice'}});
+    emit({type:'item.updated',item:{type:'todo_list',items:[]}});
+    emit({type:'item.completed',item:{type:'error',message:'Another informational notice'}});`);
+  const f = await fake(t, `
+    fs.appendFileSync(record+'.attempts',argv.includes('resume')?'resume\\n':'fresh\\n');
+    if(argv.includes('resume')){
+      emit({type:'thread.started',thread_id:'synthetic'});
+      emit({type:'item.started',item:{type:'command_execution'}});
+    }else{${normal}}
+  `);
+  const signal = new AbortController().signal;
+  await f.provider.decide(context, signal);
+  assert.equal((await f.provider.decide(context, signal) as {kind:string}).kind, 'REPLY');
+  assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
+});
+
+test('a stale managed credential is refreshed regardless of mtime and one auth retry is allowed', async t => {
+  const f = await fake(t, `
+    const target=require('node:path').join(process.env.CODEX_HOME,'auth.json');
+    if(fs.readFileSync(target,'utf8')!=='{"fixture":"host"}')throw Error('Stale credentials');
+    if(!fs.existsSync(record+'.retried')){
+      fs.writeFileSync(record+'.retried','1');
+      emit({type:'thread.started',thread_id:'synthetic'});
+      emit({type:'turn.failed',error:{message:'refresh_token_invalidated'}});
+    }else{${success}}
+  `);
+  const before = {CODEX_HOME:process.env.CODEX_HOME,PAIRCOACH_CODEX_STATE:process.env.PAIRCOACH_CODEX_STATE};
+  t.after(() => { for (const [k,v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k]=v; });
+  const host=path.join(f.base,'host'), managed=path.join(f.base,'managed','auth-home');
+  await fs.mkdir(host,{mode:0o700});
+  await fs.mkdir(managed,{mode:0o700,recursive:true});
+  process.env.CODEX_HOME=host;
+  process.env.PAIRCOACH_CODEX_STATE=path.dirname(managed);
+  await fs.writeFile(path.join(host,'auth.json'),'{"fixture":"host"}',{mode:0o600});
+  await fs.utimes(path.join(host,'auth.json'),1,1);
+  await fs.writeFile(path.join(managed,'auth.json'),'{"fixture":"stale"}',{mode:0o600});
+  assert.equal((await f.provider.decide(context,new AbortController().signal) as {kind:string}).kind,'REPLY');
+});
+
+test('Codex receives locale, project memory, history and the current chat or editor instruction', async t => {
+  const fakeProcess = await fake(t, success);
+  const signal = new AbortController().signal;
+  const project = { projectId:'fixture-project', rules:['Prefer examples'], notes:['Recent note'], observations:[], transitions:[] };
+  await fakeProcess.provider.decide({ ...context, locale:'en', durableProject:project, trigger:{reason:'CHAT',messageId:'student-1'},
+    fileHistory:{path:'main.py',documentVersion:2,undo:1,redo:0},
+    messages:[{ ...context.messages[0], text:'Show me the full solution.' }] }, signal);
+  const chat = await fakeProcess.read();
+  assert.match(chat.instructions, /selected ENGLISH/);
+  assert.match(chat.instructions, /memoryNote/);
+  assert.match(chat.instructions, /HISTORY_APPLY/);
+  assert.match(chat.instructions, /jawnie poprosił o pełne rozwiązanie/);
+  assert.deepEqual(JSON.parse(chat.input).durableProject, project);
+
+  await fakeProcess.provider.decide({ ...context, locale:'pl', durableProject:project, editorRequest:{
+    path:'main.py', documentVersion:2, line:1, intent:'COMMENT', text:'Dodaj komentarz',
+  } }, signal);
+  const comment = await fakeProcess.read();
+  assert.match(comment.instructions, /jawnie wybrał POLSKI/);
+  assert.match(comment.instructions, /memoryNote/);
+  assert.match(comment.instructions, /samą treścią jednego krótkiego/);
+  assert.doesNotMatch(comment.instructions, /Jawna prośba o edycję/);
+  assert.deepEqual(JSON.parse(comment.input).durableProject, project);
+});
 async function until<T>(read:()=>Promise<T>, timeoutMs = 1000) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {

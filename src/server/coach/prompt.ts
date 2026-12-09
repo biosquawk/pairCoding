@@ -27,9 +27,10 @@ export const DURABLE_COACH_RULES = '\nBefore acting, read durableProject rules, 
 
 const FILE_HISTORY_RULES = '\nHistoria edycji aktywnego pliku jest niezależna od kopii ćwiczenia. Pole fileHistory zawiera liczbę dostępnych kroków undo i redo. Gdy bieżąca wiadomość prosi o cofnięcie ostatniej operacji lub ponowienie cofniętej operacji w aktywnym pliku, zwróć HISTORY_APPLY z action UNDO lub REDO, jeżeli właściwy licznik jest dodatni. Jeśli uczeń prosi o wgląd, porównanie lub opis poprzedniej wersji, zwróć HISTORY_READ z action UNDO (wstecz) lub REDO (naprzód) oraz steps licząc od aktualnej wersji. To nie zmienia pliku. Po otrzymaniu fileHistory.preview zwróć REPLY na podstawie odczytanej wersji. Jeżeli preview.truncated jest prawdą, zaznacz, że widzisz fragment. Nigdy nie twierdź, że zmiana została wykonana, zanim program ją potwierdzi. Nie proponuj przywrócenia kopii ćwiczenia dla zwykłego cofnięcia edycji.';
 
-export function coachTurnRules(context: Readonly<CoachContext>): string {
+export function coachTurnRules(context: Readonly<CoachContext>, editFormat: 'range' | 'lines' = 'range'): string {
   const request = context.editorRequest;
-  const base = request ? editorRequestRules(request.intent) : DURABLE_COACH_RULES + (context.fileHistory && (context.fileHistory.undo > 0 || context.fileHistory.redo > 0) ? FILE_HISTORY_RULES : '');
+  const base = DURABLE_COACH_RULES + (context.fileHistory ? FILE_HISTORY_RULES : '') +
+    (request ? editorRequestRules(request.intent, editFormat) : '');
   if (request?.fullSolution) {
     return base + '\nAplikacja rozpoznała jawną prośbę o pełne rozwiązanie. W tym trybie zwróć EDIT z kompletną, kompilowalną implementacją w żądanym pliku, wraz ze wszystkimi potrzebnymi importami i metodami pomocniczymi. Usuń komentarz z prośbą. Zachowaj pakiet, wymagany interfejs i niepowiązany kod. Zmieść całość w jednym kroku, jeśli pozwala na to limit kroku. Nie zastępuj implementacji podpowiedzią ani szkicem. Zasada samodzielnej pracy dotyczy zwykłych wskazówek, a ta jawna prośba uruchamia pokaz pełnego rozwiązania. Nadal obowiązują granice zapisu aplikacji.';
   }
@@ -40,10 +41,13 @@ export function coachTurnRules(context: Readonly<CoachContext>): string {
 }
 
 /** Per-turn application policy. Only the effect explicitly granted here is available. */
-export function editorRequestRules(intent: EditorRequest['intent']): string {
+export function editorRequestRules(intent: EditorRequest['intent'], editFormat: 'range' | 'lines' = 'range'): string {
   const effect = {
-    COMMENT: 'Zwróć REPLY, którego text jest samą treścią jednego krótkiego, użytecznego komentarza do kodu. Maksymalnie jedno zdanie i 220 znaków. Bez składni komentarza, Markdowna, wstępu i zwrotu do ucznia. Aplikacja sama dopisze komentarz w pliku przy editorRequest.line.',
-    EDIT: 'Zwróć EDIT wykonujący żądaną zmianę kodu wyłącznie w editorRequest.path. Użyj dokładnie editorRequest.documentVersion i workspaceVersion z danych. steps mają mieć precyzyjne pozycje (linia/kolumna od 1) w przekazanej treści dokumentu. Zmieniaj tylko potrzebne fragmenty.',
+    COMMENT: 'Zwróć REPLY, którego text jest samą treścią jednego krótkiego, użytecznego komentarza do kodu. Maksymalnie jedno zdanie i 220 znaków. Bez składni komentarza, Markdowna, wstępu i zwrotu do ucznia. Aplikacja zastąpi samodzielny komentarz z prośbą albo dopisze komentarz przy editorRequest.line.',
+    EDIT: 'Jawna prośba o edycję ma pierwszeństwo przed zasadą udzielania samych wskazówek. Zwróć EDIT i wykonaj zmianę bezpośrednio w editorRequest.path. Usuń komentarz zawierający prośbę lub zastąp go żądanym kodem albo Javadoc. Zmieniaj tylko potrzebne fragmenty. ' +
+      (editFormat === 'lines'
+        ? 'Użyj dokładnego startLine i deleteLines z activeFileLines dla pierwszego kroku. Przelicz numery linii po każdym kroku.'
+        : 'Użyj editorRequest.documentVersion, workspaceVersion i dokładnych zakresów linii i kolumn od 1.'),
     HINT: 'Zwróć REPLY z krótką, użyteczną wskazówką do pokazania w dymku w edytorze. Maksymalnie 400 znaków. Jeżeli pytanie jest niejasne, wskaż zwięźle, czego brakuje.',
   }[intent];
   return '\nTylko w tej turze: odpowiedz na bieżącą prośbę w editorRequest. ' + effect +

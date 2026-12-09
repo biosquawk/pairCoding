@@ -331,6 +331,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     }
     if (!model) {
       model = monaco.editor.createModel(normalizeContent(activeFile.content), languageForPath(activeFile.path), uri);
+      model.setEOL(monaco.editor.EndOfLineSequence.LF);
     } else {
       // Model exists; ensure language is correct
       monaco.editor.setModelLanguage(model, languageForPath(activeFile.path));
@@ -508,6 +509,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         const file = client.getState().files.find(f => f.path === step.path);
         if (!file || file.loaded === false) return;
         model = monaco.editor.createModel(normalizeContent(file.content), languageForPath(step.path), uri);
+        model.setEOL(monaco.editor.EndOfLineSequence.LF);
       }
       if (editor.getModel() !== model) {
         const old = editor.getModel();

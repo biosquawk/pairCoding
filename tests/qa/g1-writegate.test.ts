@@ -4,6 +4,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { assertDocument, coreFixture, id } from './helpers';
+import { buildContext } from '../../src/server/coach/context';
+import { codexDecisionContract } from '../../src/server/coach/schema';
 
 const student = (f: Awaited<ReturnType<typeof coreFixture>>) => ({ clientId: f.clientId,
   sessionId: f.sessionId, controlEpoch: f.session.getSession().controlEpoch, actor: 'STUDENT' as const });
@@ -80,13 +82,17 @@ test('AC-026 TEST-026: wrong lease/session/epoch are rejected without disk effec
 });
 
 test('AC-026 TEST-026: AI can edit a test with current authority; task/config stay protected', async t => {
-  const protectedFiles = { 'main.py': 'original\n', 'test_main.py': 'assert True\n', 'package.json': '{}\n' };
+  const protectedFiles = { 'main.py': 'original\n', 'test_main.py': 'assert True\n', 'package.json': '{}\n',
+    'pom.xml': '<project/>', 'types.d.ts': 'declare const value: number;', 'scripts/tool.ts': 'export const value = 2;' };
   const f = await coreFixture(t, protectedFiles);
   f.workspace.updateSettings({ ...f.workspace.settings, aiConsent: true }); f.session.start(null, true);
   f.session.setAiStatus('READY'); // explicit local fixture provider, not a Gemini availability claim
   const epoch = f.session.acquireCoach(id());
-  for (const p of ['challenge.md', 'package.json']) {
+  for (const p of ['challenge.md', 'package.json', 'pom.xml', 'types.d.ts', 'scripts/tool.ts']) {
     const doc = f.workspace.getDocument(p);
+    const ctx = buildContext(f.workspace, f.session.getSession(), [], null, []);
+    const contract = codexDecisionContract({ ...ctx, activeFilePath:p, documents:[doc] });
+    assert.ok(!contract.schema.oneOf.some(branch => branch.properties?.kind.const === 'EDIT'), p);
     assert.throws(() => f.gate.write({ clientId: f.clientId, sessionId: f.sessionId,
       actor: 'COACH', controlEpoch: epoch, path: p, baseVersion: doc.version, content: 'tampered\n' }));
     assert.equal(f.workspace.getDocument(p).content, doc.content);
@@ -95,6 +101,25 @@ test('AC-026 TEST-026: AI can edit a test with current authority; task/config st
   const changed = f.gate.write({ clientId: f.clientId, sessionId: f.sessionId,
     actor: 'COACH', controlEpoch: epoch, path: test.path, baseVersion: test.version, content: 'assert 1 == 1\n' });
   assert.equal(changed.content, 'assert 1 == 1\n');
+});
+
+test('blurred WriteGate authority is limited to the requested active path and is revoked when hidden', async t => {
+  const f = await coreFixture(t, { 'main.py': 'a\n', 'other.py': 'b\n' });
+  f.workspace.updateSettings({ ...f.workspace.settings, aiConsent: true });
+  f.session.setAiStatus('READY');
+  f.session.noteCommittedEditorPath('main.py');
+  f.session.setPresence('BLURRED');
+  assert.throws(() => f.session.acquireCoach(id()), { code:'CONTROL_UNAVAILABLE' });
+  const controlEpoch = f.session.acquireCoach(id(), 'main.py');
+  const auth = {...student(f), actor:'COACH' as const, controlEpoch};
+  const current = f.workspace.getDocument('main.py');
+  const other = f.workspace.getDocument('other.py');
+  assert.throws(() => f.gate.write({...auth, path:other.path, baseVersion:other.version, content:'cross-file'}), {code:'COACH_FORBIDDEN'});
+  const saved = f.gate.write({...auth, path:current.path, baseVersion:current.version, content:'applied'});
+  f.session.setPresence('HIDDEN');
+  assert.equal(f.session.state.writeOwner, 'STUDENT');
+  assert.throws(() => f.gate.write({...auth, path:current.path, baseVersion:saved.version, content:'too late'}), {code:'STALE_EPOCH'});
+  assert.equal(f.workspace.getDocument(current.path).content, 'applied');
 });
 
 // Negative/control for the corrected readiness fixture: OFF is genuinely ineligible.

@@ -136,6 +136,14 @@ const codeText:Record<string,readonly [string,string]> = {
   RUN_IN_PROGRESS:['Najpierw zatrzymaj i rozlicz bieżące wykonanie.','Stop and settle the current execution first.'],
   CONTROL_UNAVAILABLE:['Najpierw przerwij pisanie trenera (Weto).','Veto the coach before continuing.'],
   COACH_RESPONSE_REJECTED:['Odpowiedź trenera odrzucona. Zachowano pracę w edytorze.','Coach response rejected. Your editor work was preserved.'],
+  COACH_CODEX_AUTH_REQUIRED:['Uwierzytelnienie Codexa nie działa. Uruchom codex login na serwerze PairCoach.','Codex authentication failed. Run codex login on the PairCoach server.'],
+  COACH_CODEX_MODEL_UNAVAILABLE:['Model Codexa jest niedostępny. Sprawdź identyfikator modelu w konfiguracji PairCoach.','The Codex model is unavailable. Check the model ID in PairCoach settings.'],
+  COACH_CODEX_START_FAILED:['Nie udało się uruchomić Codex CLI. Sprawdź instalację i ścieżkę programu na serwerze.','Codex CLI failed to start. Check the installation and executable path on the server.'],
+  COACH_CODEX_TIMEOUT:['Codex przekroczył limit czasu. Możesz ponowić pytanie.','Codex timed out. You can resend the question.'],
+  COACH_CODEX_INCOMPLETE:['Codex nie zakończył tury. Możesz ponowić pytanie.','Codex did not complete the turn. You can resend the question.'],
+  COACH_CODEX_INVALID_RESPONSE:['Codex zwrócił odpowiedź niezgodną z kontraktem PairCoach.','Codex returned a response that did not match the PairCoach contract.'],
+  COACH_CODEX_UNEXPECTED_EVENT:['Kod zdarzenia Codexa jest nieobsługiwany. Sprawdź dziennik wywołania.','Codex emitted an unsupported event. Check the call journal.'],
+  COACH_CODEX_TOOL_EVENT:['Codex zgłosił niedozwolone narzędzie lub element. Sprawdź typ elementu w dzienniku wywołania.','Codex emitted a disallowed tool or item. Check the item type in the call journal.'],
   REPORT_LANGUAGE_CHANGED:['Anulowano raport po zmianie języka. Ponów w wybranym języku.','Report cancelled after language change. Retry in the selected language.'],
 };
 export function localizeDiagnostic(message:string,locale:Locale):string {

@@ -1,7 +1,7 @@
 /** K integration tests: real listener/WS/adapter/WriteGate/disk; provider only is injected. */
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createPairCoachServer, type ReportAIFacts } from '../../src/server/http';
@@ -16,6 +16,11 @@ const edit = (c:Readonly<CoachContext>) => ({kind:'EDIT',purpose:'Injected two-s
   steps:[insertion('a'),insertion('b')]});
 const hint = (c:Readonly<CoachContext>) => ({kind:'HINT',severity:'NEUTRAL',text:'Injected integration hint',path:'main.py',
   documentVersion:c.documents.find(d=>d.path==='main.py')!.version,range:null,showPointer:true,evidenceIds:[]});
+const inlineReplacement = (c: Readonly<CoachContext>) => {
+  const document = c.documents.find(d => d.path === 'main.py')!;
+  return { ...edit(c), steps: [{ range: { startLine: 1, startColumn: 1, endLine: 1,
+    endColumn: document.content.split('\n')[0].length + 1 }, textBlock: 'value = 2' }] };
+};
 
 async function fixture(t:TestContext, provider:CoachProvider, consent=true, reportGenerate?: (facts:ReportAIFacts, signal:AbortSignal)=>Promise<string>) {
   const dirs=await workspaceFiles(t,{'main.py':'value = 0\n','.env.fixture':'SYNTHETIC_EXCLUDED_ONLY'});
@@ -44,6 +49,74 @@ async function fixture(t:TestContext, provider:CoachProvider, consent=true, repo
     assert.equal(ack.status,'OK');assert.equal(await readFile(path.join(dirs.rootPath,'main.py'),'utf8'),content);return ack;
   };
   return {...f,peer,command,chat,write,initialSnapshot};
+}
+
+for (const intent of ['EDIT', 'COMMENT'] as const) {
+  test('a committed editor ' + intent + ' uses the saved path and writes while visibly blurred', {timeout: 10000}, async t => {
+    let active!: { context: Readonly<CoachContext>; signal: AbortSignal; resolve: (value: unknown) => void };
+    const f = await fixture(t, {name:'explicit editor fixture', mode:'CODEX', decide(context, signal) {
+      return new Promise(resolve => { active = { context, signal, resolve }; });
+    }});
+    await f.peer.ack(f.peer.send('VIEW_CHANGED', { path:null, documentVersion:null, cursor:null, selection:null }));
+    assert.equal(f.app.session.state.activeFilePath, null);
+    await f.write(intent === 'EDIT' ? '# popraw tę metodę\n' : '# dodaj komentarz\n');
+    await f.peer.take(m => m.type === 'SESSION_STATE' && m.payload.aiStatus === 'THINKING');
+    assert.equal(active.context.activeFilePath, 'main.py');
+    assert.equal(active.context.editorRequest?.intent, intent);
+    if (intent === 'EDIT') await f.peer.ack(f.peer.send('WINDOW_STATE', { presence:'BLURRED' }));
+    assert.equal(active.signal.aborted, false);
+    active.resolve(intent === 'EDIT' ? inlineReplacement(active.context) : { kind:'REPLY', text:'Wartość początkowa.' });
+    const prepare = (await f.peer.take(m => m.type === 'CONTROL_PREPARE')).payload;
+    if (intent === 'COMMENT') await f.peer.ack(f.peer.send('WINDOW_STATE', { presence:'BLURRED' }));
+    await f.peer.ack(f.peer.send('CONTROL_READY', { requestId: prepare.requestId,
+      workspaceVersion: prepare.basedOnWorkspaceVersion, ready:true }));
+    const step = (await f.peer.take(m => m.type === 'COACH_STEP_EDIT')).payload;
+    assert.equal(await readFile(path.join(f.rootPath, 'main.py'), 'utf8'),
+      intent === 'EDIT' ? 'value = 2\n' : '# Wartość początkowa.\n');
+    await f.peer.ack(f.peer.send('STEP_RENDERED', { stepId:step.stepId, interventionId:step.interventionId, documentVersion:step.version }));
+    assert.equal(f.peer.frames.some(m => m.type === 'COACH_HINT_BUBBLE'), false);
+    f.peer.assertProtocol();
+  });
+}
+
+for (const origin of ['editor change', 'editor rejection', 'editor external', 'chat change', 'chat rejection', 'chat ready version'] as const) {
+  test(origin + ' offers the edit in chat and an anchored explanation without writing', {timeout: 10000}, async t => {
+    let active!: { context: Readonly<CoachContext>; resolve: (value: unknown) => void };
+    const f = await fixture(t, {name:'stale plan fixture', mode:'CODEX', decide(context) {
+      return new Promise(resolve => { active = { context, resolve }; });
+    }});
+    const editor = origin.startsWith('editor');
+    if (editor) await f.write('# popraw tę metodę\n');
+    else {
+      const current = f.app.workspace.getDocument('main.py');
+      await f.peer.ack(f.peer.send('VIEW_CHANGED', { path:'main.py', documentVersion:current.version, cursor:null, selection:null }));
+      await f.chat('Popraw kod.');
+    }
+    await f.peer.take(m => m.type === 'SESSION_STATE' && m.payload.aiStatus === 'THINKING');
+    const changed = origin.endsWith('change') || origin.endsWith('external') || origin.endsWith('version');
+    if (origin.endsWith('change')) await f.write('value = 99\n');
+    if (origin.endsWith('external')) {
+      await writeFile(path.join(f.rootPath, 'main.py'), 'value = 99\n');
+      f.app.workspace.scanExternal();
+    }
+    active.resolve(inlineReplacement(active.context));
+    if (!changed || origin.endsWith('version')) {
+      const prepare = (await f.peer.take(m => m.type === 'CONTROL_PREPARE')).payload;
+      if (changed) await f.write('value = 99\n');
+      await f.peer.ack(f.peer.send('CONTROL_READY', { requestId:prepare.requestId,
+        workspaceVersion:f.app.workspace.workspaceVersion, ready:changed }));
+    }
+    const proposal = await f.peer.take(m => m.type === 'CHAT_REPLY' && m.payload.text.includes('value = 2'));
+    assert.ok(proposal);
+    const bubble = (await f.peer.take(m => m.type === 'COACH_HINT_BUBBLE')).payload;
+    assert.match(bubble.text, changed ? /Kod zmienił się.*w czacie/ : /Edytor nie potwierdził.*w czacie/);
+    assert.equal(bubble.range.startLine, 1);
+    assert.equal(bubble.documentVersion, f.app.workspace.getDocument('main.py').version);
+    assert.equal(f.peer.frames.some(m => m.type === 'COACH_STEP_EDIT'), false);
+    assert.equal(await readFile(path.join(f.rootPath, 'main.py'), 'utf8'),
+      changed ? 'value = 99\n' : editor ? '# popraw tę metodę\n' : 'value = 0\n');
+    f.peer.assertProtocol();
+  });
 }
 
 test('G2 real REST/WS: consent OFF means no provider call; enabling consent yields HINT without control',{timeout:12000},async t=>{

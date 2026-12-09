@@ -212,6 +212,12 @@ export class DurableMutationJournal {
     const prior = this.existing(this.key(original), original);
     return { protocol: prior?.runProtocol === RUN_PROTOCOL, stage: prior?.runStage ? snapshot(prior.runStage) : null };
   }
+  hasUnresolvedRun(): boolean {
+    this.assertOwner();
+    return [...this.records.values()].some(record => record.identity.kind === 'RUN' &&
+      this.existing(this.key(record.identity), record.identity)!.outcome.state === 'UNKNOWN');
+  }
+
   /** Exact inventory for startup join; never a synthesized plan/current configuration lookup. */
   runAdmissions(): { identity: MutationIdentity; stage: RunAdmissionStage; dispatch?: RunEffectDispatch }[] {
     this.assertOwner();

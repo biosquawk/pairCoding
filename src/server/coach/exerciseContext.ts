@@ -1,5 +1,5 @@
 import type { CoachContext } from './context';
-import { redactSecrets } from './context';
+import { CONTEXT_DOCUMENT_BYTES, isCoachWriteAllowed, redactSecrets } from './context';
 import { projectCoachRunFacts } from './runFacts';
 import { projectSprintContext } from '../sprint/sprintFacts';
 
@@ -48,6 +48,23 @@ function excerpt(document: Document, limit: number): Document {
   };
 }
 
+function numberedLines(content: string, anchor: number): string[] {
+  const lines = content.split('\n').map((line, index) => `${index + 1}: ${line}`);
+  const index = Math.max(0, Math.min(anchor - 1, lines.length - 1));
+  let start = index, end = index, remaining = CONTEXT_DOCUMENT_BYTES - 2;
+  for (const [from, to, increment] of [[index, lines.length, 1], [index - 1, -1, -1]]) {
+    for (let i = from; i !== to; i += increment) {
+      const bytes = Buffer.byteLength(JSON.stringify(lines[i])) + 1;
+      if (bytes > remaining) break;
+      remaining -= bytes;
+      if (increment === 1) end = i + 1;
+      else start = i;
+    }
+    if (end === index) break;
+  }
+  return lines.slice(start, end);
+}
+
 export function exerciseTurn(context: Readonly<CoachContext>, previous?: ExerciseContext) {
   const observed = new Map(context.documents.map(document => [document.path, document]));
   const sent = new Map(previous?.sent);
@@ -74,8 +91,14 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const request = context.editorRequest ?? (message ? { text: message.text } : undefined);
   const cursor = context.view?.cursor;
   const selection = context.view?.selection;
+  const project = context.durableProject;
+  const showLineNumbers = active && (context.editorRequest?.intent === 'EDIT' ||
+    (context.trigger?.reason === 'CHAT' && !active.readOnly && isCoachWriteAllowed(active.path, context)));
   const turn = {
     locale: context.locale ?? 'pl', request, activeFilePath: active?.path,
+    durableProject: project && { projectId: project.projectId, rules: project.rules.slice(-20), notes: project.notes.slice(-6),
+      transitions: project.transitions.slice(-4), observations: project.observations.slice(-6) },
+    activeFileLines: showLineNumbers ? numberedLines(active.content, context.editorRequest?.line ?? cursor?.line ?? 1) : undefined,
     view: context.view ? {
       cursor: cursor ? { line: cursor.line, column: cursor.column } : null,
       selection: selection ? { startLine: selection.startLine, startColumn: selection.startColumn,
@@ -92,7 +115,6 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     for (const [file, document] of targets) sent.set(file, document);
     input = {
       taskMode: context.taskMode, workspaceFiles, documents: [...targets.values()],
-      rules: context.durableProject?.rules, notes: context.durableProject?.notes,
       recentChat: context.messages.filter(entry => entry.messageId !== message?.messageId).slice(-4)
         .map(({ author, text }) => ({ author, text })),
       ...turn,

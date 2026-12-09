@@ -46,11 +46,11 @@ export async function acquireCodexHome(signal: AbortSignal) {
   const authWaitMs = Math.round(performance.now() - started);
   try {
     prepareConfiguration(directory);
-    const sync = await prepareCredentials(directory);
+    const credentials = await prepareCredentials(directory);
     return {
-      directory, authWaitMs,
+      directory, authWaitMs, shouldRetryAuth: credentials.shouldRetry,
       async close() {
-        try { lease.assertCurrent(); await sync(); } finally { lease.close(); }
+        try { lease.assertCurrent(); credentials.sync(); } finally { lease.close(); }
       },
     };
   } catch (error) {
@@ -59,27 +59,34 @@ export async function acquireCodexHome(signal: AbortSignal) {
   }
 }
 
-async function prepareCredentials(directory: string): Promise<() => Promise<void>> {
+async function prepareCredentials(directory: string): Promise<{ shouldRetry(): boolean; sync(): void }> {
+  const unchanged = { shouldRetry: () => false, sync() {} };
   const source = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json');
   const original = await fs.realpath(source).catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return undefined;
   });
-  if (!original) return async () => {};
+  if (!original) return unchanged;
   const target = path.join(directory, 'auth.json');
-  if (original === target) return async () => {};
+  if (original === target) return unchanged;
   const auth = readRecord(original, authLimit)!;
-  let stored = readRecord(target, authLimit, true);
-  if (!stored || (await fs.stat(target)).mtimeMs < (await fs.stat(original)).mtimeMs) {
-    if (!stored?.equals(auth)) writeRecord(target, auth, stored);
-    stored = auth;
-  }
-  return async () => {
-    const refreshed = readRecord(target, authLimit, true);
-    if (!refreshed || refreshed.equals(stored!)) return;
-    const host = readRecord(original, authLimit, true);
-    // The host CLI has its own lifecycle. A concurrent host login wins.
-    if (host?.equals(auth)) replaceRecord(original, refreshed);
+  const stored = readRecord(target, authLimit, true);
+  const differed = !!stored && !stored.equals(auth);
+  if (!stored?.equals(auth)) writeRecord(target, auth, stored);
+  return {
+    shouldRetry() {
+      try {
+        const current = readRecord(original, authLimit, true);
+        return !!current && (differed || !current.equals(auth));
+      } catch { return false; }
+    },
+    sync() {
+      const refreshed = readRecord(target, authLimit, true);
+      if (!refreshed || refreshed.equals(auth)) return;
+      const host = readRecord(original, authLimit, true);
+      // The host CLI has its own lifecycle. A concurrent host login wins.
+      if (host?.equals(auth)) replaceRecord(original, refreshed);
+    },
   };
 }
 

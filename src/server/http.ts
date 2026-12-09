@@ -45,7 +45,7 @@ import { DurableMutationJournal } from './runtime-coordinator/MutationJournal';
 import { RuntimeRunMutation } from './runtime-coordinator/RuntimeRunMutation';
 import { RuntimeNetworkMaintenance, type RuntimeNetworkPrepareRequest } from './runtime-coordinator/RuntimeNetworkMaintenance';
 import { RuntimeClientOwnership } from './runtime-coordinator/RuntimeClientOwnership';
-import {sha256} from './runtime-coordinator/storage';
+import {canonical,sha256} from './runtime-coordinator/storage';
 import {readLearningPack,installLearningTask,learningTaskPath} from './sprint/LearningPack';
 import {sprintContext,sprintReportFacts} from './sprint/sprintFacts';
 import {selectTask,currentAttempt,closeAttempt,type SprintState,type SprintView,type SprintCommand} from '../shared/sprint';
@@ -498,7 +498,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     let boundReports:ExecutionServices['reports']|undefined;
     let boundRuntime: ReturnType<typeof createRuntimeExecution> | undefined, runtimeError:unknown;
     let localBootstrap:LanguageBootstrapV2|null=null;
-    let layout:ReturnType<typeof retainRuntimeExecutionLayout>|undefined;
+    let layout:Awaited<ReturnType<typeof retainRuntimeExecutionLayout>>|undefined;
     let mutations:DurableMutationJournal|undefined, clients:RuntimeClientOwnership|undefined;
     let saves:RuntimeSettingsMutation|undefined, runs:RuntimeRunMutation|undefined, network:RuntimeNetworkMaintenance|undefined;
     const pending=new Set<Promise<unknown>>();
@@ -546,8 +546,9 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if(options.enableExecution) {
         try {
           const admissions=mutations.runAdmissions();
-          layout = retainRuntimeExecutionLayout(boundWorkspace.dataDir,path.join(path.dirname(owner.arguments.runtimeConfigPath), '.paircoach-runtime'),
-            boundWorkspace.rootPath, boundWorkspace.projectId, admissions.map(a=>a.stage.plan),owner.arguments.preparedRuntimeRoots);
+          layout = await retainRuntimeExecutionLayout(boundWorkspace.dataDir,path.join(path.dirname(owner.arguments.runtimeConfigPath), '.paircoach-runtime'),
+            boundWorkspace.rootPath, boundWorkspace.projectId, admissions.map(a=>a.stage.plan),owner.arguments.preparedRuntimeRoots,
+            mutations.hasUnresolvedRun());
           const client = startupTransports.get(owner)!;
           if(!options.runtimeTransport) client.install(createRuntimeDockerTransport({ stateDirectory:layout.stateDirectory, executable:options.dockerExecutable }));
           boundRuntime = createRuntimeExecution({core, configuration:owner.configuration, prepared:owner.prepared, layout,
@@ -563,10 +564,12 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       runs=new RuntimeRunMutation(core,mutations,boundRuntime ?? {start:async()=>fail(503,'RUNTIME_UNAVAILABLE','Neutral runtime is unavailable; no host fallback exists.')});
       if(boundRuntime) {
         try {
-          await boundRuntime.recover(mutations.runAdmissions(),(identity,stage)=>runs!.validate(identity.payload as RunRequestV2,stage),
+          const retired = new Set(layout!.retiredPlanHashes);
+          const admissions = mutations.runAdmissions().filter(a => !retired.has(sha256(canonical(a.stage.plan))));
+          await boundRuntime.recover(admissions,(identity,stage)=>runs!.validate(identity.payload as RunRequestV2,stage),
             (identity,stage)=>mutations!.revokeRunDispatch(identity,stage));
           // Publish only original acceptance recovery, never a new start/current result.
-          for(const a of mutations.runAdmissions())await runs.recover(a.identity.payload as RunRequestV2);
+          for(const a of admissions)await runs.recover(a.identity.payload as RunRequestV2);
         } catch(error) {runtimeError=error;}
       }
       if(options.executionFactory) { boundExecution=options.executionFactory(boundContext); boundReports=boundExecution.reports; }
@@ -578,7 +581,13 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       }
       boundCoach=options.enableCoach ? (options.coachFactory?.(boundContext) ??
         new CoachAdapter({...boundContext,provider:options.coachProvider ?? defaultCoachProvider(desk ? key=>desk.nativeSession(key) : undefined, modelBudget),restoredMessages:desk?.snapshot().chat,contextExtras:()=>({locale, ...(desk ? {durableProject:desk.coachContext(),sprint:sprintContext(learningPack(),desk.snapshot().sprint,boundWorkspace.workspaceVersion)} : {})}),sensitiveValues,editorRequestDebounceMs:1200})) : undefined;
-      on(boundWorkspace,'external',(payload:unknown)=>{boundCoach?.abort();publish('EXTERNAL_FILE_SYNC',payload);publish('SESSION_STATE',boundSession.getSession());});
+      on(boundWorkspace,'external',(payload:unknown)=>{
+        // The built-in adapter observes the workspace itself. Custom coaches
+        // still need the composition to revoke their outstanding work.
+        if (options.coachFactory) boundCoach?.abort();
+        publish('EXTERNAL_FILE_SYNC',payload);
+        publish('SESSION_STATE',boundSession.getSession());
+      });
       on(boundSession,'state',()=>{publish('SESSION_STATE',boundSession.getSession());if(active) scheduleProjectSave();});
       on(boundWorkspace,'changed',(change:{actor?:string;path?:string})=>{
         if (!active) return;
@@ -1374,6 +1383,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
                 peers.get(ws)!==peer||session.state.controlEpoch!==input.controlEpoch)return;
             // Observer failure cannot retroactively reject a committed write.
             try {
+              if (session.noteCommittedEditorPath(document.path)) emit('SESSION_STATE', session.getSession());
               if(coach?.savedEdit)coach.savedEdit(document,previousContent,p.editKind);
               else if (coach && canRequestCoachFromEdit(p.editKind)) {
                 if (workspace.settings.aiConsent && session.state.aiStatus === 'READY' && session.state.lifecycle === 'READY')

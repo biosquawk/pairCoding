@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Export all of src/ and scripts/ to ingest/src.md and ingest/scripts.md.
+"""Export FE, prodCode, testCode and docs as numbered Markdown files.
 
 Run: python3 review.py (also works from another current directory).
+Each part has at most 2,000 lines. Concatenate parts in numeric order to
+recover the complete Markdown stream for each category.
 Inspired by the owner's read-only reviewFixed.py: stable paths, complete payloads,
-byte counts and SHA-256. No dependencies, model calls, truncation or file filters.
+byte counts and SHA-256. No dependencies, model calls or truncation.
 UTF-8 is preserved byte-for-byte; other files are included in full as Base64.
 Symlinks and special files fail explicitly rather than reading outside the inputs.
 """
@@ -13,39 +15,75 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import stat
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-INPUTS = ("src", "scripts")
+INPUTS = (
+    "src", "scripts", "tests", "docs", "docker", "runtimes",
+    "README.md", "ARCHITECTURE.md", "index.html", "start.sh",
+    "package.json", "tsconfig.json", "vite.config.ts",
+    "paircoach.config.json", "paircoach.runtime.json",
+    "playwright.config.ts", ".c8rc.json", ".quality-policy.json", ".quality-runner.json",
+)
+CATEGORIES = ("FE", "prodCode", "testCode", "docs")
+TEST_TOOLS = {
+    "scripts/runtime-test.mjs", "scripts/runtime-test-policy.mjs",
+    "scripts/coverage.mjs", "scripts/coverage-policy.mjs",
+    "playwright.config.ts", ".c8rc.json", ".quality-policy.json", ".quality-runner.json",
+}
+MAX_LINES = 2_000
+# Recognize older BE and paircoach parts so a fresh export replaces them too.
+PART_NAME = re.compile(r"(?:paircoach|BE|FE|prodCode|testCode|docs)_[0-9]{2,}\.md")
 
 
-def collect(root: Path, name: str) -> list[tuple[str, bytes]]:
-    source = root / name
-    if source.is_symlink() or not source.is_dir():
-        raise ValueError(f"Expected a real input directory: {source}")
-    entries = []
-    for file in sorted(source.rglob("*")):
-        info = file.lstat()
-        if stat.S_ISDIR(info.st_mode):
-            continue
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError(f"Symlink or special file cannot be exported: {file}")
-        with file.open("rb") as stream:
-            before = os.fstat(stream.fileno())
-            raw = stream.read()
-            after = os.fstat(stream.fileno())
-        if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
-            raise ValueError(f"File changed during export: {file}; retry")
-        entries.append((file.relative_to(root).as_posix(), raw))
-    return entries
+def category(relative: str) -> str | None:
+    path = PurePosixPath(relative)
+    if path.suffix.lower() == ".md":
+        return "docs"
+    if path.parts[0] == "docs":
+        return None
+    if path.parts[0] == "tests" or relative in TEST_TOOLS:
+        return "testCode"
+    if path.parts[:2] in {("src", "server"), ("src", "shared")}:
+        return "prodCode"
+    if path.parts[0] == "src" or relative in {"index.html", "vite.config.ts"}:
+        return "FE"
+    return "prodCode"
+
+
+def collect(root: Path) -> dict[str, list[tuple[str, bytes]]]:
+    groups = {name: [] for name in CATEGORIES}
+    for name in INPUTS:
+        source = root / name
+        if source.is_symlink():
+            raise ValueError(f"Symlink cannot be exported: {source}")
+        paths = sorted(source.rglob("*")) if source.is_dir() else [source]
+        for file in paths:
+            relative = file.relative_to(root).as_posix()
+            group = category(relative)
+            if group is None:
+                continue
+            info = file.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"Symlink or special file cannot be exported: {file}")
+            with file.open("rb") as stream:
+                before = os.fstat(stream.fileno())
+                raw = stream.read()
+                after = os.fstat(stream.fileno())
+            if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+                raise ValueError(f"File changed during export: {file}; retry")
+            groups[group].append((relative, raw))
+    return groups
 
 
 def render(name: str, entries: list[tuple[str, bytes]]) -> bytes:
-    result = [f"# {name}\n\nComplete recursive export: {len(entries)} files.\n\n".encode()]
+    result = [f"# {name}\n\nExport: {len(entries)} files.\n\n".encode()]
     for relative, raw in entries:
         encoding, payload = "utf-8", raw
         try:
@@ -67,31 +105,36 @@ def render(name: str, entries: list[tuple[str, bytes]]) -> bytes:
 
 
 def export(root: Path = ROOT) -> list[dict]:
-    # Read both complete inputs before publishing either output.
-    inputs = {name: collect(root, name) for name in INPUTS}
-    output = root / "ingest"
+    inputs = collect(root)
+    output = root / "export"
     if output.is_symlink():
         raise ValueError(f"Output directory must not be a symlink: {output}")
     output.mkdir(mode=0o700, exist_ok=True)
+    previous_parts = {path for path in output.iterdir() if PART_NAME.fullmatch(path.name)}
+    for path in previous_parts:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Expected a regular output file: {path}")
+
     staging: list[tuple[Path, Path]] = []
     summaries = []
     try:
         for name, entries in inputs.items():
-            target = output / f"{name}.md"
-            if target.is_symlink() or (target.exists() and not target.is_file()):
-                raise ValueError(f"Expected a regular output file: {target}")
-            data = render(name, entries)
-            with tempfile.NamedTemporaryFile(dir=output, prefix=".review-", delete=False) as stream:
-                temporary = Path(stream.name)
-                staging.append((temporary, target))
-                stream.write(data)
-            summaries.append({"output": str(target), "files": len(entries),
-                              "sourceBytes": sum(len(raw) for _, raw in entries), "outputBytes": len(data)})
-        for name in INPUTS:
-            if collect(root, name) != inputs[name]:
-                raise ValueError(f"Sources in {name} changed during export; retry")
+            lines = render(name, entries).splitlines(keepends=True)
+            for number, start in enumerate(range(0, len(lines), MAX_LINES), start=1):
+                part = lines[start:start + MAX_LINES]
+                target = output / f"{name}_{number:02d}.md"
+                with tempfile.NamedTemporaryFile(dir=output, prefix=".review-", delete=False) as stream:
+                    temporary = Path(stream.name)
+                    staging.append((temporary, target))
+                    output_bytes = stream.write(b"".join(part))
+                summaries.append({"output": str(target), "lines": len(part), "outputBytes": output_bytes})
+                previous_parts.discard(target)
+        if collect(root) != inputs:
+            raise ValueError("Sources changed during export; retry")
         for temporary, target in staging:
             os.replace(temporary, target)
+        for path in previous_parts:
+            path.unlink()
     finally:
         for temporary, _ in staging:
             temporary.unlink(missing_ok=True)

@@ -1,5 +1,8 @@
-import type { TextEdit } from '../../shared/protocol';
-import { isOrderedRange } from './schema';
+import type { Range, TextEdit } from '../../shared/protocol';
+
+export function isOrderedRange(range: Range): boolean {
+  return range.startLine < range.endLine || (range.startLine === range.endLine && range.startColumn <= range.endColumn);
+}
 
 /** Monaco-compatible UTF-16 columns, LF text, never the student's live cursor. */
 export function applyTextEdit(content: string, edit: TextEdit): string {
@@ -20,6 +23,7 @@ export function applyTextEdit(content: string, edit: TextEdit): string {
   };
   const start = offset(range.startLine, range.startColumn);
   const end = offset(range.endLine, range.endColumn);
+  if (start === end && !edit.textBlock) throw new Error('COACH_INVALID_RANGE');
   const result = content.slice(0, start) + edit.textBlock.replace(/\r\n?/g, '\n') + content.slice(end);
   if (result.length > 1048576 || Buffer.byteLength(result, 'utf8') > 1048576) throw new Error('COACH_DOCUMENT_TOO_LARGE');
   return result;

@@ -72,7 +72,7 @@ test('comment syntax follows the file, and code edit requests are distinct from 
   const python = 'def count():\n    # Dodaj krótki komentarz poniżej.\n    return 2\n';
   const intent = committedEditorRequest('', python, undefined, true)!;
   assert.equal(applyTextEdit(python, commentInsertion(python, intent, true, 'Kolekcja ma dwa elementy.')),
-    python.replace('poniżej.\n', 'poniżej.\n    # Kolekcja ma dwa elementy.\n'));
+    python.replace('# Dodaj krótki komentarz poniżej.', '# Kolekcja ma dwa elementy.'));
   assert.equal(committedEditorRequest('', '// Popraw operator porównania.', undefined, false)?.intent, 'EDIT');
   assert.equal(committedEditorRequest('', '// Podpowiedz, jak poprawić operator.', undefined, false)?.intent, 'HINT');
   assert.equal(committedEditorRequest('', '// Do not write a comment. Explain this.', undefined, false)?.intent, 'HINT');
@@ -86,7 +86,7 @@ test('location before the word comment still requests a write in the editor', ()
   const source = '// Wstaw powyżej komentarz o zmiennej.\nint size = 0;\n';
   const request = committedEditorRequest('', source, undefined, false)!;
   assert.equal(applyTextEdit(source, commentInsertion(source, request, false, 'Początkowy rozmiar.')),
-    '// Początkowy rozmiar.\n' + source);
+    '// Początkowy rozmiar.\nint size = 0;\n');
 });
 
 test('a newly added presence question in an existing comment requests a hint', () => {
@@ -104,6 +104,10 @@ test('a newly added presence question in an existing comment requests a hint', (
 
 test('Javadoc commands request an edit, including TODO and a leading presence question', () => {
   for (const text of [
+    'dodaj javadoc w tej klasie',
+    'dodaj komentarz javadoc',
+    'napisz dla tej klasy javadoc',
+    'uzupełnij javadoc',
     'dopisz tuu prosze javadoc i skasuuj ten komentarz,',
     'jestes? dopisz tuu prosze javadoc i skasuuj ten komentarz, nie w dymku udopisz w kodzie w klasie',
     'TODO: dopisz tuu javadoc natycmiast nie w dymku!!!!!',
@@ -111,6 +115,16 @@ test('Javadoc commands request an edit, including TODO and a leading presence qu
   ]) assert.equal(committedEditorRequest('', '//'+text, undefined, false)?.intent, 'EDIT', text);
   for (const text of ['// TODO: dopisać Javadoc', '// Nie dopisuj Javadoc', 'String t = "Add a Javadoc";'])
     assert.equal(committedEditorRequest('', text, undefined, false), undefined, text);
+});
+
+test('editor coding commands request edits and teaching questions still request hints', () => {
+  for (const text of ['dodaj test dla pustej tablicy', 'ai: popraw tę metodę', 'usuń import',
+    'uprość tę pętlę', 'wstaw @Override', 'refactor this class', 'add validation', 'remove unused fields']) {
+    assert.equal(committedEditorRequest('', '//' + text, undefined, false)?.intent, 'EDIT', text);
+  }
+  for (const text of ['jestes?', 'co tu jest źle?', 'podpowiedz co dalej', 'wyjaśnij, jak dodać Javadoc']) {
+    assert.equal(committedEditorRequest('', '//' + text, undefined, false)?.intent, 'HINT', text);
+  }
 });
 
 test('an explicit request for the complete solution in a new comment asks for a source edit', () => {

@@ -7,7 +7,8 @@ const requireEmptyState = (directory: string) => fs.readdirSync(directory).lengt
 import { randomUUID } from 'node:crypto';
 import { validId, AppError } from '../errors';
 import type { ExecutionPlan } from '../execution/ports';
-import { canonical, canonicalDirectory, createRecord, privateDirectory, readRecord, sha256 } from './storage';
+import { canonical, canonicalDirectory, createRecord, privateDirectory, readRecord, replaceRecord, sha256 } from './storage';
+import { DurableRunJournal } from '../execution/DurableRunJournal';
 export interface RuntimeExecutionLayout {
   readonly stateDirectory: string;
   readonly runRoot: string;
@@ -48,17 +49,52 @@ export function createRuntimeExecutionLayout(applicationStateDirectory: string, 
 /** Stable per-project anchor is independent of today's runnable settings/configuration.
  * On the first upgraded startup, original admissions locate the original private layout;
  * no scanning/discovery or later prepared-cache lookup is permitted. */
-export function retainRuntimeExecutionLayout(dataDirectory:string, applicationStateDirectory:string,
+export async function retainRuntimeExecutionLayout(dataDirectory:string, applicationStateDirectory:string,
   workspaceRoot:string, projectId:string, plans:readonly ExecutionPlan[],
-  readOnlyRoots:readonly string[]=[]):RuntimeExecutionLayout {
-  const file=path.join(dataDirectory,'runtime-execution-layout.json'), bytes=readRecord(file,8192,true);
+  readOnlyRoots:readonly string[]=[], unresolvedRun=false):Promise<RuntimeExecutionLayout & { retiredPlanHashes: readonly string[] }> {
+  const file=path.join(dataDirectory,'runtime-execution-layout.json'), bytes=readRecord(file,1024*1024,true);
   let retained:RuntimeExecutionLayout|undefined;
+  let retiredPlanHashes: string[] = [];
+  let moved = false;
+  const planHash = (plan: ExecutionPlan) => sha256(canonical(plan));
   if(bytes) {
     const value=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(bytes));
-    if(value.version!==1 || value.sha256!==sha256(canonical(value.layout)))throw Error('Corrupt retained execution layout');
+    const body = value.version === 2 ? {layout:value.layout, retiredPlanHashes:value.retiredPlanHashes} : value.layout;
+    if(![1,2].includes(value.version) || value.sha256!==sha256(canonical(body)))throw Error('Corrupt retained execution layout');
     retained=value.layout;
-    if(!retained || retained.projectId!==projectId || retained.workspaceRoot!==workspaceRoot)throw Error('Foreign retained layout');
-    applicationStateDirectory=path.dirname(path.dirname(retained.stateDirectory));
+    if(!retained)throw Error('Foreign retained layout');
+    if (value.version===2) {
+      if (!Array.isArray(value.retiredPlanHashes) || !value.retiredPlanHashes.every((digest: unknown) =>
+        typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest))) throw Error('Corrupt retired Run inventory');
+      retiredPlanHashes = value.retiredPlanHashes;
+    }
+    if (retained.workspaceRoot === workspaceRoot) {
+      if (retained.projectId !== projectId) throw Error('Foreign retained layout');
+      applicationStateDirectory=path.dirname(path.dirname(retained.stateDirectory));
+    } else {
+      moved = true;
+      if (unresolvedRun || fs.existsSync(retained.workspaceRoot) ||
+          retained.journalDirectory !== path.join(retained.stateDirectory,'journal') ||
+          retained.runRoot !== path.join(retained.stateDirectory,'runs') ||
+          path.basename(retained.stateDirectory) !== sha256(retained.workspaceRoot)) throw Error('Foreign retained layout');
+      canonicalDirectory(retained.journalDirectory);
+      const installation = JSON.parse(readRecord(path.join(retained.stateDirectory,'installation.json'),4096)!.toString());
+      if (installation.version !== 1 || installation.workspaceRoot !== retained.workspaceRoot ||
+          installation.projectId !== retained.projectId || installation.installationId !== retained.installationId) throw Error('Foreign retained layout');
+      const journal = new DurableRunJournal(retained.journalDirectory, retained.installationId);
+      const records = await journal.list();
+      const activePlans = plans.filter(plan => !retiredPlanHashes.includes(planHash(plan)));
+      const activeHashes = new Set(activePlans.map(planHash));
+      const settled = new Set(records.map(record => planHash(record.plan)));
+      if (records.some(record => record.phase !== 'REMOVED') || records.length !== activePlans.length ||
+          settled.size !== records.length || activeHashes.size !== activePlans.length ||
+          ![...activeHashes].every(hash => settled.has(hash)) ||
+          activePlans.some(plan => plan.input.projectId !== retained!.projectId)) {
+        throw Error('Foreign retained layout: original Run ownership is unresolved');
+      }
+      retiredPlanHashes = [...retiredPlanHashes, ...settled];
+      retained = undefined;
+    }
   } else if(plans.length) {
     // immutableDirectory = <state>/runs/<exactRunId>/input. All original admissions
     // must independently select the SAME layout; ambiguity is a fence, never new ownership.
@@ -68,10 +104,14 @@ export function retainRuntimeExecutionLayout(dataDirectory:string, applicationSt
   }
   const layout=createRuntimeExecutionLayout(applicationStateDirectory,workspaceRoot,projectId,readOnlyRoots);
   if(retained && canonical(retained)!==canonical(layout))throw Error('Retained execution layout changed');
-  for(const plan of plans)if(plan.ownership.installationId!==layout.installationId ||
+  for(const plan of plans)if(!retiredPlanHashes.includes(planHash(plan)) && (plan.ownership.installationId!==layout.installationId ||
     plan.input.projectId!==projectId || plan.input.immutableDirectory!==path.join(layout.runRoot,plan.ownership.runId,'input') ||
     plan.input.buildDirectory!==path.join(layout.runRoot,plan.ownership.runId,'build') ||
-    plan.input.artifactsDirectory!==path.join(layout.runRoot,plan.ownership.runId,'artifacts'))throw Error('Original Run does not belong to retained layout');
+    plan.input.artifactsDirectory!==path.join(layout.runRoot,plan.ownership.runId,'artifacts')))throw Error('Original Run does not belong to retained layout');
   if(!bytes)createRecord(file,Buffer.from(canonical({version:1,layout,sha256:sha256(canonical(layout))})));
-  return layout;
+  if(moved) {
+    const body = {layout, retiredPlanHashes};
+    replaceRecord(file,Buffer.from(canonical({version:2,...body,sha256:sha256(canonical(body))})));
+  }
+  return Object.freeze({...layout, retiredPlanHashes:Object.freeze(retiredPlanHashes)});
 }

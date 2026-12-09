@@ -238,14 +238,23 @@ W Windows plik konfiguracji znajduje się w rozpakowanym katalogu aplikacji, obo
 ## Kod i sprawdzenia
 
 Pełny lokalny eksport do code review: uruchom **`python3 review.py`** z katalogu
-aplikacji (lub wskaż pełną ścieżkę skryptu z innego katalogu). Powstaną dokładnie
-`ingest/src.md` oraz `ingest/scripts.md`, z rekurencyjną zawartością odpowiednich
-katalogów, ścieżkami, rozmiarami i SHA-256 każdego pliku. Skrypt nie skraca treści
-ani nie filtruje rozszerzeń; pliki nietekstowe zapisuje w całości jako Base64.
-Dowiązania i pliki specjalne zgłasza jako błąd. Kolejne uruchomienie zastępuje
-te dwa eksporty; nie zmienia źródeł. Python 3.10+ wystarcza, bez dodatkowych pakietów.
-Katalogi `ingest/` i `.ingest/` są wykluczone z Gita; wygenerowane eksporty
-nie są publikowane przy commit/push.
+aplikacji (lub wskaż pełną ścieżkę skryptu z innego katalogu). W `export/`
+powstaną osobne serie Markdown:
+
+- `FE_01.md` itd. obejmują kod interfejsu w `src/`, `index.html` i konfigurację Vite.
+- `prodCode_01.md` itd. obejmują backend w `src/server/`, kod w `src/shared/`,
+  skrypty uruchomieniowe i narzędziowe oraz konfigurację aplikacji, Dockera i runtime.
+- `testCode_01.md` itd. obejmują `tests/`, konfigurację testową i skrypty testów oraz pokrycia.
+- `docs_01.md` itd. obejmują pliki Markdown z eksportowanych ścieżek, w tym
+  `docs/`, `README.md` i `ARCHITECTURE.md`.
+
+Każda część ma najwyżej 2000 linii wraz z nagłówkami i metadanymi. Połącz części
+danej serii w kolejności numerycznej, aby odtworzyć jej pełną treść.
+Eksport zawiera ścieżkę, rozmiar i SHA-256 każdego pliku. Pliki nietekstowe
+z eksportowanych katalogów kodu są zapisywane w całości jako Base64.
+Kolejne uruchomienie zastępuje części eksportu i usuwa zbędne części
+poprzedniego eksportu. Wystarczy Python 3.10+. Katalog `export/` jest
+wykluczony z Gita.
 
 - [Backend](src/server/): HTTP/WebSocket, pliki, kontrola zapisu, sesje, uruchamianie testów, raporty oraz dostawcy AI.
 - [Interfejs](src/components/) i [klient transportu](src/services/LiveBackend.ts).

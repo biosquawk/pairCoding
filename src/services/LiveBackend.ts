@@ -110,7 +110,7 @@ export function applyWireEdit(content: string, range: Wire.Range, text: string):
     return lines.slice(0, line - 1).reduce((sum, l) => sum + l.length + 1, 0) + column - 1;
   };
   const start = offset(range.startLine, range.startColumn), end = offset(range.endLine, range.endColumn);
-  if (end < start) throw new Error('Odwrócony zakres kroku trenera.');
+  if (end < start || (start === end && !text)) throw new Error('Niepoprawny zakres kroku trenera.');
   return content.slice(0, start) + text + content.slice(end);
 }
 
@@ -1060,7 +1060,8 @@ export class LiveBackend {
         this.applyRuntimeProject();
         this.persist();
         this.ready();
-        this.viewThrottle.schedule();
+        if (this.editorView) this.viewThrottle.schedule();
+        else if (path === this.state.activePath) this.observePathOnly();
       } else {
         save.conflict = true;
         this.wiring.invalidate('CONFLICT');

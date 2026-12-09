@@ -1,7 +1,8 @@
 import Ajv2020 from 'ajv/dist/2020.js';
 import { CoachResponseRejected, hasDirectMuteRequest } from './authorization';
-import type { CoachDecision, Range } from '../../shared/protocol';
-import type { CoachContext } from './context';
+import type { CoachDecision, TextEdit } from '../../shared/protocol';
+import { isCoachWriteAllowed, type CoachContext } from './context';
+import { applyTextEdit, isOrderedRange } from './edits';
 import { requestedHistoryAction } from './historyIntent';
 
 // One schema for provider constraints AND application-side validation. No coercion.
@@ -22,6 +23,8 @@ const object = (properties: Record<string, Schema>): Schema => ({ type: 'object'
 const id: Schema = { ...str(128), pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]*$' };
 const path: Schema = { ...str(1024), pattern: '^(?!/)(?!.*(?:^|/)\\.\\.?(?:/|$))[^\\\\:\\u0000]+$' };
 const range = object({ startLine: integer(1), startColumn: integer(1), endLine: integer(1), endColumn: integer(1) });
+// A whole-line insertion can add one separator to a maximum-length payload.
+const editText: Schema = { anyOf: [str(4096, 0), { ...str(4097, 4097), pattern: '^\\n|\\n$' }] };
 export const COACH_REPLY_SCHEMA = object({ kind: { const: 'REPLY' }, text: str(1200) });
 export const COACH_DECISION_SCHEMA: Schema = {
   oneOf: [
@@ -32,7 +35,7 @@ export const COACH_DECISION_SCHEMA: Schema = {
       path: nullable(path), documentVersion: nullable(integer(1)), range: nullable(range),
       showPointer: { type: 'boolean' }, evidenceIds: array(id, 20) }),
     object({ kind: { const: 'EDIT' }, purpose: str(240), path, documentVersion: integer(1), workspaceVersion: integer(0),
-      steps: array(object({ range, textBlock: str(4096) }), 60, 1) }),
+      steps: array(object({ range, textBlock: editText }), 60, 1) }),
     object({ kind: { const: 'PROPOSE' }, proposalKind: choices('RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'),
       questionText: str(600), snapshotId: nullable(id), paths: array(path, 1000), resetTimer: { const: false } }),
     COACH_REPLY_SCHEMA,
@@ -46,25 +49,60 @@ export const COACH_CHAT_SCHEMA: Schema = {
 };
 const compactHint = object({ kind: { const: 'HINT' }, text: str(1200),
   evidenceIndices: nullable(array(integer(0), 20)) });
-const compactEdit = object({ kind: { const: 'EDIT' }, steps: array(object({ range, textBlock: str(4096) }), 10, 1) });
+const compactEdit = object({ kind: { const: 'EDIT' }, steps: array(object({
+  startLine: integer(1), deleteLines: integer(0), insertText: str(4096, 0),
+}), 10, 1) });
 const compactMute = object({ kind: { const: 'MUTE' }, durationSeconds: nullable(integer(1, 86400)) });
 const compactProposal = object({ kind: { const: 'PROPOSE' }, proposalKind: choices('RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'),
   text: str(600), snapshotIndex: nullable(integer(0)) });
 const compactAjv = new Ajv2020({ strict: true });
 
+type LinePatch = { startLine: number; deleteLines: number; insertText: string };
+
+function linePatch(content: string, patch: LinePatch): TextEdit {
+  const lines = content.split('\n');
+  const { startLine, deleteLines } = patch;
+  const endLine = startLine + deleteLines;
+  const text = patch.insertText.replace(/\r\n?/g, '\n');
+  if (endLine > lines.length + 1) throw Error('COACH_RANGE_OUT_OF_BOUNDS');
+  if (!deleteLines) {
+    if (!text) throw Error('COACH_INVALID_RANGE');
+    const append = startLine > lines.length;
+    const line = append ? lines.length : startLine;
+    const column = append ? lines.at(-1)!.length + 1 : 1;
+    return {
+      range: { startLine: line, startColumn: column, endLine: line, endColumn: column },
+      textBlock: !content ? text : append ? '\n' + text : text + '\n',
+    };
+  }
+  if (!text && endLine <= lines.length) {
+    return { range: { startLine, startColumn: 1, endLine, endColumn: 1 }, textBlock: '' };
+  }
+  const removeTrailingSeparator = !text && startLine > 1;
+  return {
+    range: {
+      startLine: removeTrailingSeparator ? startLine - 1 : startLine,
+      startColumn: removeTrailingSeparator ? lines[startLine - 2].length + 1 : 1,
+      endLine: endLine - 1, endColumn: lines[endLine - 2].length + 1,
+    },
+    textBlock: text,
+  };
+}
+
 export function codexDecisionContract(context: Readonly<CoachContext>) {
   const request = context.editorRequest;
   const message = context.messages.find(entry => entry.author === 'STUDENT' && entry.messageId === context.trigger?.messageId);
   const document = context.documents.find(item => item.path === (request?.path ?? context.activeFilePath));
+  const writable = !!document && !document.readOnly && isCoachWriteAllowed(document.path, context);
   const history = context.fileHistory;
   const action = message && requestedHistoryAction(message.text);
   const historyQuestion = !!message && /\b(?:history|previous|older|compare|before|histori\w*|poprzedni\w*|wcze[sś]niejsz\w*|por[oó]wnaj)\b/iu.test(message.text);
-  const branches = [COACH_REPLY_SCHEMA];
+  const branches = [request?.intent === 'EDIT' && writable ? compactEdit : COACH_REPLY_SCHEMA];
   const base = (kind: string) => COACH_DECISION_SCHEMA.oneOf!.find(branch => branch.properties?.kind.const === kind)!;
-  if (!history?.preview) {
+  if (!history?.preview && !(writable && (request?.intent === 'EDIT' || request?.intent === 'COMMENT'))) {
     branches.push(compactHint);
     if (!message) branches.push(base('SILENT'));
-    if (document && context.taskMode !== 'CODE_REVIEW' && (!request || request.intent === 'EDIT')) branches.push(compactEdit);
+    if (writable && !request) branches.push(compactEdit);
     if (!request && context.allowedProposalKinds?.length) branches.push(compactProposal);
     if (message && hasDirectMuteRequest(message.text)) branches.push(compactMute);
     if (history && message && (history.undo > 0 || history.redo > 0)) {
@@ -83,9 +121,18 @@ export function codexDecisionContract(context: Readonly<CoachContext>) {
       return parseCoachDecision({ kind: 'HINT', severity: 'NEUTRAL', text: value.text, path: null,
         documentVersion: null, range: null, showPointer: false, evidenceIds });
     }
-    if (value.kind === 'EDIT' && document)
-      return parseCoachDecision({ ...value, purpose: context.locale === 'en' ? 'Requested edit' : 'Żądana edycja',
+    if (value.kind === 'EDIT' && document) {
+      let preview = document.content;
+      const steps = value.steps.map((patch: LinePatch) => {
+        const step = linePatch(preview, patch);
+        const next = applyTextEdit(preview, step);
+        if (next === preview) throw Error('COACH_INVALID_RANGE');
+        preview = next;
+        return step;
+      });
+      return parseCoachDecision({ kind: 'EDIT', steps, purpose: context.locale === 'en' ? 'Requested edit' : 'Żądana edycja',
         path: document.path, documentVersion: document.version, workspaceVersion: context.workspaceVersion });
+    }
     if (value.kind === 'MUTE' && message) return parseCoachDecision({ ...value, sourceUserMessageId: message.messageId });
     if (value.kind === 'PROPOSE') {
       if (!context.allowedProposalKinds?.includes(value.proposalKind)) throw Error('COACH_INVALID_PROPOSAL');
@@ -127,17 +174,16 @@ export function coachResponseSchema(context: Readonly<CoachContext>): Schema {
 // Reuse the project's established JSON Schema engine; do not coerce or strip fields.
 const validate = new Ajv2020({ strict: false, coerceTypes: false, removeAdditional: false }).compile(COACH_DECISION_SCHEMA);
 
-export function isOrderedRange(range: Range): boolean {
-  return range.startLine < range.endLine || (range.startLine === range.endLine && range.startColumn <= range.endColumn);
-}
-
 export function parseCoachDecision(input: unknown): CoachDecision {
   const value: unknown = typeof input === 'string' ? JSON.parse(input) : input;
   if (value && typeof value === 'object' && !Array.isArray(value) &&
       (value as any).kind === 'PROPOSE' && (value as any).proposalKind === 'GENERATE_TESTS') throw new CoachResponseRejected('CAPABILITY');
   if (!validate(value)) throw new Error('COACH_INVALID_DECISION');
   const decision = value as CoachDecision;
-  if (decision.kind === 'EDIT' && decision.steps.some(step => !isOrderedRange(step.range))) throw new Error('COACH_INVALID_RANGE');
+  if (decision.kind === 'EDIT' && decision.steps.some(step => !isOrderedRange(step.range) ||
+      (!step.textBlock && step.range.startLine === step.range.endLine && step.range.startColumn === step.range.endColumn))) {
+    throw new Error('COACH_INVALID_RANGE');
+  }
   if (decision.kind === 'HINT' && (decision.range && !isOrderedRange(decision.range))) throw new Error('COACH_INVALID_RANGE');
   if (decision.kind === 'HINT' && ((decision.path === null) !== (decision.documentVersion === null) ||
       (decision.path === null && (decision.range !== null || decision.showPointer)))) throw new Error('COACH_INVALID_ANCHOR');

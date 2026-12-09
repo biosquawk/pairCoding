@@ -17,7 +17,8 @@ export function journalCodexCall(directory: string, launch: Launch) {
   let callDirectory: string;
   let live: JournalLease;
   const status = { authWaitMs: null as number | null, processMs: null as number | null,
-    exitCode: null as number | null, sessionStarted: false, threadId: null as string | null, errorCode: null as string | null };
+    exitCode: null as number | null, sessionStarted: false, threadId: null as string | null, errorCode: null as string | null,
+    lastEventType: null as string | null, lastItemType: null as string | null };
   try {
     const ordinal = fs.readdirSync(root).reduce((max, name) => Math.max(max, +(dirname.exec(name)?.[1] ?? 0)), 0) + 1;
     callDirectory = path.join(root, `${String(ordinal).padStart(6, '0')}-${launch.callId}`);
@@ -42,6 +43,11 @@ export function journalCodexCall(directory: string, launch: Launch) {
       append({ type: 'started' });
     },
     thread(id: string) { status.threadId = safeThreadId(id); },
+    event(type: unknown, itemType: unknown) {
+      const name = (value: unknown) => typeof value === 'string' && /^[a-z][a-z0-9._]{0,63}$/.test(value) ? value : null;
+      status.lastEventType = name(type);
+      status.lastItemType = name(itemType) ?? status.lastItemType;
+    },
     measured(counts: TokenUsageCall['counts']) { append({ type: 'usage', counts }); },
     close(exitCode: number | null, processMs: number | null, errorCode?: string) {
       try {

@@ -12,6 +12,8 @@ import { journalCodexCall, recoverCalls } from '../../src/server/coach/CodexCall
 import { TokenUsageStore } from '../../src/server/coach/TokenUsageStore';
 import { acquireCodexHome, sharedCodexHome } from '../../src/server/coach/CodexHome';
 import { routeCodex } from '../../src/server/coach/codexConfig';
+import { codexDecisionContract } from '../../src/server/coach/schema';
+import { applyTextEdit } from '../../src/server/coach/edits';
 
 const failed: CoachRunFacts = {
   runId: 'failed-run', mode: 'RUN_TESTS', status: 'FAILED', exitCode: 1, workspaceVersionAtStart: 1,
@@ -29,6 +31,51 @@ const context: CoachContext = {
     { path: 'tests/test_main.py', version: 1, content: 'assert 2 == 3\n' },
   ], omittedPaths: [], messages: [], lastRun: null, previousInterventions: [],
 };
+
+test('Codex accepts only line patches for writable editor edits and refreshes the numbered file on resume', () => {
+  const file = 'ArrayProcessorTest.java';
+  const trigger = '//dodaj javadoc w tej klasie';
+  const source = '\n'.repeat(7) + trigger + '\nclass ArrayProcessorTest {}\n';
+  const editContext: CoachContext = { ...context, activeFilePath: file, documents: [{ path: file, version: 1, content: source }],
+    editorRequest: { intent: 'EDIT', text: trigger.slice(2), line: 8, path: file, documentVersion: 1 } };
+  const contract = codexDecisionContract(editContext);
+  assert.deepEqual(contract.schema.oneOf.map(branch => branch.properties?.kind.const), ['EDIT']);
+  const step = contract.schema.oneOf[0].properties?.steps;
+  assert.equal(step?.maxItems, 10);
+  assert.deepEqual(step?.items?.required, ['startLine', 'deleteLines', 'insertText']);
+  for (const decision of [{ kind: 'SILENT', reason: 'skip' }, { kind: 'REPLY', text: 'code' },
+    { kind: 'HINT', text: 'code', evidenceIndices: null },
+    { kind: 'EDIT', steps: [{ startLine: 8, deleteLines: 0, insertText: '' }] },
+    { kind: 'EDIT', steps: [{ startLine: 10, deleteLines: 2, insertText: '' }] }]) {
+    assert.throws(() => contract.parse(decision));
+  }
+  const first = exerciseTurn(editContext);
+  assert.equal(first.input.activeFileLines?.[7], '8: ' + trigger);
+  assert.deepEqual(exerciseTurn(editContext, first.state).input.activeFileLines, first.input.activeFileLines);
+  const chat = { ...editContext, editorRequest: undefined, trigger: { reason: 'CHAT', messageId: null } };
+  assert.deepEqual(exerciseTurn(chat, first.state).input.activeFileLines, first.input.activeFileLines);
+  assert.equal(exerciseTurn({ ...chat, taskMode: 'CODE_REVIEW' }, first.state).input.activeFileLines, undefined);
+  assert.equal(codexDecisionContract({ ...editContext, taskFilePath: file }).schema.oneOf
+    .some(branch => branch.properties?.kind.const === 'EDIT'), false);
+  assert.deepEqual(codexDecisionContract({ ...editContext, editorRequest: { ...editContext.editorRequest!, intent: 'COMMENT' } })
+    .schema.oneOf.map(branch => branch.properties?.kind.const), ['REPLY']);
+});
+
+test('line patches insert and delete at document boundaries, including a UTF-16 end column', () => {
+  const source = 'first\n😀last';
+  const ctx = { ...context, documents: [{ path: 'main.py', version: 1, content: source }] };
+  const decision = codexDecisionContract(ctx).parse({ kind: 'EDIT', steps: [
+    { startLine: 3, deleteLines: 0, insertText: 'appended' },
+    { startLine: 3, deleteLines: 1, insertText: '' },
+    { startLine: 1, deleteLines: 1, insertText: '' },
+    { startLine: 1, deleteLines: 1, insertText: '' },
+    { startLine: 1, deleteLines: 0, insertText: 'fresh' },
+  ] });
+  assert.equal(decision.kind, 'EDIT');
+  if (decision.kind !== 'EDIT') return;
+  assert.deepEqual(decision.steps[1].range, { startLine: 2, startColumn: 7, endLine: 3, endColumn: 9 });
+  assert.equal(decision.steps.reduce(applyTextEdit, source), 'fresh');
+});
 
 test('only failed runs supply redacted diagnostics and the next turn sends a run only once', () => {
   const clean = projectCoachRunFacts(failed, text => redactSecrets(text, ['secret-fixture']));
