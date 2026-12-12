@@ -174,6 +174,7 @@ export class LiveBackend {
   private localeSwitching=false;
   private localeRequestPending=false;
   private localeGeneration=0;
+  private observedLocaleRevision=0;
   private projectCommandPending=false;
   private workspaceSaveGeneration=0;
   private stopped = false;
@@ -1573,6 +1574,7 @@ export class LiveBackend {
     this.storeLocale(value.locale);
   }
   private storeLocale(locale: Locale) {
+    if (this.state.locale !== locale) this.observedLocaleRevision++;
     this.state.locale = locale;
     try { this.storage?.setItem('paircoach:locale', locale); } catch { /* server project is authoritative */ }
   }
@@ -1720,53 +1722,73 @@ export class LiveBackend {
     return true;
   }
   private async reconcileLocale(current: () => boolean): Promise<Locale | undefined> {
-    const before = this.state.locale;
+    const observed = this.observedLocaleRevision;
     const value = await this.http<DurableProjectState>('/api/durable-project');
     if (!current()) return;
     if (!validateDurableProjectState(value)) throw Error('INVALID_LOCALE');
-    // A project state received while this read was in flight may already carry a newer language.
-    if (this.state.locale !== before && this.state.durableProject?.id === value.durableProject?.id)
+    // Even a switch away and back can supersede this read.
+    if (this.observedLocaleRevision !== observed && this.state.durableProject?.id === value.durableProject?.id)
       return this.state.locale;
     return this.acceptLocaleReadback(value) ? value.locale : undefined;
   }
-  async setLocale(locale:Locale):Promise<boolean> {
-    if(!isLocale(locale) || this.localeSwitching)return false;
-    const priorLocale=this.state.locale;
-    const generation=++this.localeGeneration;
-    const current = () => generation === this.localeGeneration && !this.stopped;
-    let synchronized=false;
-    this.localeRequestPending=true;
-    this.localeSwitching=true;this.state.locale=locale;this.state.activeHintBubble=null;this.state.activePointer=null;this.state.activeProposal=null;
-    this.pendingSteps.clear();this.wiring.invalidate('SCOPE');this.publish();
+
+  private async confirmLocaleChange(locale: Locale, current: () => boolean): Promise<Locale | undefined> {
+    if (!this.token) await this.connect();
+    if (!current()) return;
+    const value = await this.http<DurableProjectState>('/api/durable-project/locale', 'POST', this.durableBody({ locale }));
+    if (!current()) return;
+    if (!validateDurableProjectState(value) || value.locale !== locale) throw Error('INVALID_LOCALE');
+    if (this.state.locale !== locale) return this.reconcileLocale(current);
+    return this.acceptLocaleReadback(value) ? value.locale : undefined;
+  }
+
+  private async recoverLocaleChange(previous: Locale, error: unknown, current: () => boolean): Promise<boolean> {
+    // A failed HTTP exchange may follow a committed change. Release the coach only after readback.
     try {
-      if(!this.token)await this.connect();
+      const applied = await this.reconcileLocale(current);
       if (!current()) return false;
-      const value=await this.http<DurableProjectState>('/api/durable-project/locale','POST',this.durableBody({locale}));
-      if (!current()) return false;
-      if (!validateDurableProjectState(value) || value.locale !== locale) throw Error('INVALID_LOCALE');
-      const applied = this.state.locale !== locale ? await this.reconcileLocale(current) :
-        this.acceptLocaleReadback(value) ? value.locale : undefined;
+      if (applied !== undefined) this.state.projectError = error instanceof Error ? error.message : String(error);
+      return true;
+    } catch {
+      if (current()) {
+        this.state.locale = previous;
+        this.state.projectError = 'LOCALE_SYNC_REQUIRED: Reconnect to synchronize the coach language.';
+      }
+      return false;
+    }
+  }
+
+  async setLocale(locale: Locale): Promise<boolean> {
+    if (!isLocale(locale) || this.localeSwitching) return false;
+    const priorLocale = this.state.locale;
+    const generation = ++this.localeGeneration;
+    const current = () => generation === this.localeGeneration && !this.stopped;
+    let synchronized = false;
+    this.localeRequestPending = true;
+    this.localeSwitching = true;
+    this.state.locale = locale;
+    this.state.activeHintBubble = null;
+    this.state.activePointer = null;
+    this.state.activeProposal = null;
+    this.pendingSteps.clear();
+    this.wiring.invalidate('SCOPE');
+    this.publish();
+    try {
+      const applied = await this.confirmLocaleChange(locale, current);
       if (!current()) return false;
       synchronized = true;
       if (applied !== undefined) this.state.projectError = null;
       return applied === locale;
-    }catch(error){
-      if (!current()) return false;
-      // A disconnected/unreadable POST may already have committed. Rollback alone
-      // is not evidence of the server locale. Read it before releasing coach calls.
-      try {
-        const applied = await this.reconcileLocale(current);
-        if (!current()) return false;
-        synchronized = true;
-        if (applied !== undefined) this.state.projectError = error instanceof Error ? error.message : String(error);
-      }catch {
-        if (!current()) return false;
-        this.state.locale=priorLocale;
-        this.state.projectError='LOCALE_SYNC_REQUIRED: Reconnect to synchronize the coach language.';
-      }
+    } catch (error) {
+      if (current()) synchronized = await this.recoverLocaleChange(priorLocale, error, current);
       return false;
+    } finally {
+      if (generation === this.localeGeneration) {
+        this.localeRequestPending = false;
+        this.localeSwitching = !synchronized;
+        if (!this.stopped) this.publish();
+      }
     }
-    finally {if(generation===this.localeGeneration){this.localeRequestPending=false;this.localeSwitching=!synchronized;if(!this.stopped)this.publish();}}
   }
   folderOpenProblem(): string|null {
     if(this.localeSwitching)return 'LOCALE_SYNC_REQUIRED: Reconnect to synchronize the coach language.';

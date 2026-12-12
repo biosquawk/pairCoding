@@ -28,6 +28,8 @@ async function fixture(t:TestContext, enableCoach = false) {
   let fault:'none'|'reject'|'lost'|'unavailable'|'malformed'='none',posts=0,reads=0;
   let beforePost:(()=>Promise<void>)|undefined;
   let afterPost: ((response: Response) => Promise<Response>) | undefined;
+  let beforeRead: (() => Promise<void>) | undefined;
+  let afterRead: ((response: Response) => Promise<Response>) | undefined;
   const baseUrl = `http://127.0.0.1:${port}`;
   const client=new LiveBackend({baseUrl,token,clientId,socket:url=>new WebSocket(url) as any,fetch:async(url,options)=>{
     const route=new URL(String(url)).pathname;
@@ -45,6 +47,9 @@ async function fixture(t:TestContext, enableCoach = false) {
       reads++;
       if(fault==='unavailable')throw new TypeError('Readback unavailable');
       if(fault==='malformed')return Response.json({locale:'unknown',durableProject:null,projectError:null});
+      await beforeRead?.();
+      const response = await fetch(url, options);
+      return afterRead ? afterRead(response) : response;
     }
     return fetch(url,options);
   }});
@@ -60,7 +65,8 @@ async function fixture(t:TestContext, enableCoach = false) {
     assert.equal(response.status, 200, await response.text());
   };
   return {client,app,coachLocales,setLocaleOnServer,get posts(){return posts;},get reads(){return reads;},set fault(value:typeof fault){fault=value;},
-    set beforePost(value:typeof beforePost){beforePost=value;},set afterPost(value:typeof afterPost){afterPost=value;}};
+    set beforePost(value:typeof beforePost){beforePost=value;},set afterPost(value:typeof afterPost){afterPost=value;},
+    set beforeRead(value:typeof beforeRead){beforeRead=value;},set afterRead(value:typeof afterRead){afterRead=value;}};
 }
 
 test('explicit locale rejection reads back prior language instead of leaving the optimistic flag',async t=>{
@@ -137,4 +143,46 @@ test('a late language confirmation keeps the current locale and the coach reply 
   await until(() => f.client.getState().chatEntries.some(entry => entry.sender === 'COACH' && entry.message === 'Polska odpowiedź.'));
   assert.deepEqual(f.coachLocales, ['pl']);
   assert.equal(applied, false);
+});
+
+test('a late language readback cannot undo a second return to the original language', { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  let releasePost!: () => void, releaseGet!: () => void, releaseReply!: () => void;
+  f.afterPost = async response => {
+    await new Promise<void>(resolve => { releasePost = resolve; });
+    return response;
+  };
+  f.beforeRead = () => new Promise<void>(resolve => { releaseGet = resolve; });
+  let readLocale: string | undefined;
+  f.afterRead = async response => {
+    readLocale = (await response.clone().json()).locale;
+    await new Promise<void>(resolve => { releaseReply = resolve; });
+    return response;
+  };
+  t.after(() => { releasePost?.(); releaseGet?.(); releaseReply?.(); });
+
+  const changing = f.client.setLocale('en');
+  await until(() => !!releasePost);
+  await f.setLocaleOnServer('pl');
+  await until(() => f.client.getState().locale === 'pl');
+  releasePost();
+  await until(() => !!releaseGet);
+  await f.setLocaleOnServer('en');
+  await until(() => f.client.getState().locale === 'en');
+  releaseGet();
+  await until(() => !!releaseReply);
+  assert.equal(readLocale, 'en');
+  await f.setLocaleOnServer('pl');
+  await until(() => f.client.getState().locale === 'pl');
+
+  f.beforeRead = undefined;
+  f.afterRead = undefined;
+  releaseReply();
+  assert.equal(await changing, false);
+  assert.equal(f.client.getState().locale, 'pl');
+  f.client.sendWindowState('FOCUSED');
+  assert.equal(await f.client.sendChatMessage('Jesteś?'), true);
+  await until(() => f.client.getState().chatEntries.some(entry => entry.sender === 'COACH' && entry.message === 'Polska odpowiedź.'));
+  assert.deepEqual(f.coachLocales, ['pl']);
+  assert.equal(f.posts, 1);
 });
