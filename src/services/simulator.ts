@@ -77,7 +77,7 @@ export class MockBackendSimulator {
   // Chat & Console
   private chatEntries: ChatEntry[] = [];
   private activeRun: ExecutionRun | null = null;
-  private executionTimer: any = null;
+  private executionTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Report
   private report: SessionReport | null = null;
@@ -158,7 +158,7 @@ export class MockBackendSimulator {
   private resetScenarioWork() {
     this.currentInterventionId = null;
     this.isInterventionAborted = false;
-    clearTimeout(this.executionTimer);
+    if (this.executionTimer !== null) clearTimeout(this.executionTimer);
     this.executionTimer = null;
     clearTimeout(this.cooldownDebounceTimer);
     this.cooldownDebounceTimer = null;
@@ -850,81 +850,83 @@ export class MockBackendSimulator {
     this.activeRun = run;
 
     if (isTest) this.testRunsCount += 1;
+    this.executionTimer = setTimeout(() => this.startQueuedRun(run, isTest), 400);
+    this.emit('STATE_CHANGED', this.getFullState());
+  }
+
+  private startQueuedRun(run: ExecutionRun, isTest: boolean) {
+    if (this.activeRun !== run || run.status !== 'QUEUED') return;
+    run.status = 'RUNNING';
+    run.logs.push({
+      id: 'log-2',
+      timestamp: Date.now(),
+      type: 'STDOUT',
+      text: '> Wykonywanie polecenia procesu...',
+    });
     this.emit('STATE_CHANGED', this.getFullState());
 
-    // Switch to RUNNING after brief queue
-    this.executionTimer = setTimeout(() => {
-      if (this.activeRun !== run || run.status !== 'QUEUED') return;
-      run.status = 'RUNNING';
-      run.logs.push({
-        id: `log-2`,
-        timestamp: Date.now(),
-        type: 'STDOUT',
-        text: `> Wykonywanie polecenia procesu...`,
-      });
-      this.emit('STATE_CHANGED', this.getFullState());
+    if (this.activeRun !== run || run.status !== 'RUNNING') return;
+    this.executionTimer = setTimeout(() => this.completeSimulatedRun(run, isTest), 1800);
+  }
 
-      // Simulate execution time
-      if (this.activeRun !== run || run.status !== 'RUNNING') return;
-      this.executionTimer = setTimeout(() => {
-        if (this.activeRun !== run || run.status !== 'RUNNING') return;
+  private completeSimulatedRun(run: ExecutionRun, isTest: boolean) {
+    if (this.activeRun !== run || run.status !== 'RUNNING') return;
+    this.executionTimer = null;
 
-        if (isTest) {
-          // Check solution content to see if it's O(N) or O(N^2)
-          const solContent = this.files.get('src/solution.ts')?.content || '';
-          const hasMap = solContent.includes('Map') || solContent.includes('map.set') || solContent.includes('dict');
-          const hasBruteForce = solContent.includes('for (let j = i + 1') || solContent.includes('j in range');
+    if (isTest) {
+      // Check solution content to see if it's O(N) or O(N^2)
+      const solContent = this.files.get('src/solution.ts')?.content || '';
+      const hasMap = solContent.includes('Map') || solContent.includes('map.set') || solContent.includes('dict');
+      const hasBruteForce = solContent.includes('for (let j = i + 1') || solContent.includes('j in range');
 
-          if (hasMap) {
-            this.activeRun.status = 'SUCCEEDED';
-            this.activeRun.exitCode = 0;
-            this.activeRun.testOutcome = 'PASSED';
-            this.activeRun.logs.push(
-              { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 1: [2, 7, 11, 15] target 9 (PASSED 1.2ms)` },
-              { id: `log-t2`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 2: [3, 2, 4] target 6 (PASSED 0.8ms)` },
-              { id: `log-t3`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 3: [3, 3] target 6 (PASSED 0.7ms)` },
-              { id: `log-t4`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 4: Wydajność 10k elementów < 50ms (PASSED 4.12ms - Złożoność O(N) potwierdzona!)` },
-              { id: `log-t5`, timestamp: Date.now(), type: 'SYSTEM', text: `\n4 testy zakończone sukcesem (100% zaliczone). Kod wyjścia: 0.` }
-            );
+      if (hasMap) {
+        run.status = 'SUCCEEDED';
+        run.exitCode = 0;
+        run.testOutcome = 'PASSED';
+        run.logs.push(
+          { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 1: [2, 7, 11, 15] target 9 (PASSED 1.2ms)` },
+          { id: `log-t2`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 2: [3, 2, 4] target 6 (PASSED 0.8ms)` },
+          { id: `log-t3`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 3: [3, 3] target 6 (PASSED 0.7ms)` },
+          { id: `log-t4`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 4: Wydajność 10k elementów < 50ms (PASSED 4.12ms - Złożoność O(N) potwierdzona!)` },
+          { id: `log-t5`, timestamp: Date.now(), type: 'SYSTEM', text: `\n4 testy zakończone sukcesem (100% zaliczone). Kod wyjścia: 0.` }
+        );
 
-            // Propose finish
-            setTimeout(() => {
-              if (this.activeRun === run && run.status === 'SUCCEEDED') this.triggerProposal('FINISH_EXERCISE');
-            }, 1000);
-          } else if (hasBruteForce) {
-            this.activeRun.status = 'FAILED';
-            this.activeRun.exitCode = 1;
-            this.activeRun.testOutcome = 'FAILED';
-            this.activeRun.logs.push(
-              { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 1: [2, 7, 11, 15] target 9 (PASSED 1.4ms)` },
-              { id: `log-t2`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 2: [3, 2, 4] target 6 (PASSED 0.9ms)` },
-              { id: `log-t3`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 3: [3, 3] target 6 (PASSED 0.7ms)` },
-              { id: `log-t4`, timestamp: Date.now(), type: 'STDERR', text: `✗ Test 4: Wydajność 10k elementów (FAILED: Timeout 248ms > 50ms - O(N^2) jest zbyt wolne!)` },
-              { id: `log-t5`, timestamp: Date.now(), type: 'SYSTEM', text: `\nZakończono: 3 przeszły, 1 niepowodzenie. Kod wyjścia: 1.` }
-            );
-          } else {
-            this.activeRun.status = 'SUCCEEDED';
-            this.activeRun.exitCode = 0;
-            this.activeRun.testOutcome = 'PASSED';
-            this.activeRun.logs.push(
-              { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Wszystkie asercje programu zostały spełnione.` }
-            );
-          }
-        } else {
-          // Main program run
-          this.activeRun.status = 'SUCCEEDED';
-          this.activeRun.exitCode = 0;
-          this.activeRun.testOutcome = 'NOT_APPLICABLE';
-          this.activeRun.logs.push(
-            { id: `log-m1`, timestamp: Date.now(), type: 'STDOUT', text: `[OUT] Program uruchomiony pomyślnie.` },
-            { id: `log-m2`, timestamp: Date.now(), type: 'STDOUT', text: `[OUT] twoSum([2, 7, 11, 15], 9) => [0, 1]` },
-            { id: `log-m3`, timestamp: Date.now(), type: 'SYSTEM', text: `Proces zakończony z kodem 0.` }
-          );
-        }
+        // Propose finish
+        setTimeout(() => {
+          if (this.activeRun === run && run.status === 'SUCCEEDED') this.triggerProposal('FINISH_EXERCISE');
+        }, 1000);
+      } else if (hasBruteForce) {
+        run.status = 'FAILED';
+        run.exitCode = 1;
+        run.testOutcome = 'FAILED';
+        run.logs.push(
+          { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 1: [2, 7, 11, 15] target 9 (PASSED 1.4ms)` },
+          { id: `log-t2`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 2: [3, 2, 4] target 6 (PASSED 0.9ms)` },
+          { id: `log-t3`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 3: [3, 3] target 6 (PASSED 0.7ms)` },
+          { id: `log-t4`, timestamp: Date.now(), type: 'STDERR', text: `✗ Test 4: Wydajność 10k elementów (FAILED: Timeout 248ms > 50ms - O(N^2) jest zbyt wolne!)` },
+          { id: `log-t5`, timestamp: Date.now(), type: 'SYSTEM', text: `\nZakończono: 3 przeszły, 1 niepowodzenie. Kod wyjścia: 1.` }
+        );
+      } else {
+        run.status = 'SUCCEEDED';
+        run.exitCode = 0;
+        run.testOutcome = 'PASSED';
+        run.logs.push(
+          { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Wszystkie asercje programu zostały spełnione.` }
+        );
+      }
+    } else {
+      // Main program run
+      run.status = 'SUCCEEDED';
+      run.exitCode = 0;
+      run.testOutcome = 'NOT_APPLICABLE';
+      run.logs.push(
+        { id: `log-m1`, timestamp: Date.now(), type: 'STDOUT', text: `[OUT] Program uruchomiony pomyślnie.` },
+        { id: `log-m2`, timestamp: Date.now(), type: 'STDOUT', text: `[OUT] twoSum([2, 7, 11, 15], 9) => [0, 1]` },
+        { id: `log-m3`, timestamp: Date.now(), type: 'SYSTEM', text: `Proces zakończony z kodem 0.` }
+      );
+    }
 
-        this.emit('STATE_CHANGED', this.getFullState());
-      }, 1800);
-    }, 400);
+    this.emit('STATE_CHANGED', this.getFullState());
   }
 
   public stopExecution() {
