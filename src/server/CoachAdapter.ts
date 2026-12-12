@@ -257,11 +257,17 @@ export class CoachAdapter {
     if (!pending.editorRequest) return true;
     const request = pending.editorRequest;
     const document = context.documents.find(doc => doc.path === request.path);
-    const match = document && editorRequestMatches(document.content, request.text, /\.py$/i.test(request.path))[0];
+    const match = document && this.locateEditorRequest(request, document.content, document.version);
     if (!document || !match) return false;
     context.editorRequest = { ...request, line: match.line, documentVersion: document.version };
     context.allowedProposalKinds = [];
     return true;
+  }
+
+  private locateEditorRequest(request: EditorRequest, content: string, documentVersion: number) {
+    const matches = editorRequestMatches(content, request.text, /\.py$/i.test(request.path));
+    if (documentVersion === request.documentVersion) return matches.find(match => match.line === request.line);
+    if (matches.length === 1) return matches[0];
   }
 
   private historyPreview(context: CoachContext, pending: Pending, decision: Extract<CoachDecision, { kind: 'HISTORY_READ' }>) {
@@ -582,11 +588,11 @@ export class CoachAdapter {
     if (this.options.session.state.activeFilePath === request.path) {
       try {
         const document = this.options.workspace.getDocument(request.path);
-        const matches = editorRequestMatches(redactSecrets(document.content, this.sensitive), request.text, /\.py$/i.test(request.path));
-        if (matches.length === 1) {
+        const match = this.locateEditorRequest(request, redactSecrets(document.content, this.sensitive), document.version);
+        if (match) {
           const safe = redactSecrets(text, this.sensitive).trim();
           const fullReplyInChat = Array.from(safe).length > 400;
-          this.inlineHint(safe, document, matches[0].line, { fullReplyInChat });
+          this.inlineHint(safe, document, match.line, { fullReplyInChat });
           this.replyToChat(safe, pending);
           return;
         }

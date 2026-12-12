@@ -138,6 +138,22 @@ test('a refused editor write keeps a generated code comment in chat without anot
   assert.equal(calls, 1);
 });
 
+test('a single save with identical requests writes at the selected committed comment', async t => {
+  const lines: number[] = [];
+  const suggestion = 'Zapisuje wynik ostatniego kroku.';
+  const f = fixture(t, { name: 'editor fixture', mode: 'CODEX', async decide(context) {
+    lines.push(context.editorRequest!.line);
+    return { kind: 'REPLY', text: suggestion };
+  } });
+  f.session.state.activeFilePath = 'main.py';
+  const question = '# dodaj krótki komentarz';
+  const source = `a\n${question}\nb = 1\n${question}\n`;
+  f.adapter.savedEdit(f.studentWrite(source), 'a\n');
+  await until(() => f.events.some(event => event.type === 'COACH_STEP_EDIT'));
+  assert.deepEqual(lines, [4]);
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), `a\n${question}\nb = 1\n# ${suggestion}\n`);
+});
+
 test('TEST-025 consent off = zero provider invocations, fallback honestly OFF', async t => {
   let calls = 0;
   const f = fixture(t, { name: 'injected', decide: async () => { calls++; return { kind: 'SILENT', reason: 'test' }; } });
