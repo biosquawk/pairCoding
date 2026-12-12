@@ -124,6 +124,98 @@ export function cleanupOfflineFixture(state,imageId,run) {
  if (final.State.ExitCode !== state.State.ExitCode) throw new Error('Cleanup identity changed');
  run(['rm', final.Id]);
 }
+
+function makeDirectory(directory, mode = 0o700) {
+ canonicalDirectory(path.dirname(directory));
+ fs.mkdirSync(directory, {mode});
+ canonicalDirectory(directory);
+}
+
+function writeNewFile(file, bytes, mode = 0o600) {
+ canonicalDirectory(path.dirname(file));
+ const fd = fs.openSync(file, 'wx', mode);
+ try {
+  fs.writeFileSync(fd, bytes);
+  fs.fsyncSync(fd);
+ } finally { fs.closeSync(fd); }
+}
+
+function materializeAssets(directory, assets, mode) {
+ makeDirectory(directory, 0o755);
+ for (const asset of assets) {
+  let parent = directory;
+  for (const part of path.dirname(asset.path).split('/').filter(part => part && part !== '.')) {
+   parent = path.join(parent, part);
+   if (!fs.existsSync(parent)) makeDirectory(parent, 0o755);
+   canonicalDirectory(parent);
+  }
+  const bytes = Buffer.from(asset.bytes, 'base64');
+  if (hash(bytes) !== asset.sha256) throw new Error('Planned asset mismatch');
+  writeNewFile(path.join(directory, asset.path), bytes, mode);
+ }
+}
+
+function runOfflineFixture({root, job, imageId, artifactParser, task, cache, item, corrected, run, save}) {
+ const runId = (job.id + '--' + (corrected ? 'corrected' : 'defect')).replace(/[^A-Za-z0-9_-]/g, '_');
+ const base = path.join(root, 'offline', runId);
+ makeDirectory(base);
+ const assets = corrected ? correctedExercise(job) : job.assets;
+ if (corrected && assets.every((asset, index) => asset.sha256 === job.assets[index].sha256))
+  throw new Error('Corrected fixture did not change source');
+ const input = path.join(base, 'input'), workspace = path.join(base, 'workspace'), artifacts = path.join(base, 'artifacts');
+ materializeAssets(input, assets, 0o644);
+ materializeAssets(workspace, assets, 0o666);
+ fs.chmodSync(workspace, 0o777);
+ makeDirectory(artifacts, 0o777);
+ fs.chmodSync(artifacts, 0o777);
+ const manifest = hash(JSON.stringify(assets.map(({path, sha256}) => ({path, sha256}))));
+ const spec = {schemaVersion:1, family:job.profile.adapterFamily, release:job.profile.compilerRelease,
+  preview:false, runId, manifestSha256:manifest, mode:'RUN_TESTS', task, cache:'/cache/0'};
+ const name = 'paircoach-stage09-' + runId;
+ const entry = {runId, status:'CREATE_INTENT', containerName:name, manifestSha256:manifest, corrected, fixtureOnlyNotRealACK:true};
+ item.offline.push(entry);
+ save();
+ const creation = run([
+  'create', '--pull=never', '--name', name, '--label', 'paircoach.installation=stage09-runtime-assets',
+  '--label', 'paircoach.role=offline-smoke', '--user', '10001:10001', '--cap-drop=ALL',
+  '--security-opt=no-new-privileges', '--read-only', '--network=none', '--memory=2g', '--cpus=2',
+  '--pids-limit=256', '--log-driver=json-file', '--log-opt', 'max-size=10m', '--log-opt', 'max-file=1',
+  '--tmpfs', '/tmp:rw,nosuid,size=256m,mode=1777',
+  '--mount', `type=bind,source=${input},target=/input,readonly`,
+  '--mount', `type=bind,source=${workspace},target=/workspace`,
+  '--mount', `type=bind,source=${artifacts},target=/artifacts`,
+  '--mount', `type=bind,source=${cache},target=/cache/0,readonly`,
+  '--workdir', '/workspace',
+  ...['CI=true','LANG=C.UTF-8','LC_ALL=C.UTF-8','TZ=UTC','PYTHONDONTWRITEBYTECODE=1'].flatMap(value => ['--env', value]),
+  imageId, '/opt/paircoach/node/bin/node', '/opt/paircoach/runtime-task.mjs', encodeSpec(spec),
+ ]);
+ const containerId = (creation.stdout ?? '').trim();
+ if (!exactContainerId(containerId)) throw new Error('Offline create did not confirm a container ID; retain and reconcile');
+ entry.containerId = containerId;
+ entry.status = 'CREATED';
+ save();
+ const result = run(['start', '--attach', containerId], true);
+ const state = inspectOfflineTerminal(containerId, imageId, run);
+ if (state.State.ExitCode !== result.status) throw new Error('Offline terminal exit status is uncertain');
+ entry.container = state;
+ run(['logs', containerId]);
+ const files = walk(artifacts);
+ entry.artifacts = files.map(({path, sha256}) => ({path, sha256}));
+ const actualInput = json(path.join(artifacts, 'runtime-input.json'));
+ if (actualInput.runId !== runId || actualInput.manifestSha256 !== manifest)
+  throw new Error('Offline dispatcher input correlation missing');
+ entry.junit = junitSmoke(files.filter(file => file.path.endsWith('.xml')).map(file => ({
+  xml: Buffer.from(file.bytes, 'base64').toString(),
+  parser: artifactParser.XMLParser, validator: artifactParser.XMLValidator,
+ })), !corrected);
+ if ((state.State.ExitCode === 0) !== corrected) throw new Error('Offline fixture exit differs');
+ entry.status = 'COLLECTED_DURABLE';
+ save();
+ cleanupOfflineFixture(state, imageId, run);
+ entry.status = 'OFFLINE_FIXTURE_SMOKE_PASS_REMOVED';
+ save();
+}
+
 export function executeOperatorPlan(plan,dependencies={}) {
  validateFrozen(plan,dependencies.buildPlan);const root=canonicalDirectory(plan.operatorRoot),start=Date.now();
  const deadline = start + plan.maxElapsedMs;
@@ -163,28 +255,21 @@ export function executeOperatorPlan(plan,dependencies={}) {
   if(args[0]!=='info') {const actual=JSON.parse(invoke(engineArgs).stdout);if(JSON.stringify(actual)!==JSON.stringify(plan.operatorEngine))throw new Error('Reviewed operator engine changed; retain/reconcile');}
   return invoke(args,allowNonzero,allowMissing);
  };
- const make=(d,mode=0o700)=>{canonicalDirectory(path.dirname(d));fs.mkdirSync(d,{mode});canonicalDirectory(d);};
- const put=(p,bytes,mode=0o600)=>{canonicalDirectory(path.dirname(p));const fd=fs.openSync(p,'wx',mode);try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}};
- const materialize=(dir,assets,mode=0o600)=>{
-  make(dir,0o755);for(const f of assets) {const p=path.join(dir,f.path);let current=dir;for(const part of path.dirname(f.path).split('/').filter(x=>x&&x!=='.')) {current=path.join(current,part);if(!fs.existsSync(current))make(current,0o755);canonicalDirectory(current);}
-   const bytes=Buffer.from(f.bytes,'base64');if(hash(bytes)!==f.sha256)throw new Error('Planned asset mismatch');put(p,bytes,mode);
-  }
- };
  try {
   clientState=createDockerClientState(session);receipt.clientState=clientState;save();
   const engine=JSON.parse(run(['info','--format','{"ID":{{json .ID}},"ServerVersion":{{json .ServerVersion}},"OSType":{{json .OSType}},"Architecture":{{json .Architecture}}}']).stdout);
   if(JSON.stringify(engine)!==JSON.stringify(plan.operatorEngine))throw new Error('Reviewed operator engine changed; no mutations allowed');
   receipt.engine=engine;save();
   const retention=createImageRetention({engine,run:(args,missing)=>run(args,false,missing),receipt,save});retention.retainRequired();
-  if(plan.phase==='PREPARE_ONLY')for(const d of ['projects','jobs','requests'])make(path.join(root,d));
+  if(plan.phase==='PREPARE_ONLY')for(const d of ['projects','jobs','requests'])makeDirectory(path.join(root,d));
   else {
    const previous=json(path.join(root,'session/receipt.json'));
    if(previous.phase!=='PREPARE_ONLY' || previous.status!=='PREPARE_ONLY_COMPLETE_OFFLINE_DEFERRED_NOT_PRODUCT_ACCEPTANCE' || JSON.stringify(previous.engine)!==JSON.stringify(engine))throw new Error('Final offline phase requires completed same-engine preparation');
-   make(path.join(root,'offline'));
+   makeDirectory(path.join(root,'offline'));
   }
-  const xml=plan.phase==='FINAL_QA_OFFLINE'?createRequire(path.join(root,'stage/tools/probe.cjs'))('fast-xml-parser'):null;
+  const artifactParser=plan.phase==='FINAL_QA_OFFLINE'?createRequire(path.join(root,'stage/tools/probe.cjs'))('fast-xml-parser'):null;
   for(const job of plan.jobs) {
-   checkBudget();if(plan.phase==='PREPARE_ONLY') {materialize(job.request.project.root,job.assets,0o644);put(path.join(root,'requests',job.id+'.json'),Buffer.from(JSON.stringify(job.request,null,2)+'\n'));}
+   checkBudget();if(plan.phase==='PREPARE_ONLY') {materializeAssets(job.request.project.root,job.assets,0o644);writeNewFile(path.join(root,'requests',job.id+'.json'),Buffer.from(JSON.stringify(job.request,null,2)+'\n'));}
    const item={id:job.id,status:'PREPARE_INTENT',offline:[]};receipt.jobs.push(item);save();
    const prepared=plan.phase==='PREPARE_ONLY'?(dependencies.prepare??prepare)(job.request,true,deadline,engine,{endpoint,configDirectory,clientState,...(dependencies.spawnSync?{spawnSync:dependencies.spawnSync}:{})},retention.pins()):json(path.join(job.request.outputRoot,'receipt.json'));
    if(JSON.stringify(prepared.engine)!==JSON.stringify(engine) || JSON.stringify(prepared.request)!==JSON.stringify(job.request) || prepared.toolchainHash!==resolvePreparedToolchainIdentity(job.request).toolchainHash || prepared.status!=='PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION')throw new Error('Prepared receipt/request/engine/installed-source correlation differs');
@@ -197,30 +282,8 @@ export function executeOperatorPlan(plan,dependencies={}) {
    if(plan.phase==='PREPARE_ONLY') {item.status='PREPARED_TOOLS_CHECKED_OFFLINE_DEFERRED';save();continue;}
    const cache=path.join(job.request.outputRoot,'cache',job.profile.adapterFamily,prepared.toolchainHash,job.request.dependencySha256);
    const task=JSON.parse(Buffer.from(job.assets.find(f=>f.path==='task.v2.json').bytes,'base64').toString()).runProfiles.find(p=>p.kind==='RUN_TESTS').task;
-   for(const corrected of [false,true]) {
-    const runId=(job.id+'--'+(corrected?'corrected':'defect')).replace(/[^A-Za-z0-9_-]/g,'_'),base=path.join(root,'offline',runId);make(base);
-    const assets=corrected?correctedExercise(job):job.assets;
-    if(corrected && assets.every((f,i)=>f.sha256===job.assets[i].sha256))throw new Error('Corrected fixture did not change source');
-    const input=path.join(base,'input'),workspace=path.join(base,'workspace'),artifacts=path.join(base,'artifacts');materialize(input,assets,0o644);materialize(workspace,assets,0o666);fs.chmodSync(workspace,0o777);make(artifacts,0o777);fs.chmodSync(artifacts,0o777);
-    const manifest=hash(JSON.stringify(assets.map(({path,sha256})=>({path,sha256})))),spec={schemaVersion:1,family:job.profile.adapterFamily,release:job.profile.compilerRelease,preview:false,runId,manifestSha256:manifest,mode:'RUN_TESTS',task,cache:'/cache/0'},name='paircoach-stage09-'+runId;
-    const entry={runId,status:'CREATE_INTENT',containerName:name,manifestSha256:manifest,corrected,fixtureOnlyNotRealACK:true};item.offline.push(entry);save();
-    const creation=run(['create','--pull=never','--name',name,'--label','paircoach.installation=stage09-runtime-assets','--label','paircoach.role=offline-smoke','--user','10001:10001','--cap-drop=ALL','--security-opt=no-new-privileges','--read-only','--network=none','--memory=2g','--cpus=2','--pids-limit=256','--log-driver=json-file','--log-opt','max-size=10m','--log-opt','max-file=1','--tmpfs','/tmp:rw,nosuid,size=256m,mode=1777','--mount',`type=bind,source=${input},target=/input,readonly`,'--mount',`type=bind,source=${workspace},target=/workspace`,'--mount',`type=bind,source=${artifacts},target=/artifacts`,'--mount',`type=bind,source=${cache},target=/cache/0,readonly`,'--workdir','/workspace',...['CI=true','LANG=C.UTF-8','LC_ALL=C.UTF-8','TZ=UTC','PYTHONDONTWRITEBYTECODE=1'].flatMap(e=>['--env',e]),prepared.imageId,'/opt/paircoach/node/bin/node','/opt/paircoach/runtime-task.mjs',encodeSpec(spec)]);
-    const containerId = (creation.stdout ?? '').trim();
-    if (!exactContainerId(containerId)) throw new Error('Offline create did not confirm a container ID; retain and reconcile');
-    entry.containerId = containerId;
-    entry.status = 'CREATED';
-    save();
-    const result = run(['start', '--attach', containerId], true);
-    const state = inspectOfflineTerminal(containerId, prepared.imageId, run);
-    if (state.State.ExitCode !== result.status) throw new Error('Offline terminal exit status is uncertain');
-    entry.container=state;run(['logs',containerId]);const files=walk(artifacts);entry.artifacts=files.map(({path,sha256})=>({path,sha256}));
-    const actualInput=json(path.join(artifacts,'runtime-input.json'));if(actualInput.runId!==runId || actualInput.manifestSha256!==manifest)throw new Error('Offline dispatcher input correlation missing');
-    entry.junit=junitSmoke(files.filter(f=>f.path.endsWith('.xml')).map(f=>({xml:Buffer.from(f.bytes,'base64').toString(),parser:xml.XMLParser,validator:xml.XMLValidator})),!corrected);
-    if(corrected?state.State.ExitCode!==0:state.State.ExitCode===0)throw new Error('Offline fixture exit differs');
-    entry.status='COLLECTED_DURABLE';save(); // Durable exit/artifact digests BEFORE exact nonforce cleanup.
-    // Recheck terminal ownership immediately before rm; uncertainty never authorizes force/global cleanup.
-    cleanupOfflineFixture(state,prepared.imageId,run);entry.status='OFFLINE_FIXTURE_SMOKE_PASS_REMOVED';save();
-   }
+   for (const corrected of [false, true])
+    runOfflineFixture({root, job, imageId:prepared.imageId, artifactParser, task, cache, item, corrected, run, save});
    item.status='PREPARED_OFFLINE_SMOKE_REQUIRES_K_REVIEW';save();
   }
   retention.verifyAll();
