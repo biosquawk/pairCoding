@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { LiveBackend } from '../../src/services/LiveBackend';
 import { createPairCoachServer } from '../../src/server/http';
 import type { RunProfileV2 } from '../../src/shared/runtime-v2';
@@ -35,6 +36,45 @@ test('REAL reconnect refreshes a bootstrap token after the local server restarts
   client.saveFileContent('solution.ts', 'const value = 1;\n');
   await until(() => client.getState().pendingPaths.length === 0, 'save acknowledged by restarted server');
   assert.equal(fs.readFileSync(path.join(root, 'solution.ts'), 'utf8'),'const value = 1;\n');
+});
+
+test('REAL reconnect reopens a saved project after slow server recovery', { timeout: 20000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paircoach-reopen-'));
+  const root = path.join(dir, 'exercise');
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root, 'challenge.md'), '# Reopen an exercise\n');
+  fs.writeFileSync(path.join(root, 'solution.ts'), 'const value = 0;\n');
+  const options = { devBootstrap: true, enableCoach: false, enableExecution: false };
+  let app = createPairCoachServer({ ...options, port: 0 });
+  const port = await app.listen();
+  let openPosts = 0;
+  const client = new LiveBackend({ baseUrl: `http://127.0.0.1:${port}`, fetch: async (target, init) => {
+    const response = await fetch(target, init);
+    if (new URL(String(target)).pathname !== '/api/durable-project/open' || init?.method !== 'POST') return response;
+    openPosts++;
+    // Hold delivery of the successful recovery receipt beyond the ordinary HTTP deadline.
+    const receipt = await response.text();
+    await delay(5250, undefined, { signal: init.signal ?? undefined });
+    return new Response(receipt, { status: response.status, headers: response.headers });
+  } });
+  t.after(async () => { client.close(); await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await client.connect();
+  assert.equal(await client.createDurableProject(dir, 'Reopen fixture'), true);
+  assert.equal(await client.openProject(root), true);
+  await until(() => !client.getState().isOffline, 'initial saved exercise ready');
+  const selected = client.getState().durableProject!;
+  const oldToken = client.getAuthToken();
+
+  await app.close();
+  app = createPairCoachServer({ ...options, port });
+  await app.listen();
+  await until(() => client.getAuthToken() !== oldToken && !client.getState().isOffline &&
+    client.getState().durableProject === null, 'authorized empty launcher after restart');
+  assert.equal(await client.openDurableProject(selected.projectFile), true, client.getState().projectError ?? undefined);
+  await until(() => !client.getState().isOffline && client.getState().files.some(file => file.path === 'solution.ts'),
+    'replacement socket has the saved exercise');
+  assert.equal(client.getState().durableProject?.id, selected.id);
+  assert.equal(openPosts, 1, 'recovery does not replay the open mutation');
 });
 
 test('REAL HTTP/WS GATE001 client bootstrap, HELLO, CODE_CHANGED, disk/ACK, external conflict, veto and reconnect', async t => {

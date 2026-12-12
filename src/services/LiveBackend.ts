@@ -26,6 +26,7 @@ const localizedCoachOutput: ReadonlySet<ServerMessage['type']> = new Set([
   'CHAT_REPLY', 'COACH_HINT_BUBBLE', 'COACH_POINTER', 'ACTION_PROPOSAL', 'COACH_STEP_EDIT', 'CONTROL_PREPARE',
 ]);
 const transientCoachErrors = new Set<string>([...coachFailureCodes, 'COACH_ANALYSIS_TIMEOUT']);
+const durableProjectOpenTimeoutMs = 20_000;
 
 function classifyServerSequence(message: ServerMessage, session: Pick<Wire.Session, 'sessionId'> | null, lastSeq: number) {
   if (message.protocolVersion !== '3.0' || !Number.isSafeInteger(message.seq) || message.seq < 1 ||
@@ -1416,7 +1417,9 @@ export class LiveBackend {
       if(this.finishAttempt || this.finishStarting || this.proposalDecision || this.chatSending)throw Error('SESSION_TRANSITION: Settle the current operation first.');
       if(this.project)await this.flushAll(current);
       if(!current())throw Error('PROJECT_STATE_CHANGED');
-      const receipt = await this.http<DurableProjectState>('/api/durable-project/'+action,'POST',this.durableBody(extra));
+      // Reopening an exercise can recover retained runtime runs before returning its receipt.
+      const receipt = await this.http<DurableProjectState>('/api/durable-project/'+action,'POST',this.durableBody(extra),
+        true,undefined,action==='open'?durableProjectOpenTimeoutMs:undefined);
       if (this.stopped) return false;
       if (!validateDurableProjectState(receipt)) throw Error('Invalid durable project state.');
       const latest = await this.http<DurableProjectState>('/api/durable-project');
