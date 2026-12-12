@@ -1185,35 +1185,58 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     }
     const runId = /^\/api\/run\/([A-Za-z0-9._:-]+)$/.exec(url.pathname)?.[1];
     if (!runId) fail(404, 'NOT_FOUND', 'Nieznany endpoint.');
-    const runner = execution?.runner ?? runtimeExecution?.runner;
-    if (!runner) fail(503, 'GATE003_NOT_ENABLED', 'Runner nie jest jeszcze włączony.');
-    return respond(res, 200, runner.get(runId));
+    return respond(res, 200, requireRunner().get(runId));
   }
 
-  async function applyHttpCommand(url: URL, body: Awaited<ReturnType<typeof readBody>>, stopMatch: boolean) {
-    if(closing) fail(503,'SESSION_CLOSED','Serwer zamyka sesję.');
-    if(url.pathname!=='/api/project/open') session.assertClient(body.clientId,body.sessionId);
-    if(transitioning && !stopMatch) fail(409,'SESSION_TRANSITION','Trwa bezpieczna zmiana sesji; zachowaj draft.');
-    if(url.pathname==='/api/project/open') {
-      if(!durable && options.rootPath===undefined)fail(409,'DURABLE_PROJECT_REQUIRED','Create or open a training project before selecting an exercise.');
-      return adoptExercise(body.rootPath,body.clientId);
+  function requireRunner() {
+    const runner = execution?.runner ?? runtimeExecution?.runner;
+    if (!runner) fail(503, 'GATE003_NOT_ENABLED', 'Runner nie jest jeszcze włączony.');
+    return runner;
+  }
+
+  function applyStudentHistory(body: Awaited<ReturnType<typeof readBody>>) {
+    const current = currentCore();
+    return current.gate.changeHistory({ ...body, baseVersion: body.documentVersion, actor: 'STUDENT' }, () => {
+      if (transitioning || currentCore() !== current) fail(409, 'SESSION_TRANSITION', 'The active file history changed.');
+    }, document => {
+      coach?.abort();
+      emit('EXTERNAL_FILE_SYNC', { operation: 'UPDATED', historyAction: body.action, path: document.path,
+        version: document.version, workspaceVersion: workspace.workspaceVersion, document });
+    });
+  }
+
+  async function applyHttpCommand(url: URL, body: Awaited<ReturnType<typeof readBody>>, stopRunId: string | null) {
+    if (closing) fail(503, 'SESSION_CLOSED', 'Serwer zamyka sesję.');
+    if (url.pathname !== '/api/project/open') session.assertClient(body.clientId, body.sessionId);
+    if (transitioning && !stopRunId) fail(409, 'SESSION_TRANSITION', 'Trwa bezpieczna zmiana sesji; zachowaj draft.');
+    if (stopRunId) return requireRunner().stop(stopRunId);
+
+    switch (url.pathname) {
+      case '/api/project/open':
+        if (!durable && options.rootPath === undefined)
+          fail(409, 'DURABLE_PROJECT_REQUIRED', 'Create or open a training project before selecting an exercise.');
+        return adoptExercise(body.rootPath, body.clientId);
+      case '/api/file':
+        await gate.mutateAsync({ ...body, actor: 'STUDENT' });
+        await snapshot();
+        return getProject(false);
+      case '/api/file-history':
+        return applyStudentHistory(body);
+      case '/api/session/start': {
+        const state = session.start(body.limitMs, body.pauseOnHidden);
+        coach?.trigger('START');
+        return clone(state);
+      }
+      case '/api/session/finish':
+        assertVersion(body.expectedWorkspaceVersion);
+        return finish(body.reason, body.expectedWorkspaceVersion);
+      case '/api/session/report/retry':
+        if (!reports) fail(503, 'REPORTS_NOT_ENABLED', 'Raport nie jest jeszcze włączony.');
+        report = reports.retry(body.sessionId);
+        return clone(report);
+      default:
+        return fail(404, 'NOT_FOUND', 'Nieznana komenda.');
     }
-    if(url.pathname==='/api/file') { await gate.mutateAsync({...body,actor:'STUDENT'});await snapshot();return getProject(false); }
-    if(url.pathname==='/api/file-history') {
-      const current = currentCore();
-      return current.gate.changeHistory({...body,baseVersion:body.documentVersion,actor:'STUDENT'},()=>{
-        if(transitioning || currentCore()!==current) fail(409,'SESSION_TRANSITION','The active file history changed.');
-      },document=>{
-        coach?.abort();
-        emit('EXTERNAL_FILE_SYNC',{operation:'UPDATED',historyAction:body.action,path:document.path,version:document.version,
-          workspaceVersion:workspace.workspaceVersion,document});
-      });
-    }
-    if(url.pathname==='/api/session/start') { const state=session.start(body.limitMs,body.pauseOnHidden);coach?.trigger('START');return clone(state); }
-    if(stopMatch) { if(!execution && !runtimeExecution) fail(503,'GATE003_NOT_ENABLED','Runner nie jest jeszcze włączony.');return (execution?.runner ?? runtimeExecution!.runner).stop(url.pathname.split('/')[3]); }
-    if(url.pathname==='/api/session/finish') { assertVersion(body.expectedWorkspaceVersion); return finish(body.reason,body.expectedWorkspaceVersion); }
-    if(url.pathname==='/api/session/report/retry') { if(!reports) fail(503,'REPORTS_NOT_ENABLED','Raport nie jest jeszcze włączony.'); report=reports.retry(body.sessionId);return clone(report); }
-    return fail(404,'NOT_FOUND','Nieznana komenda.');
   }
 
   async function handleHttp(req:IncomingMessage,res:ServerResponse) {
@@ -1255,8 +1278,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         'POST /api/session/finish':['FinishRequest',202], 'POST /api/session/report/retry':['SessionCommand',202],
       };
       const key=`${req.method} ${url.pathname}`;
-      const stopMatch=req.method==='POST' && /^\/api\/run\/[A-Za-z0-9._:-]+\/stop$/.test(url.pathname);
-      const route=routes[key] || (stopMatch ? ['SessionCommand',202] as [string,number]:undefined);
+      const stopRunId = req.method === 'POST' ? /^\/api\/run\/([A-Za-z0-9._:-]+)\/stop$/.exec(url.pathname)?.[1] ?? null : null;
+      const route=routes[key] || (stopRunId ? ['SessionCommand',202] as [string,number]:undefined);
       if(!route) fail(404,'NOT_FOUND','Nieznana komenda.');
       const body=await readBody(req); requestId=validId(body?.requestId) ? body.requestId : null;
       if(!(route[0]==='RunRequest' || route[0]==='UpdateSettingsRequest' ? validateV2Request(route[0],body) :
@@ -1277,7 +1300,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         respond(res,202,await startRun(body as RunRequestV2));return;
       }
       const commandLedger=url.pathname==='/api/project/open' ? openLedger : ledger;
-      const operation=commandLedger.run(`HTTP:${body.requestId}`,{route:key,body},()=>applyHttpCommand(url,body,stopMatch));
+      const operation=commandLedger.run(`HTTP:${body.requestId}`,{route:key,body},()=>applyHttpCommand(url,body,stopRunId));
       respond(res,route[1],await operation.result);
     } catch(error) {
       if(!res.headersSent) {const problem=apiError(error,requestId);problem.message=localizeDiagnostic(problem.code+': '+problem.message,locale).replace(problem.code+': ','');respond(res,(error as any)?.status || 500,problem);} else res.end();
