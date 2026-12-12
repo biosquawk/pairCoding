@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { fork } from 'node:child_process';
 import { httpNetworkFixture } from './http-network-fixture';
+import { awaitRecoveryChild } from './http-run-report-fixture';
 const route='/api/runtime/service-network/prepare';
 const request=(p:any,epoch=0)=>({requestId:randomUUID(),clientId:'tab',sessionId:p.sessionId,expectedWorkspaceVersion:p.workspaceVersion,
   configurationGeneration:p.capabilities.execution.runtime.configurationGeneration,controlEpoch:epoch});
@@ -87,8 +88,7 @@ test('UNIT genuine SIGKILL durable Run orphan fences network maintenance after a
   const f=await httpNetworkFixture(t);
   const child=fork(new URL('./http-network-orphan-child.ts',import.meta.url),[],{execArgv:['--import','tsx'],stdio:['ignore','ignore','pipe','ipc'],
     env:{...process.env,NETWORK_CHILD:JSON.stringify({project:f.project,config:f.config,prepared:f.prepared,token:f.token})}});
-  let stderr='';child.stderr!.on('data',b=>stderr+=b.toString());t.after(()=>{if(child.exitCode===null)child.kill('SIGKILL');});
-  const ready=await Promise.race([once(child,'message').then(([m])=>m as {port:number}),once(child,'exit').then(()=>{throw Error('Child exited before ready: '+stderr);}),new Promise<never>((_,reject)=>{const timer=setTimeout(()=>reject(Error('Child timeout: '+stderr)),5000);timer.unref();})]);
+  const ready=await awaitRecoveryChild(child,t,'service network orphan recovery');
   const p=(await f.http(ready.port,'GET','/api/project')).body;await f.connect(ready.port,p.sessionId);
   const accepted=await f.http(ready.port,'POST','/api/run',f.runRequest(p,'RUN_MAIN'));assert.equal(accepted.status,202,JSON.stringify(accepted));
   const journal=path.join(f.state,'journal',accepted.body.runId+'.json'),before=fs.readFileSync(journal);assert.equal(JSON.parse(before.toString()).phase,'RUNNING');
