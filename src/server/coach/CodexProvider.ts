@@ -39,7 +39,8 @@ function providerSchema(value: unknown): any {
 export const CODEX_COACH_SCHEMA={type:'object',properties:{decision:providerSchema(COACH_DECISION_SCHEMA)},required:['decision'],additionalProperties:false};
 const OUTPUT_INSTRUCTION = '\nZwróć wyłącznie JSON zgodny z output-schema. Nie uruchamiaj narzędzi, sieci, aplikacji ani powłoki.';
 const COMPACT_EVIDENCE_INSTRUCTION = '\nFor HINT, evidenceIndices may contain only supplied evidence.index values. Use null when no citation is needed.';
-const COMPACT_CHAT_INSTRUCTION = '\nAnswer the current request.text using a decision from the schema. Recent chat is history. Avoid repeating answers or greetings. Describe test results only from lastRun for the corresponding source version. MUTE requires an explicit current request. If the requested exercise backup is absent from snapshots, explain its absence in REPLY. File history is separate from exercise backups. The application confirms any change.';
+const COMPACT_RUN_INSTRUCTION = '\nWhen lastRunMatchesWorkspace is present, use the supplied lastRun or the previously supplied result. False means it describes an earlier workspace. A null lastRun clears the result. Distinguish current source, verified edits and measured test outcomes.';
+const COMPACT_CHAT_INSTRUCTION = '\nAnswer the current request.text using a decision from the schema. Recent chat is history. Avoid repeating answers or greetings. MUTE requires an explicit current request. If the requested exercise backup is absent from snapshots, explain its absence in REPLY. File history is separate from exercise backups. The application confirms any change.';
 const COMPACT_SNAPSHOT_INSTRUCTION = '\nUse the zero-based snapshotIndex in snapshots for a restore proposal. pathCount counts the permitted files. If paths is shorter it shows examples. The app resolves the restore paths and asks for user approval.';
 export function codexCoachArgs(schemaPath:string,instructionsPath:string,configuration:Readonly<CodexConfig>=loadCodexConfig(), session?: {id?:string}):string[] {
   const config=[
@@ -225,7 +226,7 @@ export class CodexCoachProvider implements CoachProvider {
       ...baseSchema, properties: { ...baseSchema.properties, memoryNote: { type: 'string', maxLength: 2000 } },
       required: ['decision', 'memoryNote'],
     } : baseSchema;
-    const instruction = COACH_SYSTEM_PROMPT + COMPACT_EVIDENCE_INSTRUCTION + (editor ? '' : COMPACT_CHAT_INSTRUCTION) +
+    const instruction = COACH_SYSTEM_PROMPT + COMPACT_EVIDENCE_INSTRUCTION + COMPACT_RUN_INSTRUCTION + (editor ? '' : COMPACT_CHAT_INSTRUCTION) +
       APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + OUTPUT_INSTRUCTION +
       (context.sprint || thread.context?.sprintFingerprint ? SPRINT_COACH_RULES : '') +
       '\nWorkspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';

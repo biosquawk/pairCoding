@@ -386,6 +386,7 @@ test('Codex receives instructions and choices matching its compact chat contract
   assert.deepEqual(fields.evidence,[{index:0,id:'student-1'}]);
   assert.match(instructions,/evidenceIndices/);
   assert.match(instructions,/request\.text/);
+  assert.match(instructions,/lastRunMatchesWorkspace.+earlier workspace/);
   assert.match(instructions+fields.applicationTurnRules,/snapshotIndex/);
   assert.doesNotMatch(instructions+fields.applicationTurnRules,/availableSnapshots|allowedEvidenceIds|trigger\.messageId|sourceUserMessageId/);
   const branch = schema.properties.decision.anyOf.find((entry:{properties:{kind:{const:string}}}) => entry.properties.kind.const==='PROPOSE');

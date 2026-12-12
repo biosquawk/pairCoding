@@ -198,6 +198,16 @@ function documentChanges(targets: Map<string, Document>, sent: Map<string, Docum
   return changes;
 }
 
+function runProjection(run: CoachContext['lastRun'], workspaceVersion: number, previousRunId?: string | null):
+    { lastRun?: CoachContext['lastRun']; lastRunMatchesWorkspace?: boolean } {
+  if (!run) return { lastRun: previousRunId ? null : undefined };
+  return {
+    lastRun: run.runId === previousRunId ? undefined : projectCoachRunFacts(run, redactSecrets),
+    lastRunMatchesWorkspace: run.finishedAt !== null && !run.workspaceChangedDuringRun &&
+      run.workspaceVersionAtStart === workspaceVersion,
+  };
+}
+
 export function exerciseTurn(context: Readonly<CoachContext>, previous?: ExerciseContext) {
   const observed = new Map(context.documents.map(document => [document.path, document]));
   const active = observed.get(context.editorRequest?.path ?? context.activeFilePath ?? '');
@@ -209,7 +219,6 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const includeRun = context.editorRequest?.intent !== 'COMMENT' || mentionsTests ||
     /\b(?:run|output|error|fail\w*|log|uruchomi\w*)\b|błąd|wyjątek/iu.test(requestText);
   const run = includeRun ? context.lastRun : null;
-  const lastRun = run && run.runId !== previous?.runId ? projectCoachRunFacts(run, redactSecrets) : undefined;
   const failedRun = !!run && (run.status !== 'SUCCEEDED' || run.testOutcome === 'FAILED');
   const targets = selectDocuments(context, observed, active, mentionsTests || failedRun);
   const numbered = activeSourceView(context, active, previous);
@@ -222,7 +231,8 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     activeFileLines: numbered?.lines,
     activeFileLinesUnchanged: numbered?.unchanged,
     view: editorView(context.view),
-    lastRun, fileHistory: context.fileHistory,
+    ...(includeRun && runProjection(run, context.workspaceVersion, previous?.runId)),
+    fileHistory: context.fileHistory,
     sprint: sprint.snapshot,
     evidence: context.allowedEvidenceIds?.flatMap((id, index) =>
       !includeRun && id === context.lastRun?.runId ? [] : [{ index, id }]),

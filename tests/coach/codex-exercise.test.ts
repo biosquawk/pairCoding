@@ -202,6 +202,28 @@ test('only failed runs supply redacted diagnostics and the next turn sends a run
   assert.deepEqual((second.input as { changes?: object[] }).changes, []);
 });
 
+test('the compact coach context distinguishes a completed run from the workspace after another edit', () => {
+  const completed = {...failed, finishedAt:'2026-12-12T20:53:13.000Z'};
+  const original = exerciseTurn({...context, lastRun:completed});
+  assert.equal(original.input.lastRunMatchesWorkspace, true);
+  assert.equal(original.input.lastRun?.runId, completed.runId);
+
+  const edited = exerciseTurn({...context, workspaceVersion:2, lastRun:completed}, original.state);
+  assert.equal(edited.input.lastRunMatchesWorkspace, false);
+  assert.equal(edited.input.lastRun, undefined, 'keep the prior result without resending its output');
+
+  const changedDuringRun = exerciseTurn({...context, lastRun:{...completed,workspaceChangedDuringRun:true}});
+  assert.equal(changedDuringRun.input.lastRunMatchesWorkspace, false);
+  const newer = {...completed, runId:'new-run', workspaceVersionAtStart:2, status:'SUCCEEDED' as const, testOutcome:'PASSED' as const};
+  const rerun = exerciseTurn({...context, workspaceVersion:2, lastRun:newer}, edited.state);
+  assert.equal(rerun.input.lastRunMatchesWorkspace, true);
+  assert.equal(rerun.input.lastRun?.runId, newer.runId);
+
+  const cleared = exerciseTurn({...context, workspaceVersion:2, lastRun:null}, rerun.state);
+  assert.equal(cleared.input.lastRun, null);
+  assert.equal(cleared.input.lastRunMatchesWorkspace, undefined);
+});
+
 test('Maven failure context retains the test diagnostic and task frame ahead of generic runner output', () => {
   const diagnostic = '[ERROR]   ArrayProcessorTest.qaOneBasedRemoval:21 expected: <[-1, -2]> but was: <[-1, -3]>';
   const taskFrame = '\tat demo.ArrayProcessorTest.qaOneBasedRemoval(ArrayProcessorTest.java:21)';
