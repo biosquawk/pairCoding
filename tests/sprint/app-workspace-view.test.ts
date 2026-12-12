@@ -93,7 +93,12 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     function confirm(project){publish({durableProject:project,locale:project.locale,activePath:project.workspace.activePath,workspaceVersion:1,isOffline:false});}
     let finish=null, holdNext=false, rejectNext=false, closeCalls=0;
     globalThis.workspaceClient={transportMode:'LIVE_BACKEND',getState:()=>state,onStateChanged:cb=>{listeners.add(cb);return()=>listeners.delete(cb);},
-      openDurableProject:async()=>{confirm(ordinary);return true;},listFolders:async()=>({path:'/fixture',parent:null,directories:[]}),listProjectFiles:async()=>({path:'/fixture',parent:null,directories:[]}),
+      openDurableProject:async path=>{if(path.endsWith('/unavailable.paircoding.json'))return false;confirm(ordinary);return true;},
+      listFolders:async path=>{
+        if(path==='/missing')throw Error('Missing fixture folder.');
+        return {path:'/fixture',parent:null,directories:[],projectFiles:[{name:'unavailable.paircoding.json',path:'/fixture/unavailable.paircoding.json'}]};
+      },
+      listProjectFiles:async()=>({path:'/fixture',parent:null,directories:[]}),
       closeDurableProject:async()=>{closeCalls++;publish({durableProject:null,workspaceVersion:0,activePath:''});return true;},
       sendWindowState:()=>{},getEditorLanguageBinding:()=>null,getReportHistoryScope:()=>null,
       readSprint:async()=>({pack,sprint:state.durableProject.sprint}),
@@ -151,6 +156,25 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   const run = (code: string) => page.evaluate(code);
   const writes = () => run('workspaceFixture.writes()') as Promise<{project:string;exercise:string;offline:boolean;metadata:ProjectWorkspace}[]>;
   const settle = () => page.waitForTimeout(440);
+  const openProject = page.getByRole('button', { name: /^(Open project|Otwórz projekt)$/ });
+  await openProject.click();
+  const picker = page.getByRole('dialog');
+  const pathInput = picker.getByRole('textbox', { name: /Current folder|Bieżący folder/ });
+  const projectFile = picker.getByRole('button', { name: /unavailable.paircoding.json/ });
+  await expect(pathInput).toHaveValue('/fixture');
+  await pathInput.fill('/missing');
+  await expect(projectFile).toBeDisabled();
+  await pathInput.press('Enter');
+  await expect(picker.getByRole('alert')).toContainText('Missing fixture folder.');
+  await expect(projectFile).toBeDisabled();
+  await pathInput.fill('/fixture');
+  await expect(projectFile).toBeEnabled();
+  await projectFile.click();
+  await expect(picker.getByRole('alert')).toBeVisible();
+  await expect(picker.getByRole('alert')).not.toContainText('Missing fixture folder.');
+  await pathInput.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await expect(openProject).toBeFocused();
   await run(`workspaceFixture.click('button[title="/fixture/ordinary.paircoding.json"]')`);
   await expect(page.locator('#sidebar-tab-chat')).toHaveAttribute('aria-selected','true');
   await expect.poll(() => run('document.documentElement.lang')).toBe('en');
@@ -216,5 +240,10 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     assert.ok(app, 'expected Vite source coverage for App.tsx');
     assert.ok(app.functions.some(fn => fn.functionName === 'App' && fn.ranges[0].count > 0));
     assert.ok(app.functions.some(fn => fn.functionName === 'handleOpenFinish' && fn.ranges[0].count === 0));
+    const pickerSource = scripts.find(script => script.url.endsWith('/src/components/FolderPicker.tsx.js'));
+    for (const name of ['browse', 'choose']) {
+      assert.ok(pickerSource?.functions.some(fn => fn.functionName === name && fn.ranges[0].count > 0),
+        `FolderPicker ${name} ran in Chromium`);
+    }
   }
 });
