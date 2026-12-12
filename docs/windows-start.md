@@ -173,7 +173,11 @@ hasłem użytkownika do wpisania. Serwer ma pozostać wyłącznie na loopback.
 
 ## Model Codex
 
-W katalogu aplikacji znajduje się `paircoach.config.json`, z modelem `gpt-6.1-sol` i `reasoning_effort: "medium"`. Trener i raport używają lokalnego Codex CLI z tym modelem i poziomem rozumowania oraz własnego logowania ChatGPT. ComputerUse jest jawnie wyłączone (`features.computer_use=false`); aplikacja nie dopuszcza wykonywania narzędzi modelu ani interakcji z komputerem. Trener trwałego projektu nie używa `--ephemeral`: zapisuje rzeczywiste ID sesji i wznawia je przy kolejnych wywołaniach. Raport jest osobnym wywołaniem. Po edycji pliku zrestartuj serwer. Opcjonalne nadpisania to `PAIRCOACH_CODEX_MODEL`, `PAIRCOACH_CODEX_REASONING_EFFORT` oraz `PAIRCOACH_CONFIG` (pełna ścieżka innego JSON). Nie są potrzebne dodatkowy klucz ani URL API.
+Wybierz **Luna** w nagłówku projektu, aby używać `gpt-6-luna`. Domyślny tryb **Auto** dobiera model z `paircoach.config.json`. Używa Luny do krótkich próśb o komentarz, `gpt-6.1-terra` do zwykłej rozmowy i `gpt-6.1-sol` do trudniejszych zadań. Rozmowa domyślnie używa `low`, a trudniejsze pytania i raport używają `medium`.
+
+Trener trwałego projektu zapisuje ID sesji i wznawia ją przy kolejnych wywołaniach. Raport używa odrębnego `codex exec --ephemeral`. Obie ścieżki korzystają z logowania ChatGPT w lokalnym Codex CLI bez dodatkowego klucza API. ComputerUse jest jawnie wyłączone (`features.computer_use=false`).
+
+Po edycji konfiguracji zrestartuj serwer. `PAIRCOACH_CONFIG` przyjmuje pełną ścieżkę innego pliku JSON. `PAIRCOACH_CODEX_MODEL` i `PAIRCOACH_CODEX_REASONING_EFFORT` wymuszają odpowiednio model i poziom rozumowania w obu ścieżkach.
 
 ## 3. Start pusty → utwórz/otwórz projekt → ćwiczenie → zgoda AI
 

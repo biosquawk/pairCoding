@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {CodexCoachProvider,CODEX_COACH_SCHEMA} from '../../src/server/coach/CodexProvider';
+import { DEFAULT_CONFIG_PATH, loadCodexConfig } from '../../src/server/coach/codexConfig';
 import {defaultCoachProvider} from '../../src/server/coach/provider';
 import {ModelBudget} from '../../src/server/coach/ModelBudget';
 import {DurableProjectStore} from '../../src/server/DurableProjectStore';
@@ -617,6 +618,20 @@ test('coach and report use the pinned model with different effort; API credentia
   }
   assert.ok(coach.argv.includes('model_reasoning_effort="low"'));
   assert.ok(report.argv.includes('model_reasoning_effort="medium"'));
+
+  const override = loadCodexConfig(DEFAULT_CONFIG_PATH, {
+    PAIRCOACH_CODEX_MODEL: 'gpt-6.1-sol', PAIRCOACH_CODEX_REASONING_EFFORT: 'high',
+  });
+  const pinned = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000, override);
+  const signal = new AbortController().signal;
+  await pinned.decide({ ...context, modelTier: 'luna' }, signal);
+  const pinnedCoach = await f.read();
+  await pinned.generateReport({ aiConsent: true }, 'Report', signal, 'pl', 'REPORT', undefined, 'luna');
+  const pinnedReport = await f.read();
+  for (const { argv } of [pinnedCoach, pinnedReport]) {
+    assert.equal(argv[argv.indexOf('--model') + 1], 'gpt-6.1-sol');
+    assert.ok(argv.includes('model_reasoning_effort="high"'));
+  }
 });
 
 test('native calls start fresh even after reopening a project with an existing thread',async t=>{

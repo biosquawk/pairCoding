@@ -35,6 +35,19 @@ test('config file and environment overrides preserve exact model and effort',t=>
   assert(codexCoachArgs('schema.json','instruction',c).includes('model_reasoning_effort="medium"'));
 });
 
+test('explicit operator overrides reach Codex arguments even when the exercise uses a saved tier', () => {
+  const model = loadCodexConfig(DEFAULT_CONFIG_PATH, { PAIRCOACH_CODEX_MODEL: 'gpt-6.1-sol' });
+  const effort = loadCodexConfig(DEFAULT_CONFIG_PATH, { PAIRCOACH_CODEX_REASONING_EFFORT: 'high' });
+  const both = loadCodexConfig(DEFAULT_CONFIG_PATH, { PAIRCOACH_CODEX_MODEL: 'gpt-6-luna', PAIRCOACH_CODEX_REASONING_EFFORT: 'low' });
+  for (const [config, expectedModel, expectedEffort] of [
+    [model, 'gpt-6.1-sol', 'medium'], [effort, 'gpt-6-luna', 'high'], [both, 'gpt-6-luna', 'low'],
+  ] as const) {
+    const args = codexCoachArgs('schema.json', 'instruction', routeCodex(config, undefined, 'luna'));
+    assert.equal(args[args.indexOf('--model') + 1], expectedModel);
+    assert.ok(args.includes(`model_reasoning_effort="${expectedEffort}"`));
+  }
+});
+
 test('invalid or missing configuration fails explicitly rather than silently switching models',t=>{
   const dir=mkdtempSync(path.join(os.tmpdir(),'codex-config-bad-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const file=path.join(dir,'config.json');

@@ -9,6 +9,8 @@ export interface CodexConfig {
   readonly reasoning_effort: 'none' | 'low' | 'medium' | 'high' | 'xhigh';
   readonly tier?: CoachModelTier;
   readonly models?: Readonly<Record<'luna' | 'terra' | 'sol', string>>;
+  readonly modelOverridden?: true;
+  readonly effortOverridden?: true;
 }
 
 const isModelId = (value: unknown): value is string =>
@@ -33,12 +35,14 @@ export function loadCodexConfig(configPath = process.env.PAIRCOACH_CONFIG || DEF
   if (!codex || typeof codex !== 'object' || Array.isArray(codex)) throw new Error('CODEX_CONFIG_INVALID');
   const fields = codex as Record<string, unknown>;
   if (Object.keys(fields).some(key => !['model', 'reasoning_effort', 'tier', 'models'].includes(key))) throw new Error('CODEX_CONFIG_INVALID');
-  const model = env.PAIRCOACH_CODEX_MODEL ?? fields.model;
-  const effort = env.PAIRCOACH_CODEX_REASONING_EFFORT ?? fields.reasoning_effort;
+  const modelOverride = env.PAIRCOACH_CODEX_MODEL;
+  const effortOverride = env.PAIRCOACH_CODEX_REASONING_EFFORT;
+  const model = modelOverride ?? fields.model;
+  const effort = effortOverride ?? fields.reasoning_effort;
   if (!isModelId(model)) throw new Error('CODEX_CONFIG_MODEL_INVALID');
   if (typeof effort !== 'string' || !['none', 'low', 'medium', 'high', 'xhigh'].includes(effort)) throw new Error('CODEX_CONFIG_REASONING_INVALID');
   if (fields.tier !== undefined && !isCoachModelTier(fields.tier)) throw new Error('CODEX_CONFIG_TIER_INVALID');
-  const tier = env.PAIRCOACH_CODEX_MODEL ? undefined : fields.tier;
+  const tier = modelOverride === undefined ? fields.tier : undefined;
   let models: CodexConfig['models'];
   if (fields.models !== undefined) {
     if (!fields.models || typeof fields.models !== 'object' || Array.isArray(fields.models)) throw new Error('CODEX_CONFIG_MODELS_INVALID');
@@ -47,7 +51,9 @@ export function loadCodexConfig(configPath = process.env.PAIRCOACH_CONFIG || DEF
       throw new Error('CODEX_CONFIG_MODELS_INVALID');
     models = Object.freeze({ ...modelDefaults(model), ...configured }) as CodexConfig['models'];
   }
-  return Object.freeze({ model, reasoning_effort: effort as CodexConfig['reasoning_effort'], ...(tier && { tier }), ...(models && { models }) });
+  return Object.freeze({ model, reasoning_effort: effort as CodexConfig['reasoning_effort'], ...(tier && { tier }), ...(models && { models }),
+    ...(modelOverride !== undefined && { modelOverridden: true as const }),
+    ...(effortOverride !== undefined && { effortOverridden: true as const }) });
 }
 
 export function routeCodex(configuration: Readonly<CodexConfig>, context?: Readonly<CoachContext>,
@@ -58,10 +64,11 @@ export function routeCodex(configuration: Readonly<CodexConfig>, context?: Reado
   const advanced = failed || !!context?.editorRequest?.fullSolution ||
     /\b(?:debug\w*|stack trace|segfault|diagnose|full solution|błąd|kompilacj\w*|następny krok)\b/iu.test(turnText);
   const trivial = !!context && context.editorRequest?.intent === 'COMMENT' && !advanced;
-  if (tier === undefined) return { ...configuration, reasoning_effort: !context || advanced ? 'medium' : 'low' };
   const modelTier = tier === 'auto' ? trivial ? 'luna' : advanced ? 'sol' : 'terra' : tier;
+  const reasoning_effort = configuration.effortOverridden ? configuration.reasoning_effort
+    : !context || advanced ? 'medium' : trivial && modelTier === 'luna' ? 'none' : 'low';
+  if (modelTier === undefined || configuration.modelOverridden) return { ...configuration, reasoning_effort };
   const model = configuration.models?.[modelTier] ??
     (tier === 'auto' && modelTier === 'terra' ? configuration.model : modelDefaults(configuration.model)[modelTier]);
-  return { model,
-    reasoning_effort: !context || advanced ? 'medium' : trivial && modelTier === 'luna' ? 'none' : 'low' };
+  return { model, reasoning_effort };
 }
