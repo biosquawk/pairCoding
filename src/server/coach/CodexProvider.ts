@@ -75,6 +75,14 @@ export class CodexFailure extends Error {
 }
 
 type ExerciseThread = { id?: string; context?: ExerciseContext; turns: number; inputTokens: number };
+const exerciseInputBudget = 28_000;
+
+function canResume(thread: ExerciseThread): boolean {
+  // Resume resends the native history. Leave room for another turn at the
+  // observed average before choosing to carry that history forward.
+  const nextTurn = Math.ceil(thread.inputTokens / Math.max(1, thread.turns));
+  return thread.turns < 15 && thread.inputTokens + nextTurn <= exerciseInputBudget;
+}
 
 function configuredExecutable(): string {
   if (process.env.PAIRCOACH_CODEX_EXE) return process.env.PAIRCOACH_CODEX_EXE;
@@ -128,7 +136,7 @@ export class CodexCoachProvider implements CoachProvider {
     const previous = this.exerciseThread ?? (saved && { id: saved.id, turns: saved.turns, inputTokens: saved.inputTokens,
       context: { runId: saved.runId, sent: new Map(saved.sent.map(document => [document.path, document])),
         observed: new Map(saved.observed.map(document => [document.path, document])) } });
-    let thread = previous && previous.turns < 15 && previous.inputTokens <= 28000
+    let thread = previous && canResume(previous)
       ? previous : { turns: 0, inputTokens: 0 };
     let generation = this.exerciseGeneration;
     const editor = !!context.editorRequest;

@@ -87,6 +87,18 @@ test('a resumed turn that has already started is accounted for and is not automa
   assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
 });
 
+test('a growing exercise thread rotates before another expensive resume', async t => {
+  const f = await fake(t, success.replace('input_tokens:1,output_tokens:1',
+    "input_tokens:argv.includes('resume')?14000:10000,output_tokens:1"));
+  const signal = new AbortController().signal;
+  for (const [expectedResume, hasInitialContext] of [[false, true], [true, false], [false, true]]) {
+    await f.provider.decide(context, signal);
+    const call = await f.read();
+    assert.equal(call.argv.includes('resume'), expectedResume);
+    assert.equal(Object.hasOwn(JSON.parse(call.input), 'recentChat'), hasInitialContext);
+  }
+});
+
 test('a stale managed credential is refreshed regardless of mtime and one auth retry is allowed', async t => {
   const f = await fake(t, `
     const target=require('node:path').join(process.env.CODEX_HOME,'auth.json');
