@@ -60,16 +60,17 @@ export function privateRead(absolute: string, limit: number, allowedLinks = 1): 
   const stamp = (s: fs.BigIntStats) => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode, s.nlink].join(':');
   try {
     if (stamp(fs.fstatSync(fd, { bigint: true })) !== stamp(stat)) throw snapshotFailure('Private file changed while opening.');
-    const bytes = Buffer.alloc(limit + 1);
+    const expectedSize = Number(stat.size);
+    const bytes = Buffer.alloc(expectedSize + 1); // The extra byte detects growth before the final metadata checks.
     let length = 0;
     while (length < bytes.length) {
       const count = fs.readSync(fd, bytes, length, bytes.length - length, null);
       if (!count) break;
       length += count;
     }
-    if (length > limit || stamp(fs.fstatSync(fd, { bigint: true })) !== stamp(stat) ||
+    if (length !== expectedSize || stamp(fs.fstatSync(fd, { bigint: true })) !== stamp(stat) ||
         stamp(fs.lstatSync(absolute, { bigint: true })) !== stamp(stat)) throw snapshotFailure('Private file changed while reading.');
-    return Buffer.from(bytes.subarray(0, length));
+    return bytes.subarray(0, length);
   } finally { fs.closeSync(fd); }
 }
 
@@ -86,6 +87,19 @@ export function snapshotAllowed(relative: string): boolean {
     /^(\.git|\.idea|\.vscode|\.gitignore|\.paircoding|\.paircoach|target)$/.test(part) || /\.(iml|ipr|iws)$/.test(part) || part.endsWith('.paircoding.json') ||
     /^(\.env.*|\.aws|\.ssh|\.azure|\.kube|\.npmrc|\.pypirc|\.netrc|\.git-credentials|credentials?(?:[._-].*)?|secrets?(?:[._-].*)?|id_rsa|id_ed25519|.*\.(pem|key|pfx|p12|keystore))$/.test(part) ||
     /(?:^|[._-])credentials?(?:[._-]|$)/.test(part));
+}
+
+type SnapshotEntry = { path: string; hash: string | null; mode: number | null; size: number };
+
+function readSnapshotEntry(directory: string, index: number, entry: SnapshotEntry, expectedPath: string): FrozenFile {
+  if (entry?.path !== expectedPath) throw snapshotFailure('Snapshot paths mismatch.');
+  const { path: file, hash, mode, size } = entry;
+  if (hash === null && mode === null && size === 0) return { path: file, rawBase64: null, mode: null };
+  if (!/^[a-f0-9]{64}$/.test(hash ?? '') || !Number.isInteger(mode) || mode! < 0 || mode! > 0o777 ||
+      !Number.isInteger(size) || size < 0 || size > SNAPSHOT_MAX_BYTES) throw snapshotFailure('Invalid snapshot entry.');
+  const bytes = privateRead(path.join(directory, `${index}.bin`), SNAPSHOT_MAX_BYTES);
+  if (bytes.length !== size || sha256(bytes) !== hash) throw snapshotFailure('Snapshot bytes do not match their manifest.');
+  return { path: file, rawBase64: bytes.toString('base64'), mode };
 }
 
 /** Signed manifests detect corruption/partial tampering; the local identity key is never sent over a transport. */
@@ -293,7 +307,7 @@ export class SnapshotStorage {
     const id = randomUUID();
     const staging = privateDirectory(path.join(base, '.pending-' + id), true);
     const snapshot: Snapshot = { snapshotId: id, projectId: this.projectId, label, createdAt: new Date().toISOString(), workspaceVersion, paths: files.map(f => f.path) };
-    const entries: { path: string; mode: number | null; hash: string | null; size: number }[] = [];
+    const entries: SnapshotEntry[] = [];
     for (const [i, f] of files.entries()) {
       if (f.rawBase64 === null) { entries.push({ path: f.path, mode: null, hash: null, size: 0 }); yield; continue; }
       const bytes = Buffer.from(f.rawBase64, 'base64');
@@ -318,7 +332,7 @@ export class SnapshotStorage {
     const directory = path.join(this.dataDir, 'snapshots-v1', id);
     try { privateDirectory(directory); }
     catch (e) { if (missing(e)) throw new AppError(404, 'SNAPSHOT_NOT_FOUND', 'Snapshot does not exist.'); throw e; }
-    const value = this.readSigned<{ format: number; binding: unknown; snapshot: Snapshot; entries: { path: string; hash: string | null; mode: number | null; size: number }[] }>(path.join(directory, 'manifest.json'));
+    const value = this.readSigned<{ format: number; binding: unknown; snapshot: Snapshot; entries: SnapshotEntry[] }>(path.join(directory, 'manifest.json'));
     this.assertBinding(value.binding);
     const s = value.snapshot;
     if (value.format !== 1 || !s || s.snapshotId !== id || s.projectId !== this.projectId ||
@@ -327,14 +341,8 @@ export class SnapshotStorage {
     yield* this.pathSteps(s.paths, true, false);
     if (value.entries.length !== s.paths.length) throw snapshotFailure('Snapshot entry count mismatch.');
     const files: FrozenFile[] = [];
-    for (const [i, f] of value.entries.entries()) {
-      if (f.path !== s.paths[i]) throw snapshotFailure('Snapshot paths mismatch.');
-      if (f.hash === null && f.mode === null && f.size === 0) { files.push({ path: f.path, rawBase64: null, mode: null }); yield; continue; }
-      if (!/^[a-f0-9]{64}$/.test(f.hash ?? '') || !Number.isInteger(f.mode) || f.mode! < 0 || f.mode! > 0o777 ||
-          !Number.isInteger(f.size) || f.size < 0 || f.size > SNAPSHOT_MAX_BYTES) throw snapshotFailure('Invalid snapshot entry.');
-      const bytes = privateRead(path.join(directory, `${i}.bin`), SNAPSHOT_MAX_BYTES);
-      if (bytes.length !== f.size || sha256(bytes) !== f.hash) throw snapshotFailure('Snapshot bytes do not match their manifest.');
-      files.push({ path: f.path, rawBase64: bytes.toString('base64'), mode: f.mode });
+    for (const [index, entry] of value.entries.entries()) {
+      files.push(readSnapshotEntry(directory, index, entry, s.paths[index]));
       yield;
     }
     return { snapshot: structuredClone(s), files };
