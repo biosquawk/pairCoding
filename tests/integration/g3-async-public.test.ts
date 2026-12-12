@@ -25,7 +25,7 @@ async function fixture(t:TestContext) {
   return {...f,peer,command:()=>({requestId:id(),clientId,sessionId})};
 }
 
-for(const revoke of [false,true])test(`G3 real async public restore: ${revoke?'VETO during forward rolls back':'success'}; busy reads, live PING, one backup and terminal snapshot/ACK`,{timeout:40000},async t=>{
+for(const revoke of [false,true])test(`G3 real async public restore: ${revoke?'VETO during forward rolls back':'success'}; busy reads, live PING, one backup and terminal snapshot/ACK`,{timeout:70000},async t=>{
   const f=await fixture(t),paths=Object.keys(f.files);
   const source=await f.app.workspace.createSnapshotAsync('Source',paths);
   for(const p of paths)fs.writeFileSync(path.join(f.rootPath,p),'WORK '+p);
@@ -64,9 +64,11 @@ for(const revoke of [false,true])test(`G3 real async public restore: ${revoke?'V
     }
   });
   f.peer.send('PROPOSAL_RESPONSE',payload,original);
-  // Restore may cross the UI deadline while committing or rolling back 100 files.
-  // Keep testing early PING and the terminal ACK without treating a 5s wait as cancellation.
-  const ack=await f.peer.ack(original,30000);
+  // Real journal fsyncs over 100 files can exceed 30s on WSL. PING and VETO
+  // still use the short peer deadline and must finish during the guarded restore.
+  const ack=await f.peer.ack(original,55000).catch(error=>{
+    throw new Error(`Restore terminal ACK missing after cutoff=${cutoff}, settled=${settled}`,{cause:error});
+  });
   assert(probe,'real forward checkpoint reached');const observations=await probe;
   assert(observations.pingBeforeSettlement,'PING/VETO are serviced while actual core guard is held');
   assert(settled);assert(guardAtTerminal);assert.equal(forwardAfterCutoff,0);
