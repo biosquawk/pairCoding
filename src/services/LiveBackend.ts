@@ -61,6 +61,7 @@ function matchesSettingsRuntime(value: ProjectV2, before: ProjectSnapshot): bool
 }
 
 type Socket = Pick<WebSocket, 'readyState' | 'send' | 'close' | 'onopen' | 'onmessage' | 'onerror' | 'onclose'>;
+type HelloSnapshot = { ws: Socket; sessionId: string; clientId: string };
 export interface LiveOptions {
   baseUrl?: string;
   token?: string | null;
@@ -181,7 +182,7 @@ export class LiveBackend {
   // A deadline stops waiting, not the remote effect or ACK correlation.
   private proposalDecision: ProposalDecision | null = null;
   private decisionResultError: string | null = null;
-  private helloSnapshot: { ws: Socket; sessionId: string; clientId: string } | null = null;
+  private helloSnapshot: HelloSnapshot | null = null;
   private finishAttempt: FinishAttempt | null = null;
   private finishStarting = false;
   private recoveryKey = '';
@@ -833,19 +834,12 @@ export class LiveBackend {
     return paths;
   }
 
-  private async snapshot(bundle: BundleSnapshot, seq: number) {
-    const applyTokenUsage = () => {
-      this.state.tokenUsage = 'tokenUsage' in bundle ? bundle.tokenUsage : undefined;
-      this.state.tokenUsageReceivedAt = this.state.tokenUsage ? Date.now() : undefined;
-    };
-    if(this.neutralEditorSnapshot(bundle)) {
-      // No document install/clear, generation change, save replay, or authority event.
-      // The public session/runtime/chat projections may still change independently.
-      this.lastSeq=seq;this.projectState(bundle.project);this.sessionState(bundle.session);
-      applyTokenUsage();
-      this.showSnapshotPanels(bundle);
-      this.applyRuntimeProject(bundle.lastRun);this.publish();return;
-    }
+  private applySnapshotTokenUsage(bundle: BundleSnapshot) {
+    this.state.tokenUsage = 'tokenUsage' in bundle ? bundle.tokenUsage : undefined;
+    this.state.tokenUsageReceivedAt = this.state.tokenUsage ? Date.now() : undefined;
+  }
+
+  private installSnapshot(bundle: BundleSnapshot, seq: number) {
     // Never let synchronous cache replacement erase an observed PREPARE/Veto/write
     // or operation guard before maintenance has recorded its invalidation.
     this.maintenanceStamp();
@@ -859,7 +853,7 @@ export class LiveBackend {
     this.saves.forEach(save => { clearTimeout(save.timer); clearTimeout(save.flight?.timer); save.flight = undefined; save.timer = undefined; });
     this.documents.clear(); this.loadErrors.clear(); this.projectState(bundle.project);
     this.sessionState(bundle.session);
-    applyTokenUsage();
+    this.applySnapshotTokenUsage(bundle);
     this.installLanguageBootstrap(bundle);this.languagePresentation();
     if (this.vetoPending && this.vetoCutoff && bundle.session.writeOwner === 'STUDENT'
       && (bundle.session.sessionId !== this.vetoCutoff.sessionId || bundle.session.controlEpoch > this.vetoCutoff.epoch)) {
@@ -870,6 +864,62 @@ export class LiveBackend {
     this.showSnapshotPanels(bundle);
     this.pendingSteps.clear(); this.preparing = null; this.readySent = false;
     this.publish();
+    return { generation, hello };
+  }
+
+  private completeSnapshot(bundle: BundleSnapshot, seq: number, generation: number,
+    hello: HelloSnapshot | null, readError: string | null) {
+    // Keep decision/finish recovery visible when a background task-file read fails.
+    if (this.proposalDecision && readError) this.decisionResultError ??= readError;
+    this.synced = true;
+    const observed = this.latestRuntimeRun;
+    const newerRun = observed && observed.seq > seq && observed.projectId === bundle.project.projectId &&
+      observed.sessionId === bundle.session.sessionId;
+    this.applyRuntimeProject(newerRun ? observed.run : bundle.lastRun);
+    this.wiring.authoritativeState(bundle.session.controlEpoch);
+    this.retries = 0;
+    clearTimeout(this.connectionTimer);
+    if (this.finishAttempt && readError) this.finishAttempt.previousError = readError;
+    this.state.connectionError = this.proposalDecision?.notice ?? this.decisionResultError
+      ?? this.finishAttempt?.previousError ?? this.finishAttempt?.notice ?? readError ?? null;
+
+    // Only the latest successfully installed generation consumes HELLO. An
+    // overlapping broadcast can supersede an earlier async task-file read.
+    if (generation !== this.generation || this.stopped) return;
+    const settledHello = hello !== null && hello === this.helloSnapshot && hello.ws === this.ws
+      && hello.sessionId === bundle.session.sessionId && hello.clientId === this.clientId;
+    if (settledHello) {
+      this.helloSnapshot = null;
+      this.reconcileDecision(bundle);
+    }
+    if (bundle.report) this.observeFinishReport(bundle.report);
+    else void this.reconcileFinish();
+
+    // Publish the settled local selection once when a new HELLO creates its ACK scope.
+    if (generation === this.generation && !this.stopped && this.session?.writeOwner === 'STUDENT'
+      && !this.preparing && !this.vetoPending && this.selectedView
+      && this.selectedView.path === this.state.activePath && this.documents.has(this.state.activePath)
+      && (settledHello || this.session.activeFilePath !== this.state.activePath)) this.observePathOnly(true);
+    this.replayWindowPresence();
+    this.saves.forEach((_, path) => this.schedule(path));
+    this.publish();
+    void this.refreshSnapshots();
+  }
+
+  private async snapshot(bundle: BundleSnapshot, seq: number) {
+    if (this.neutralEditorSnapshot(bundle)) {
+      // Matching editor authority keeps the current document generation and pending saves.
+      this.lastSeq = seq;
+      this.projectState(bundle.project);
+      this.sessionState(bundle.session);
+      this.applySnapshotTokenUsage(bundle);
+      this.showSnapshotPanels(bundle);
+      this.applyRuntimeProject(bundle.lastRun);
+      this.publish();
+      return;
+    }
+
+    const { generation, hello } = this.installSnapshot(bundle, seq);
     try {
       const readErrors: string[] = [];
       for (const path of this.snapshotFilePaths(bundle)) {
@@ -883,36 +933,7 @@ export class LiveBackend {
         }
       }
       if (generation !== this.generation || this.stopped) return;
-      const readError = readErrors.length ? readErrors.join('\n') : null;
-      // Keep UNKNOWN/terminal outcome visible even if a background task-file read
-      // failed; retain that independent failure for after the decision resolves.
-      if (this.proposalDecision && readError) this.decisionResultError ??= readError;
-      this.synced = true;
-      const observed=this.latestRuntimeRun;
-      this.applyRuntimeProject(observed && observed.seq>seq && observed.projectId===bundle.project.projectId && observed.sessionId===bundle.session.sessionId ? observed.run : bundle.lastRun); this.wiring.authoritativeState(bundle.session.controlEpoch); this.retries = 0; clearTimeout(this.connectionTimer);
-      if (this.finishAttempt && readError) this.finishAttempt.previousError = readError;
-      this.state.connectionError = this.proposalDecision?.notice ?? this.decisionResultError
-        ?? this.finishAttempt?.previousError ?? this.finishAttempt?.notice ?? readError ?? null;
-      // Only the latest successfully installed generation consumes HELLO. An
-      // overlapping broadcast can supersede an earlier async task-file read.
-      if (generation !== this.generation || this.stopped) return;
-      const settledHello = !!hello && hello === this.helloSnapshot && hello.ws === this.ws
-        && hello.sessionId === bundle.session.sessionId && hello.clientId === this.clientId;
-      if (settledHello) {
-        this.helloSnapshot = null; this.reconcileDecision(bundle);
-      }
-      if (bundle.report) this.observeFinishReport(bundle.report);
-      else void this.reconcileFinish();
-      // HELLO establishes a new view/ACK scope even when the server path already
-      // agrees. Consume it once, not on the snapshot broadcasts our view can cause.
-      // Advertise only settled current content; never replay mutations or a save.
-      if (generation === this.generation && !this.stopped && this.session?.writeOwner === 'STUDENT'
-        && !this.preparing && !this.vetoPending && this.selectedView
-        && this.selectedView.path === this.state.activePath && this.documents.has(this.state.activePath)
-        && (settledHello || this.session.activeFilePath !== this.state.activePath)) this.observePathOnly(true);
-      this.replayWindowPresence();
-      this.saves.forEach((_, path) => this.schedule(path)); this.publish();
-      void this.refreshSnapshots();
+      this.completeSnapshot(bundle, seq, generation, hello, readErrors.length ? readErrors.join('\n') : null);
     } catch (error) { this.fail(error); this.resync(); }
   }
   receive(message: ServerMessage) {
