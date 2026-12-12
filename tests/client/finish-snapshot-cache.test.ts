@@ -345,6 +345,36 @@ test('REAL delayed file creation keeps the newer workspace and its file selectio
   }
 });
 
+test('REAL editor history applies Undo and Redo once and keeps its receipt scoped to the current file', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  const file = 'main.py', original = 'print("first")\n', saved = 'print("edited")\n';
+  await f.client.selectFile(file);
+  f.client.saveFileContent(file, saved);
+  await f.client.flushAll();
+  const history = await f.client.fileHistory(file);
+  assert.equal(history?.undo, 1);
+  assert.equal(history?.redo, 0);
+
+  const held = f.hold('/api/file-history');
+  const undo = f.client.changeFileHistory(file, 'UNDO');
+  await held.arrived.promise;
+  await until(() => f.client.getState().files.find(item => item.path === file)?.content === original, 'authoritative undo bytes');
+  assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), original);
+  await f.client.selectFile('challenge.md');
+  held.release.resolve();
+  assert.equal(await undo, null);
+  assert.equal(f.client.getState().activePath, 'challenge.md');
+  assert.equal(await f.client.fileHistory(file), null);
+
+  await f.client.selectFile(file);
+  assert.equal((await f.client.fileHistory(file))?.redo, 1);
+  await f.client.changeFileHistory(file, 'REDO');
+  await until(() => f.client.getState().files.find(item => item.path === file)?.content === saved, 'authoritative redo bytes');
+  assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), saved);
+  assert.deepEqual(f.posts().filter(request => request.path === '/api/file-history').map(request => request.body.action),
+    ['UNDO', 'REDO']);
+});
+
 for (const dropOld of [false, true]) {
   test(`REAL close guard: delayed ${dropOld ? 'error' : 'success'} publishes nothing after disposal`, async t => {
     const f = await fixture(t), old = f.hold('/api/snapshots', dropOld), oldRead = f.client.refreshSnapshots(); await old.arrived.promise;
