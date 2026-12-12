@@ -34,10 +34,12 @@ test('QG and c8 cover identical production roots including tooling, no complexit
   assert.deepEqual(json('.quality-policy.json').source_roots, sourceRoots);
   assert.deepEqual(config.include, sourceRoots.map(r => ['src', 'scripts'].includes(r) ? r + '/**' : r));
   assert.deepEqual(config.exclude, ['**/*.d.ts', '**/*.d.mts', '**/*.d.cts', '**/*.test.*', '**/*.spec.*']);
+  const scripts = json('package.json').scripts;
+  assert.equal(scripts.coverage, 'node scripts/coverage.mjs');
+  assert.equal(scripts['test:coverage'], scripts.coverage + ' --tests');
   for (const lang of ['javascript', 'typescript']) {
-    assert.equal(runner[lang].coverage_command[0], 'node');
-    assert.deepEqual(runner[lang].coverage_command.slice(1), ['scripts/coverage.mjs']);
-    assert.deepEqual(runner[lang].test_command, [...runner[lang].coverage_command, '--tests']);
+    assert.equal(runner[lang].coverage_command, undefined, 'use the shared Node coverage runner');
+    assert.deepEqual(runner[lang].test_command, ['node', 'scripts/coverage.mjs', '--tests']);
     assert.deepEqual(runner[lang].coverage_reports, ['coverage/lcov.info']);
   }
   const inventory = sourceInventory(root);

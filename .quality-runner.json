@@ -5,10 +5,6 @@
       "scripts/coverage.mjs",
       "--tests"
     ],
-    "coverage_command": [
-      "node",
-      "scripts/coverage.mjs"
-    ],
     "coverage_reports": [
       "coverage/lcov.info"
     ]
@@ -18,10 +14,6 @@
       "node",
       "scripts/coverage.mjs",
       "--tests"
-    ],
-    "coverage_command": [
-      "node",
-      "scripts/coverage.mjs"
     ],
     "coverage_reports": [
       "coverage/lcov.info"

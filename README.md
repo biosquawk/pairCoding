@@ -298,8 +298,9 @@ and checks that every production inventory entry has exactly one LCOV record.
 Expected output: `coverage/lcov.info`, `coverage-summary.json`, `coverage-final.json`,
 `inventory.json` (individual exclusions and reasons), `selection.json` (selected,
 NOT_RUN and SUPERSEDED), and `measurement.json`. A failed test, timeout or missing
-source is an error, not a PASS. The asynchronous runner sets a 180 s test-phase
-deadline and a 240 s c8 deadline. On timeout it kills the owned process group
+source is an error, not a PASS. The runner uses `test_timeout` from
+`.quality-policy.json` and reserves time to publish coverage and the test witness.
+On timeout it kills the owned process group
 on POSIX (including SIGTERM-resistant descendants). Before returning, POSIX cleanup
 confirms termination within an additional 2 s budget or fails; Linux zombies count
 as terminated, while other POSIX systems conservatively require PID/group absence.
@@ -318,14 +319,13 @@ historical QA/research in `docs/`/`investigations/`, test sources/support and
 coverage or high complexity. New unclassified source files fail inventory.
 The canonical `npm test` selector/retirement policy is unchanged.
 
-`.quality-policy.json` uses the same production roots. `.quality-runner.json`
-runs the exact `coverage`/`test:coverage` script entrypoints using `node` from
-the runner process PATH for both JavaScript and TypeScript. Configure the MCP
-server process PATH to include your local Node installation if it differs from
-your terminal; no operator-specific executable path belongs in the published
-configuration and no global Node installation is required. `test:coverage` runs
-the same bounded test selection
-through canonical TS/native-MJS lanes and retirement filters, without c8. This
+`.quality-policy.json` uses the same production roots. The Quality Guard Node
+adapter runs `npm run coverage` once for both JavaScript and TypeScript in this
+package. `.quality-runner.json` declares their shared LCOV report and the
+`test:coverage` command for baseline checks. The MCP server's PATH needs
+`node` and `npm` from your local Node installation. `test:coverage` uses the
+same bounded tests and retirement filters through the canonical TS/native-MJS
+lanes without c8. This
 bounded profile is intentional under the owner's no-long-suite constraint;
 any MCP gate applies only to that profile and is **not full-product acceptance**.
 Use `get_usage`, `audit_project(refresh_coverage=true, mode="sonar")`, selected
