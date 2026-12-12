@@ -164,6 +164,35 @@ test('a rejected chat receipt marks its own message and does not retry it', asyn
   assert.equal(f.sent.filter(message => message.type === 'CHAT_MESSAGE').length, 1);
 });
 
+test('a changing editor view cannot renew the time allowed to send the same question', async t => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  f.observe();
+  let settled: boolean | undefined;
+  const question = f.live.sendChatMessage('wait for the view').then(accepted => { settled = accepted; });
+  await setImmediate();
+  const [first] = f.views();
+  assert.ok(first);
+
+  t.mock.timers.tick(4900);
+  f.observe('a.ts', 3);
+  f.ack(first);
+  await setImmediate();
+  const second = f.views().at(-1);
+  assert.notEqual(second, first);
+  assert.equal(second.payload.cursor.column, 3);
+
+  t.mock.timers.tick(100);
+  await setImmediate();
+  assert.equal(settled, false);
+  assert.equal(f.sent.some(message => message.type === 'CHAT_MESSAGE'), false);
+
+  f.ack(second);
+  await question;
+  assert.equal(await f.live.sendChatMessage('send after the late view receipt'), true);
+  assert.equal(f.sent.filter(message => message.type === 'CHAT_MESSAGE').length, 1);
+});
+
 test('reconnect settles latest selection over old server document; old flight ACK cannot authorize fresh scope', async t => {
   const f = await fixture(t);
   f.observe();

@@ -1942,6 +1942,25 @@ export class LiveBackend {
   private isChatScopeCurrent(scope: string | null, localeGeneration: number) {
     return !!scope && scope === this.getEditorViewScope() && !this.localeSwitching && localeGeneration === this.localeGeneration;
   }
+
+  private async confirmChatView(path: string, current: () => boolean) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 5000); });
+    try {
+      for (;;) {
+        if (!current() || this.saves.size) throw new Error('Kontekst edytora zmienił się podczas wysyłania. Pytanie nie zostało wysłane.');
+        const { view, version } = this.requireChatView(path);
+        if (this.hasAcknowledgedView(view, version)) return;
+        const flight = this.sendEditorView();
+        if (!flight || !await Promise.race([flight.wait, deadline])) {
+          throw new Error('Nie potwierdzono widoku edytora. Pytanie nie zostało wysłane.');
+        }
+        if (!current()) throw new Error('Projekt, sesja lub plik uległy zmianie. Pytanie nie zostało wysłane.');
+        this.viewThrottle.cancel();
+      }
+    } finally { clearTimeout(timer); }
+  }
+
   async sendChatMessage(text: string): Promise<boolean> {
     if (this.chatSending || !text.trim()) return false;
     if(this.localeSwitching){this.fail(Error('LOCALE_SYNC_REQUIRED: Reconnect to synchronize the coach language.'));return false;}
@@ -1957,19 +1976,8 @@ export class LiveBackend {
       // A fresh explicit path-only view is safe after external content invalidated coordinates.
       if (path && !this.editorView) this.observePathOnly();
       this.viewThrottle.cancel();
-      if (path) {
-        const end = Date.now() + 5000;
-        for (;;) {
-          if (!current() || this.saves.size) throw new Error('Kontekst edytora zmienił się podczas wysyłania. Pytanie nie zostało wysłane.');
-          const { view, version } = this.requireChatView(path);
-          if (this.hasAcknowledgedView(view, version)) break;
-          if (Date.now() >= end) throw new Error('Nie potwierdzono aktualnego kontekstu. Pytanie nie zostało wysłane.');
-          const flight = this.sendEditorView();
-          if (!flight || !await flight.wait) throw new Error('Nie potwierdzono widoku edytora. Pytanie nie zostało wysłane.');
-          if (!current()) throw new Error('Projekt, sesja lub plik uległy zmianie. Pytanie nie zostało wysłane.');
-          this.viewThrottle.cancel();
-        }
-      } else this.send('VIEW_CHANGED', { path: null, documentVersion: null, cursor: null, selection: null });
+      if (path) await this.confirmChatView(path, current);
+      else this.send('VIEW_CHANGED', { path: null, documentVersion: null, cursor: null, selection: null });
       if (!current() || this.saves.size || this.state.fileConflict) throw new Error('Kontekst uległ zmianie. Pytanie nie zostało wysłane.');
       const messageId = this.send('CHAT_MESSAGE', { text, path, documentVersion: path ? this.documents.get(path)!.version : null,
         selection: path ? this.editorView?.selection ?? null : null });
