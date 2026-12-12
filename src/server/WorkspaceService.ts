@@ -51,6 +51,13 @@ function validLegacyRunProfile(profile: Settings['runProfiles'][number] | null |
   return validCommand && validTimeout && validReport;
 }
 
+function validPathComponent(component: string, lowercase: string): boolean {
+  return component !== '' && component !== '.' && component !== '..' && !/[. ]$/.test(component) &&
+    !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(component) &&
+    !EXCLUDED.has(lowercase) && !/\.(iml|ipr|iws)$/.test(lowercase) &&
+    !lowercase.endsWith('.paircoding.json') && !lowercase.startsWith(TEMP_PREFIX);
+}
+
 type DiskFile = { stamp: string; raw: Buffer | null; document: Document | null; error: AppError | null };
 type Tracked = DiskFile & { version: number; signature: string };
 type RunInventoryFile = Pick<InputFile, 'path' | 'sha256' | 'bytes'>;
@@ -170,17 +177,11 @@ export class WorkspaceService extends EventEmitter {
     }
     const parts = relative.split('/');
     let current = this.rootPath;
-    // Detect replacement of root itself after opening the workspace.
-    const rootStat = fs.lstatSync(current, { bigint: true });
-    if (rootStat.isSymbolicLink() || this.snapshotStore && !sameIdentity(rootStat, this.snapshotStore.rootIdentity) || fs.realpathSync.native(current) !== current) {
-      throw new AppError(403, 'UNSAFE_PATH', 'Workspace root changed.');
-    }
+    this.assertWorkspacePathRoot();
     let missing = false;
     for (const [index, component] of parts.entries()) {
       const lower = component.toLowerCase();
-      if (!component || component === '.' || component === '..' || /[. ]$/.test(component) ||
-          /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(component) ||
-          EXCLUDED.has(lower) || /\.(iml|ipr|iws)$/.test(lower) || lower.endsWith('.paircoding.json') || lower.startsWith(TEMP_PREFIX)) {
+      if (!validPathComponent(component, lower)) {
         throw new AppError(403, 'UNSAFE_PATH', 'Path is excluded, ambiguous, or a Windows device name.');
       }
       if (!missing) {
@@ -196,13 +197,7 @@ export class WorkspaceService extends EventEmitter {
       }
       if (missing) continue;
       try {
-        const stat = fs.lstatSync(current);
-        if (stat.isSymbolicLink()) throw new AppError(403, 'UNSAFE_PATH', 'Symlinks and junctions are not traversed.');
-        if (index < parts.length - 1 && !stat.isDirectory()) throw new AppError(403, 'UNSAFE_PATH', 'Parent is not a directory.');
-        const real = fs.realpathSync.native(current);
-        if (real !== current || !(real.startsWith(this.rootPath + path.sep))) {
-          throw new AppError(403, 'UNSAFE_PATH', 'Path escapes or aliases the workspace.');
-        }
+        this.assertExistingPathComponent(current, index < parts.length - 1);
       } catch (error) {
         if (!isMissing(error)) throw error;
         if (!allowMissing) throw new AppError(404, 'FILE_NOT_FOUND', 'Path does not exist.');
@@ -212,9 +207,27 @@ export class WorkspaceService extends EventEmitter {
     return current;
   }
 
+  private assertWorkspacePathRoot() {
+    const root = this.rootPath;
+    const stat = fs.lstatSync(root, { bigint: true });
+    // The path is also used while the snapshot store is being constructed.
+    if (stat.isSymbolicLink() || (this.snapshotStore && !sameIdentity(stat, this.snapshotStore.rootIdentity)) ||
+        fs.realpathSync.native(root) !== root) {
+      throw new AppError(403, 'UNSAFE_PATH', 'Workspace root changed.');
+    }
+  }
+
+  private assertExistingPathComponent(absolute: string, parent: boolean) {
+    const stat = fs.lstatSync(absolute);
+    if (stat.isSymbolicLink()) throw new AppError(403, 'UNSAFE_PATH', 'Symlinks and junctions are not traversed.');
+    if (parent && !stat.isDirectory()) throw new AppError(403, 'UNSAFE_PATH', 'Parent is not a directory.');
+    const real = fs.realpathSync.native(absolute);
+    if (real !== absolute || !real.startsWith(this.rootPath + path.sep))
+      throw new AppError(403, 'UNSAFE_PATH', 'Path escapes or aliases the workspace.');
+  }
+
   private disk(relative: string): DiskFile | null {
-    let absolute: string;
-    try { absolute = this._safePath(relative, true); } catch (error) { throw error; }
+    const absolute = this._safePath(relative, true);
     let stat: fs.BigIntStats;
     try { stat = fs.lstatSync(absolute, { bigint: true }); }
     catch (error) { if (isMissing(error)) return null; throw error; }
