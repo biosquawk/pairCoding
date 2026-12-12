@@ -53,6 +53,12 @@ function validLegacyRunProfile(profile: Settings['runProfiles'][number] | null |
 
 type DiskFile = { stamp: string; raw: Buffer | null; document: Document | null; error: AppError | null };
 type Tracked = DiskFile & { version: number; signature: string };
+type RunInventoryFile = Pick<InputFile, 'path' | 'sha256' | 'bytes'>;
+
+function compareInventoryPaths(a: RunInventoryFile, b: RunInventoryFile): number {
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
 export type ExternalSync = { operation: 'CREATED' | 'UPDATED' | 'DELETED'; path: string;
   version: number; workspaceVersion: number; document: Document | null };
 
@@ -887,17 +893,17 @@ export class WorkspaceService extends EventEmitter {
    * Inventory is the executor-owned bounded raw inventory, injected rather than duplicated here.
    * Document versions come from actual tracked workspace records, never the client or filesystem mtime.
    */
-  async _settledRunInput(inventory: (root: string) => Promise<readonly { path: string; sha256: string; bytes: number }[]>,
-      assertLease: () => void): Promise<{ workspaceVersion: number; files: readonly InputFile[];
-        normalizedContentHashes: Readonly<Record<string, string | null>>; assertCurrent(): Promise<void> }> {
+  async _settledRunInput(inventory: (root: string) => Promise<readonly RunInventoryFile[]>,
+      assertLease: () => void): Promise<{ workspaceVersion: number; files: readonly InputFile[]; assertCurrent(): Promise<void> }> {
     assertLease();
     this.scan();
     const before = this.workspaceVersion;
     const actual = await inventory(this.rootPath);
     assertLease(); this.scan();
     if (this.workspaceVersion !== before) throw new AppError(409, 'RUN_INPUT_CHANGED', 'Workspace changed during input capture.');
-    const paths = new Set<string>(), normalized: Record<string, string | null> = {};
-    const files = actual.map(file => {
+    const paths = new Set<string>();
+    const files = Array.from(actual, file => {
+      if (!file) throw new AppError(409, 'RUN_INPUT_CHANGED', 'Inventory is missing a source entry.');
       this._safePath(file.path);
       const record = this.records.get(file.path);
       if (paths.has(file.path) || !record || !Number.isSafeInteger(record.version) || record.version < 1 ||
@@ -905,18 +911,22 @@ export class WorkspaceService extends EventEmitter {
           (record.raw !== null && (hash(record.raw) !== file.sha256 || record.raw.length !== file.bytes))) {
         throw new AppError(409, 'RUN_INPUT_CHANGED', 'Inventory does not match current authoritative document records.');
       }
-      paths.add(file.path); normalized[file.path] = record.document?.contentHash ?? null;
+      paths.add(file.path);
       return Object.freeze({ ...file, documentVersion: record.version });
-    }).sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-    const original = JSON.stringify(files.map(({path,sha256,bytes}) => ({path,sha256,bytes})));
-    return { workspaceVersion: before, files: Object.freeze(files), normalizedContentHashes: Object.freeze(normalized),
+    }).sort(compareInventoryPaths);
+    return { workspaceVersion: before, files: Object.freeze(files),
       assertCurrent: async () => {
         assertLease(); this.scan();
         const current = await inventory(this.rootPath);
         assertLease(); this.scan();
-        const sorted = [...current].sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-        if (this.workspaceVersion !== before || JSON.stringify(sorted.map(({path,sha256,bytes}) => ({path,sha256,bytes}))) !== original ||
-            files.some(f => this.records.get(f.path)?.version !== f.documentVersion)) throw new AppError(409, 'RUN_INPUT_CHANGED', 'Source/dependency inventory or document authority changed.');
+        const sorted = [...current].sort(compareInventoryPaths);
+        const matchesInventory = files.length === sorted.length && files.every((file, index) => {
+          const currentFile = sorted[index];
+          return !!currentFile && file.path === currentFile.path && file.sha256 === currentFile.sha256 && file.bytes === currentFile.bytes &&
+            this.records.get(file.path)?.version === file.documentVersion;
+        });
+        if (this.workspaceVersion !== before || !matchesInventory)
+          throw new AppError(409, 'RUN_INPUT_CHANGED', 'Source/dependency inventory or document authority changed.');
       },
     };
   }
