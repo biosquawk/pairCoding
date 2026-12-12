@@ -103,6 +103,22 @@ test('binary changes and lone CR cannot use text EOL exception', t => {
   const f = fixture(t); write(f.source, 'src/extra.ts', 'const example = 1;\r'); run(f, { expected: 1 });
 });
 
+test('Git readback preserves both binary framing bytes and an individual blob larger than the batch', t => {
+  const f = fixture(t);
+  const binary = Buffer.from([0, 10, 255, 13, 10, 0, 42]);
+  const large = Buffer.alloc(8 * 1024 * 1024 + 1, 0x78);
+  write(f.source, 'src/binary.dat', binary);
+  write(f.source, 'src/large.dat', large);
+  f.revision = f.commit();
+  const { report, dest } = run(f);
+  for (const [member, bytes] of [['src/binary.dat', binary], ['src/large.dat', large]]) {
+    assert.deepEqual(fs.readFileSync(path.join(dest, member)), bytes);
+    assert.deepEqual(report.files.find(file => file.path === member), {
+      path: member, bytes: bytes.length, sha256: hash(bytes), gitBlobSha256: hash(bytes),
+    });
+  }
+});
+
 test('Git-less source cannot borrow parent Git identity or self-attest with colocated JSON', t => {
   const f = fixture(t), nested = path.join(f.source, 'archive'); fs.mkdirSync(nested);
   write(nested, 'manifest.json', JSON.stringify({ sourceCommit: f.revision }));

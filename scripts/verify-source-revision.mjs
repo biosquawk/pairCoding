@@ -100,9 +100,9 @@ function readFile(root, name) {
   if (!stat.isFile() || stat.nlink !== 1) fail('NON_REGULAR_SOURCE');
   return fs.readFileSync(target);
 }
-function git(root, args) {
+function git(root, args, input) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
-  const r = spawnSync('git', ['--no-pager', '-c', 'core.fsmonitor=false', ...args], { cwd: root, shell: false, maxBuffer: 128 * 1024 * 1024, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } });
+  const r = spawnSync('git', ['--no-pager', '-c', 'core.fsmonitor=false', ...args], { cwd: root, input, shell: false, maxBuffer: 128 * 1024 * 1024, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } });
   if (r.error || r.status !== 0) fail('GIT_UNAVAILABLE_OR_INVALID_SOURCE');
   return r.stdout;
 }
@@ -113,6 +113,57 @@ function eolOnly(bytes) {
   try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return bytes; }
   return bytes.filter((b, i) => b !== 13 || bytes[i + 1] !== 10);
 }
+
+function verifyGitFile(root, name, blob) {
+  const bytes = readFile(root, name);
+  if (!bytes.equals(blob) && !eolOnly(bytes).equals(eolOnly(blob))) fail('GIT_SOURCE_BYTES_MISMATCH');
+  return { path: name, bytes: bytes.length, sha256: digest(bytes), gitBlobSha256: digest(blob) };
+}
+
+function verifyGitBatch(root, entries) {
+  const request = entries.map(entry => entry.oid).join('\n') + '\n';
+  const response = git(root, ['cat-file', '--batch'], request);
+  let cursor = 0;
+  const files = entries.map(entry => {
+    const header = Buffer.from(`${entry.oid} blob ${entry.size}\n`);
+    const start = cursor + header.length, end = start + entry.size;
+    if (!response.subarray(cursor, start).equals(header) || response[end] !== 10) fail('INVALID_GIT_BATCH');
+    cursor = end + 1;
+    return verifyGitFile(root, entry.name, response.subarray(start, end));
+  });
+  if (cursor !== response.length) fail('INVALID_GIT_BATCH');
+  return files;
+}
+
+function verifyGitInputs(root, revision) {
+  const files = [];
+  const byteBudget = 8 * 1024 * 1024, entryBudget = 2048;
+  let batch = [], bytes = 0;
+  const flush = () => {
+    if (batch.length) files.push(...verifyGitBatch(root, batch));
+    batch = [];
+    bytes = 0;
+  };
+  const entries = git(root, ['ls-tree', '-r', '-l', '-z', revision]).toString('utf8').split('\0').filter(Boolean);
+  for (const row of entries) {
+    const match = /^(\d+) (\w+) ([a-f0-9]+) +(-|\d+)\t([\s\S]+)$/.exec(row);
+    if (!match) fail('INVALID_GIT_TREE');
+    const [, mode, type, oid, rawSize, name] = match;
+    if (!allowedSource(name)) continue;
+    safeName(name);
+    const size = Number(rawSize);
+    if (!['100644', '100755'].includes(mode) || type !== 'blob' || !Number.isSafeInteger(size)) fail('NON_REGULAR_GIT_ENTRY');
+    if (batch.length === entryBudget || bytes + size > byteBudget) flush();
+    if (size > byteBudget) files.push(verifyGitFile(root, name, git(root, ['cat-file', 'blob', oid])));
+    else {
+      batch.push({ oid, name, size });
+      bytes += size;
+    }
+  }
+  flush();
+  return files;
+}
+
 function reserveWindowsPath(name, paths) {
   const file = name.toLowerCase();
   if (paths.has(file)) return false;
@@ -199,20 +250,7 @@ export function verifyAndCopy({ source, revision, destination, trustedManifest, 
       identity.actualRevision = actualRevision;
       if (actualRevision !== revision) fail('GIT_REVISION_MISMATCH', { actualRevision, trustMode: 'GIT_HEAD', manifestDigest: null });
       if (git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).length) fail('DIRTY_SOURCE');
-      const entries = git(root, ['ls-tree', '-r', '-z', revision]).toString('utf8').split('\0').filter(Boolean);
-      files = [];
-      for (const row of entries) {
-        const m = /^(\d+) (\w+) ([a-f0-9]+)\t([\s\S]+)$/.exec(row);
-        if (!m) fail('INVALID_GIT_TREE');
-        const [, mode, type, oid, name] = m;
-        if (!allowedSource(name)) continue;
-        safeName(name);
-        if (!['100644', '100755'].includes(mode) || type !== 'blob') fail('NON_REGULAR_GIT_ENTRY');
-        const blob = git(root, ['cat-file', 'blob', oid]);
-        const bytes = readFile(root, name);
-        if (!eolOnly(bytes).equals(eolOnly(blob))) fail('GIT_SOURCE_BYTES_MISMATCH');
-        files.push({ path: name, bytes: bytes.length, sha256: digest(bytes), gitBlobSha256: digest(blob) });
-      }
+      files = verifyGitInputs(root, revision);
       validateSet(files);
       trustMode = 'GIT_HEAD';
     }
