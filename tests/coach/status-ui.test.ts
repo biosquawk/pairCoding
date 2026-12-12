@@ -127,6 +127,8 @@ test('a token total without cache attribution shows only the verified lower boun
   const complete = render({...aggregate,cachedInputTokens:200});
   assert.match(complete,/1,300 fresh \+ output · 200 cached/);
   assert.match(complete,/fresh input 800/);
+  const missingInput = render({...aggregate,inputTokens:null,cachedInputTokens:200,freshInputTokens:0});
+  assert.match(missingInput,/≥ 500 fresh \+ output · ≥ 200 cached/);
 });
 
 test('the offline meter distinguishes the last received total from live usage', () => {

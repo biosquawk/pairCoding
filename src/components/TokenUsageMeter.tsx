@@ -37,7 +37,7 @@ function sessionTokenCounts(usage: TokenUsageView | undefined, emptyProject: boo
     fresh: (freshInput ?? 0) + output,
     cached: subtotal?.cachedInputTokens ?? session.cachedInputTokens ?? 0,
     lowerBound: usageIncomplete(session, storageError) || !!session.missingCacheCalls ||
-      freshInput === null || session.cachedInputTokens === null || session.outputTokens === null,
+      freshInput === null || session.inputTokens === null || session.cachedInputTokens === null || session.outputTokens === null,
   };
 }
 

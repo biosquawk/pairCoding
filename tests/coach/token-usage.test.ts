@@ -88,6 +88,25 @@ test('live token readings include measured receipts waiting for the ledger lock'
   assert.deepEqual(store.snapshot(measurement).session,durable.session);
 });
 
+test('a provider total with a missing input count preserves a partial breakdown', t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-usage-partial-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const measurement=randomUUID();
+  const store=new TokenUsageStore(directory,randomUUID());
+  const budget=new ModelBudget((call, scope)=>store.record(scope!,call));
+  const start=()=>budget.start({provider:'GEMINI',model:'partial-fixture',reason:'CHAT'},measurement);
+  start().complete({totalTokens:920,cachedInputTokens:400,outputTokens:20});
+  start().complete({inputTokens:100,cachedInputTokens:64,outputTokens:7});
+
+  const {session}=store.snapshot(measurement);
+  assert.equal(session.totalTokens,1027);
+  assert.equal(session.inputTokens,null);
+  assert.equal(session.cachedInputTokens,464);
+  assert.equal(session.outputTokens,27);
+  assert.equal(session.freshInputTokens,36);
+  assert.deepEqual(session.observedSubtotal,{inputTokens:100,cachedInputTokens:464,outputTokens:27,reasoningTokens:0});
+});
+
 test('PairCoach streams one receipt per real CLI dispatch and restores totals across backend restart', {timeout:30000}, async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-streamed-tokens-'));
   const directory=path.join(root,'training'),exercise=path.join(root,'exercise'),next=path.join(root,'next');

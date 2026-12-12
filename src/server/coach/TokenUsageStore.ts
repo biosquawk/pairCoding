@@ -10,10 +10,12 @@ type Entry = TokenUsageCall & { measurementId: string; owner: string };
 type State = { version: 1; projectId: string; startedAt: string; revision: number; entries: Entry[] };
 const maxBytes = 8 * 1024 * 1024;
 const validId = (value: unknown) => typeof value === 'string' && /^[a-z0-9-]{36}$/i.test(value);
+const tokenFields = ['inputTokens', 'cachedInputTokens', 'outputTokens'] as const;
 
 function sum(entries: Entry[]): TokenUsageTotals {
   const totals = { ...emptyTokenTotals(), reasoningTokens: 0, missingCacheCalls: 0,
     missingReasoningCalls: 0, missingCreditCalls: 0, freshInputTokens: 0, estimatedCredits: 0 };
+  const missingFields = new Set<(typeof tokenFields)[number]>();
   for (const entry of entries) {
     totals.calls++;
     if (entry.status === 'PENDING') totals.pending++;
@@ -26,17 +28,21 @@ function sum(entries: Entry[]): TokenUsageTotals {
     else totals.estimatedCredits += credits;
     if (!counts) continue;
     totals.totalTokens += counts.totalTokens;
-    for (const key of ['inputTokens', 'cachedInputTokens', 'outputTokens'] as const) {
-      totals[key] = (totals[key] ?? 0) + (counts[key] ?? 0);
+    for (const key of tokenFields) {
+      const count = counts[key];
+      if (count === null) missingFields.add(key);
+      else totals[key] = (totals[key] ?? 0) + count;
     }
     if (counts.inputTokens !== null && counts.cachedInputTokens !== null)
       totals.freshInputTokens += counts.inputTokens - counts.cachedInputTokens;
     totals.reasoningTokens += counts.reasoningTokens ?? 0;
   }
-  return { ...totals, observedSubtotal: {
+  const observedSubtotal = {
     inputTokens: totals.inputTokens ?? 0, cachedInputTokens: totals.cachedInputTokens ?? 0,
     outputTokens: totals.outputTokens ?? 0, reasoningTokens: totals.reasoningTokens,
-  } };
+  };
+  for (const field of missingFields) totals[field] = null;
+  return { ...totals, observedSubtotal };
 }
 
 /** Project-local accounting. The lock covers only an atomic read/modify/write, not an AI call. */
