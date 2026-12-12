@@ -16,6 +16,7 @@ import type { ChatEntry, CoachEditStep, EndReason, ProjectSettings, WindowPresen
 import type { ClientState, ServerMessage, ServerPayloads, UpdatedFile, ProjectSnapshot, BundleSnapshot } from './liveTypes';
 import type { EditHistoryAction, EditHistoryRequest, EditHistoryStatus } from '../shared/editHistory';
 import type {FolderListing} from '../shared/folders';
+import type { SprintAction, SprintView } from '../shared/sprint';
 import { tokenUsageSocketProtocol } from '../shared/token-usage';
 import { coachFailureCodes } from '../shared/coachFailure';
 import { emptyLiveState, mapDocument, mapProposal, mapReport, mapRun, mapSettings } from './liveMapper';
@@ -1660,14 +1661,33 @@ export class LiveBackend {
       throw Error('Projekt zmienił się podczas wyboru folderu. Otwórz wybór ponownie.');
     return result;
   }
-  async readSprint():Promise<import('../shared/sprint').SprintView> {
+  async readSprint(): Promise<SprintView> {
     return this.http('/api/durable-project/sprint');
   }
-  async sprintAction(action:import('../shared/sprint').SprintAction,extra:object={}):Promise<import('../shared/sprint').SprintView> {
+
+  private async confirmSprintTransition(view: SprintView, previous: {
+    projectId: string | undefined; exercisePath: string | undefined; sessionId: string | undefined;
+  }) {
+    const metadata = await this.http<DurableProjectState>('/api/durable-project');
+    if (metadata.durableProject?.id !== previous.projectId) throw Error('PROJECT_STATE_CHANGED');
+    this.acceptDurableState(metadata);
+    const sprint = view.sprint;
+    const activeAttempt = sprint?.attempts.find(attempt => attempt.attemptId === sprint.activeAttemptId);
+    if (metadata.durableProject?.exercisePath !== previous.exercisePath || activeAttempt?.sessionId !== previous.sessionId) {
+      this.installEmptyShell();
+      this.retries = 0;
+      void this.connect();
+    }
+    this.publish();
+  }
+
+  async sprintAction(action: SprintAction, extra: object = {}): Promise<SprintView> {
     if(this.openingProject||this.projectCommandPending)throw Error('SESSION_TRANSITION');
     this.projectCommandPending=true;
-    const beforeProject=this.state.durableProject?.id,beforePath=this.project?.rootPath,beforeSession=this.session?.sessionId;
-    const current=()=>beforeProject===this.state.durableProject?.id&&beforeSession===this.session?.sessionId;
+    const previous = {
+      projectId: this.state.durableProject?.id, exercisePath: this.project?.rootPath, sessionId: this.session?.sessionId,
+    };
+    const current = () => previous.projectId === this.state.durableProject?.id && previous.sessionId === this.session?.sessionId;
     try {
       const problem=this.folderOpenProblem();if(problem)throw Error(problem);
       if(this.finishAttempt||this.finishStarting||this.proposalDecision||this.chatSending)throw Error('SESSION_TRANSITION');
@@ -1678,22 +1698,16 @@ export class LiveBackend {
       const body = this.durableBody({
         ...extra, expectedSprintId: sprint?.sprintId ?? null, expectedAttemptId: sprint?.activeAttemptId ?? null, action,
       });
-      let result:import('../shared/sprint').SprintView;
+      let result: SprintView;
       let error:unknown;
       try {result=await this.http('/api/durable-project/sprint','POST',body);}
       catch(e) {
         // Unknown response may have committed. Never send a new logical next.
         error=e;result=await this.readSprint();
       }
-      const metadata=await this.http<DurableProjectState>('/api/durable-project');
-      if(metadata.durableProject?.id!==beforeProject)throw Error('PROJECT_STATE_CHANGED');
-      this.acceptDurableState(metadata);
-      if(metadata.durableProject?.exercisePath!==beforePath || result!.sprint?.attempts.find(a=>a.attemptId===result!.sprint!.activeAttemptId)?.sessionId!==beforeSession) {
-        this.installEmptyShell();this.retries=0;void this.connect();
-      }
-      this.publish();
+      await this.confirmSprintTransition(result, previous);
       if(error)throw error; // Readback reconciles authority, but do not hide a failed request.
-      return result!;
+      return result;
     } finally {this.projectCommandPending=false;}
   }
   async openProject(rootPath: string) {
