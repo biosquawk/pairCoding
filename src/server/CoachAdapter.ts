@@ -9,7 +9,7 @@ import { viewOffsets } from './EditorView';
 import { AppError } from './errors';
 import { buildContext, CoachContextTooLarge, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, matchesContextPattern, redactSecrets } from './coach/context';
 import type { CoachContext, EditorRequest } from './coach/context';
-import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, editorRequestMatches } from './coach/editorRequest';
+import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, editorRequestMatches, requestedCommentText } from './coach/editorRequest';
 import { applyTextEdit } from './coach/edits';
 import { CoachResponseRejected, hasDirectMuteRequest } from './coach/authorization';
 import { parseCoachDecision } from './coach/schema';
@@ -320,6 +320,18 @@ export class CoachAdapter {
     this.error(code, text);
   }
 
+  private decideTurn(context: CoachContext, pending: Pending, signal: AbortSignal): Promise<unknown> {
+    if (context.editorRequest?.intent === 'COMMENT') {
+      const literal = requestedCommentText(context.editorRequest.text);
+      if (literal !== undefined) return Promise.resolve({ kind: 'REPLY', text: literal });
+    }
+    // Keep at most one actual provider invocation alive even if it ignores abort.
+    const snapshot = structuredClone(context);
+    if (pending.reason !== 'EDIT' || pending.editorRequest) return this.provider.decide(snapshot, signal);
+    try { return this.provider.decide(snapshot, signal); }
+    finally { this.lastPassiveStart = performance.now(); }
+  }
+
   private async pump(): Promise<void> {
     const pending = this.takeRequest();
     if (!pending) return;
@@ -356,16 +368,8 @@ export class CoachAdapter {
         if (this.fingerprints.has(fingerprint)) return;
       }
       capturing = false;
-      // Keep at most one actual provider invocation alive even if an injected provider ignores abort.
-      const providerContext = structuredClone(context);
       this.chatAnalysis = chatAnalysis;
-      const passive = pending.reason === 'EDIT' && !pending.editorRequest;
-      let invocation: Promise<unknown>;
-      if (passive) {
-        try { invocation = this.provider.decide(providerContext, controller.signal); }
-        finally { this.lastPassiveStart = performance.now(); }
-      } else invocation = this.provider.decide(providerContext, controller.signal);
-      const raw = await invocation;
+      const raw = await this.decideTurn(context, pending, controller.signal);
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
       let decision = parseCoachDecision(raw);
       if (decision.kind === 'HISTORY_READ' && currentForEffects(context)) {

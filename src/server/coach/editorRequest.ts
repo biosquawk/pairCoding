@@ -113,6 +113,18 @@ export function editorRequestMatches(source: string, text: string, python: boole
   const key = normalizedComment(text);
   return candidates(source, python).filter(request => normalizedComment(request.text) === key);
 }
+
+export function requestedCommentText(request: string): string | undefined {
+  const action = commentAction.exec(request);
+  if (!action) return;
+  const suffix = request.slice(action.index + action[0].length);
+  const literal = /^\s+(?:z tekstem|o treści|with (?:the )?text|that says)\s+(.+)$/iu.exec(suffix)?.[1]?.trim();
+  if (!literal) return;
+  const quoted = /^(?:"([^"]+)"|'([^']+)'|„([^”"]+)[”"]|“([^”]+)”|`([^`]+)`)[.!?]?$/u.exec(literal);
+  if (quoted) return quoted.slice(1).find(text => text !== undefined);
+  return /^([\p{L}\p{N}_-]+)[.!?]?$/u.exec(literal)?.[1];
+}
+
 export function commentInsertion(source: string, request: SourceRequest, python: boolean, text: string) {
   let body = text.trim().replace(/^(?:\/\/|#)\s*/, '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
     .replace(/\\(?=u+[0-9a-f]{4})/gi, '⧵').trim();

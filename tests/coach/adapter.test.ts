@@ -168,6 +168,20 @@ test('a completed explicit coach edit captures the workspace only once', async t
   assert.equal(contextReads, 1);
 });
 
+test('a literally specified editor comment uses the same write gate without invoking the model', async t => {
+  let calls = 0;
+  const f = fixture(t, { name: 'editor fixture', mode: 'CODEX', async decide() {
+    calls++;
+    return { kind: 'REPLY', text: 'Wrong comment' };
+  } });
+  f.session.state.activeFilePath = 'main.py';
+  const source = 'a\n# Dodaj komentarz o treści „Sprawdza granicę tablicy”.\n';
+  f.adapter.savedEdit(f.studentWrite(source), 'a\n');
+  await until(() => f.events.some(event => event.type === 'COACH_STEP_EDIT') && f.session.state.writeOwner === 'STUDENT');
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'a\n# Sprawdza granicę tablicy\n');
+  assert.equal(calls, 0);
+});
+
 test('TEST-025 consent off = zero provider invocations, fallback honestly OFF', async t => {
   let calls = 0;
   const f = fixture(t, { name: 'injected', decide: async () => { calls++; return { kind: 'SILENT', reason: 'test' }; } });
