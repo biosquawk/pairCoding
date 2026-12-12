@@ -14,6 +14,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {listFolders} from './FolderBrowser';
+import { validId } from './errors';
 import { WebSocketServer, WebSocket } from 'ws';
 import { WorkspaceService } from './WorkspaceService';
 import { SessionController } from './SessionController';
@@ -1116,38 +1117,48 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             finally {transitioning=false;}
           }
   }
+  function respondProject(res: ServerResponse, project: ProjectV2) {
+    respond(res, 200, project);
+    if (project.capabilities.execution.runtime.problem?.code === 'RUNTIME_READINESS_PENDING') refreshConnectedReadiness();
+  }
+  async function readProjectHttp(url: URL, res: ServerResponse) {
+    // Explicit measured read for operators/manual refresh; editor bootstrap is cheap.
+    const actual = url.searchParams.get('readiness') === 'actual';
+    if (url.search && (url.searchParams.size !== 1 || !actual))
+      fail(400, 'VALIDATION_ERROR', 'Use no query for editor state or readiness=actual for a measured runtime read.');
+    respondProject(res, await getProject(actual));
+  }
+  function readFolderListing(url: URL) {
+    if (url.searchParams.size > 1 || (url.searchParams.size === 1 && !url.searchParams.has('path')))
+      fail(400, 'VALIDATION_ERROR', 'Użyj wyłącznie parametru path albo katalogu startowego.');
+    return listFolders(url.searchParams.get('path') ??
+      (startup.core ? path.dirname(workspace.rootPath) : durable?.directory ?? process.env.USERPROFILE ?? process.env.HOME ?? process.cwd()));
+  }
+  function readSessionReport(requestedId: string | null) {
+    if (!validId(requestedId)) fail(400, 'INVALID_ID', 'Niepoprawny identyfikator sesji.');
+    const current = reports ? reports.get(requestedId) : requestedId === session.state.sessionId ? report : null;
+    if (!current) fail(404, 'REPORT_NOT_FOUND', 'Brak raportu tej sesji.');
+    return current;
+  }
   async function readHttpApi(url: URL, res: ServerResponse) {
-    let value:unknown;
-    if(url.pathname==='/api/project') {
-      // Explicit measured read for operators/manual refresh; editor bootstrap is cheap.
-      if(url.search && (url.searchParams.size!==1 || url.searchParams.get('readiness')!=='actual'))
-        fail(400,'VALIDATION_ERROR','Use no query for editor state or readiness=actual for a measured runtime read.');
-      value=await getProject(url.searchParams.get('readiness')==='actual');
+    switch (url.pathname) {
+      case '/api/project': return readProjectHttp(url, res);
+      case '/api/folders': return respond(res, 200, await readFolderListing(url));
+      case '/api/session': return respond(res, 200, session.getSession());
+      case '/api/session/chat': return respond(res, 200, clone(chat));
+      case '/api/file': return respond(res, 200, workspace.getDocument(url.searchParams.get('path') || ''));
+      case '/api/file-history': return respond(res, 200, gate.historyStatus(url.searchParams.get('path') || ''));
+      case '/api/snapshots': return respond(res, 200, workspace.listSnapshots());
+      case '/api/session/report': return respond(res, 200, readSessionReport(url.searchParams.get('sessionId')));
+      case '/api/session/reports':
+        if (!reports?.list) fail(503, 'GATE003_NOT_ENABLED', 'Historia raportów nie jest jeszcze włączona.');
+        return respond(res, 200, { reports: reports.list() });
     }
-    else if(url.pathname==='/api/folders') {
-      if(url.searchParams.size>1 || (url.searchParams.size===1&&!url.searchParams.has('path')))
-        fail(400,'VALIDATION_ERROR','Użyj wyłącznie parametru path albo katalogu startowego.');
-      value=await listFolders(url.searchParams.get('path')??(startup.core ? path.dirname(workspace.rootPath) : durable?.directory ?? process.env.USERPROFILE ?? process.env.HOME ?? process.cwd()));
-    }
-    else if(url.pathname==='/api/session') value=session.getSession();
-    // Complete active-project history; the model's context window is independent.
-    else if(url.pathname==='/api/session/chat') value=clone(chat);
-    else if(url.pathname==='/api/file') value=workspace.getDocument(url.searchParams.get('path')||'');
-    else if(url.pathname==='/api/file-history') value=gate.historyStatus(url.searchParams.get('path')||'');
-    else if(url.pathname==='/api/snapshots') value=workspace.listSnapshots();
-    else if(url.pathname==='/api/session/report') {
-      const requestedId=url.searchParams.get('sessionId') ?? '';
-      if(!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestedId)) fail(400,'INVALID_ID','Niepoprawny identyfikator sesji.');
-      value=reports ? reports.get(requestedId) : (requestedId===session.state.sessionId ? report : null);
-      if(!value) fail(404,'REPORT_NOT_FOUND','Brak raportu tej sesji.');
-    } else if(url.pathname==='/api/session/reports') {
-      if(!reports?.list) fail(503,'GATE003_NOT_ENABLED','Historia raportów nie jest jeszcze włączona.');
-      value={reports:reports.list()};
-    } else if(/^\/api\/run\/[A-Za-z0-9._:-]+$/.test(url.pathname)) {
-      if(!execution && !runtimeExecution) fail(503,'GATE003_NOT_ENABLED','Runner nie jest jeszcze włączony.'); value=(execution?.runner ?? runtimeExecution!.runner).get(url.pathname.split('/')[3]);
-    } else fail(404,'NOT_FOUND','Nieznany endpoint.');
-    respond(res,200,value);
-    if(url.pathname==='/api/project' && (value as ProjectV2).capabilities.execution.runtime.problem?.code==='RUNTIME_READINESS_PENDING')refreshConnectedReadiness();
+    const runId = /^\/api\/run\/([A-Za-z0-9._:-]+)$/.exec(url.pathname)?.[1];
+    if (!runId) fail(404, 'NOT_FOUND', 'Nieznany endpoint.');
+    const runner = execution?.runner ?? runtimeExecution?.runner;
+    if (!runner) fail(503, 'GATE003_NOT_ENABLED', 'Runner nie jest jeszcze włączony.');
+    return respond(res, 200, runner.get(runId));
   }
 
   async function applyHttpCommand(url: URL, body: Awaited<ReturnType<typeof readBody>>, stopMatch: boolean) {
@@ -1218,7 +1229,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       const stopMatch=req.method==='POST' && /^\/api\/run\/[A-Za-z0-9._:-]+\/stop$/.test(url.pathname);
       const route=routes[key] || (stopMatch ? ['SessionCommand',202] as [string,number]:undefined);
       if(!route) fail(404,'NOT_FOUND','Nieznana komenda.');
-      const body=await readBody(req); requestId=typeof body?.requestId==='string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(body.requestId) ? body.requestId:null;
+      const body=await readBody(req); requestId=validId(body?.requestId) ? body.requestId : null;
       if(!(route[0]==='RunRequest' || route[0]==='UpdateSettingsRequest' ? validateV2Request(route[0],body) :
         route[0]==='OpenProjectRequest' ? validateOpenProject(body) : validateRequest(route[0],body))) fail(400,'VALIDATION_ERROR','Komenda niezgodna z kontraktem.');
       if(url.pathname==='/api/session/veto') {
@@ -1229,8 +1240,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if(url.pathname==='/api/project/settings') {
         // Durable result authority, not an expiring in-memory HTTP receipt.
         const project=await saveSettings(body as UpdateSettingsRequestV2);
-        respond(res,200,project);
-        if(project.capabilities.execution.runtime.problem?.code==='RUNTIME_READINESS_PENDING')refreshConnectedReadiness();
+        respondProject(res, project);
         return;
       }
       if(url.pathname==='/api/run') {
