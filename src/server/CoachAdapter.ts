@@ -155,14 +155,22 @@ export class CoachAdapter {
       const active = this.activeRequest?.editorRequest;
       const python = /\.py$/i.test(path);
       const previous = this.editorRequest?.path === path ? this.editorRequest.text : undefined;
-      const request = Buffer.byteLength(safe, 'utf8') <= CONTEXT_DOCUMENT_BYTES
-        ? committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, python) : undefined;
+      const request = committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, python);
       if (active?.path === path && !editorRequestMatches(safe, active.text, python).length &&
           (request || active.intent !== 'EDIT')) this.abort();
       if (request) {
+        const editorRequest = { ...request, path, documentVersion: version };
+        if (Buffer.byteLength(safe, 'utf8') > CONTEXT_DOCUMENT_BYTES) {
+          if (previous !== undefined) this.clearDeferredEditorRequest();
+          const text = this.options.locale?.() === 'en'
+            ? 'This file exceeds the coach context limit. Paste the relevant excerpt into chat to ask about it.'
+            : 'Ten plik przekracza limit kontekstu trenera. Wklej potrzebny fragment do czatu, aby o niego zapytać.';
+          this.deliverEditorText(text, editorRequest, { reason: 'EDITOR_REQUEST', editorRequest });
+          return;
+        }
         // Re-anchor an unchanged question without restarting its debounce on every save.
         keepEditorDeadline = !!this.editTimer && request.text === previous;
-        this.editorRequest = { ...request, path, documentVersion: version };
+        this.editorRequest = editorRequest;
         session.noteNewFact('EDITOR');
       }
       else if (previous !== undefined) this.editorRequest = undefined;

@@ -92,6 +92,33 @@ test('ordinary saves move a pending editor comment without extending its debounc
   assert.equal(calls.length, 1);
 });
 
+test('a new editor question in an oversized file gets a local explanation once', async t => {
+  let calls = 0;
+  const f = fixture(t, { name: 'oversized editor question', mode: 'CODEX', async decide() {
+    calls++;
+    return { kind: 'SILENT', reason: 'Unexpected provider dispatch' };
+  } });
+  f.session.state.activeFilePath = 'main.py';
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const initial = f.workspace.getDocument('main.py').content;
+  const large = initial + 'x = 0\n'.repeat(12_000);
+  f.adapter.savedEdit(f.studentWrite(large), initial);
+  const replies = () => f.events.filter(event => event.type === 'CHAT_REPLY').map(event => event.payload);
+  assert.equal(replies().length, 0);
+
+  const question = large + '# AI: How can I simplify this code?\n';
+  f.adapter.savedEdit(f.studentWrite(question), large);
+  f.adapter.savedEdit(f.studentWrite(question + 'print(x)\n'), question);
+  t.mock.timers.tick(1000);
+  assert.equal(calls, 0);
+  assert.equal(replies().length, 1);
+  assert.equal(replies()[0].source, 'EDITOR_REQUEST');
+  assert.match(replies()[0].text, /limit kontekstu/);
+  assert.equal(f.events.filter(event => event.type === 'COACH_HINT_BUBBLE').length, 1);
+  assert.equal(f.session.state.aiStatus, 'READY');
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), question + 'print(x)\n');
+});
+
 test('explicit Java edit replaces line 8 and deletes a full line through WriteGate and the wire edit', async t => {
   const file = 'ArrayProcessorTest.java';
   const trigger = '//dodaj javadoc w tej klasie 😀';
