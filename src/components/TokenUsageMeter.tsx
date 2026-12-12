@@ -24,6 +24,11 @@ function usageIncomplete(totals: TokenUsageTotals, storageError: boolean): boole
   return storageError || totals.pending > 0 || totals.unmeasured > 0;
 }
 
+function freshInputIncomplete(totals: TokenUsageTotals, storageError: boolean): boolean {
+  return usageIncomplete(totals, storageError) || !!totals.missingCacheCalls ||
+    totals.inputTokens === null || totals.cachedInputTokens === null;
+}
+
 function sessionTokenCounts(usage: TokenUsageView | undefined, emptyProject: boolean) {
   if (!usage) {
     const count = emptyProject ? 0 : null;
@@ -36,8 +41,7 @@ function sessionTokenCounts(usage: TokenUsageView | undefined, emptyProject: boo
   return {
     fresh: (freshInput ?? 0) + output,
     cached: subtotal?.cachedInputTokens ?? session.cachedInputTokens ?? 0,
-    lowerBound: usageIncomplete(session, storageError) || !!session.missingCacheCalls ||
-      freshInput === null || session.inputTokens === null || session.cachedInputTokens === null || session.outputTokens === null,
+    lowerBound: freshInputIncomplete(session, storageError) || freshInput === null || session.outputTokens === null,
   };
 }
 
@@ -50,7 +54,7 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, locale, pr
   const number = new Intl.NumberFormat(localeTag);
   const compact = new Intl.NumberFormat(localeTag, { notation: 'compact', maximumFractionDigits: 1 });
   const time = new Intl.DateTimeFormat(localeTag, { dateStyle: 'short', timeStyle: 'medium' });
-  const format = (count: number | null) => count === null ? '—' : number.format(count);
+  const format = (count: number | null, lowerBound = false) => count === null ? '—' : (lowerBound ? '≥ ' : '') + number.format(count);
   const label = text('Tokeny sesji', 'Session tokens');
   const pending = usage?.session.pending ?? 0;
   const missing = usage?.session.unmeasured ?? 0;
@@ -67,9 +71,9 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, locale, pr
   const lastReading = offline && !!usage;
   const status = lastReading ? text('Ostatni odczyt', 'Last reading') : pending > 0 ? inProgress : '';
   const unmeasured = missing ? format(missing)+' '+text('bez pomiaru', 'unmeasured') : '';
-  function breakdown(counts: TokenCounts, uncached = freshInputFromCounts(counts)) {
+  function breakdown(counts: TokenCounts, uncached = freshInputFromCounts(counts), partialFreshInput = false) {
     return text('Wejście', 'Input')+' '+format(counts.inputTokens)+' · '+text('z cache', 'cached')+' '+format(counts.cachedInputTokens)+
-      ' · '+t('świeże wejście', {}, locale)+' '+format(uncached)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens)+
+      ' · '+t('świeże wejście', {}, locale)+' '+format(uncached, partialFreshInput)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens)+
       ' · '+text('w tym rozumowanie', 'including reasoning')+' '+format(counts.reasoningTokens ?? null);
   }
   function renderDetails() {
@@ -91,7 +95,7 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, locale, pr
           return <div key={title}>
             <h3 className="font-semibold">{title} · {incomplete ? '≥ ' : ''}{format(total.totalTokens)}</h3>
             <p>{format(total.calls)} {text('wywołań', 'calls')} · {format(total.pending)} {text('w toku', 'in progress')} · {format(total.unmeasured)} {text('bez pomiaru', 'unmeasured')}</p>
-            <p className="text-zinc-400">{breakdown(total, measuredFreshInput(total))}</p>
+            <p className="text-zinc-400">{breakdown(total, measuredFreshInput(total), freshInputIncomplete(total, usage.storageError))}</p>
             {!!total.missingCacheCalls && <p>{text('Wywołania bez danych o cache', 'Calls missing cache counts')} {format(total.missingCacheCalls)}</p>}
             {!!total.missingReasoningCalls && <p>{text('Wywołania bez danych o rozumowaniu', 'Calls missing reasoning counts')} {format(total.missingReasoningCalls)}</p>}
             {total.estimatedCredits !== undefined && <p>{creditLabel}{' '}

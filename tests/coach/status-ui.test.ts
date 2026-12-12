@@ -103,6 +103,7 @@ test('the meter preserves partial subtotals and labels recent reasoning and cred
   const html = renderToStaticMarkup(createElement(TokenUsageMeter,{locale:'en',exerciseOpen:true,offline:false,
     usage:{measurementId:'measurement',revision:2,startedAt:call.startedAt,storageError:false,session:aggregate,project:aggregate,recent:[call]}}));
   assert.match(html,/≥ 1,300 fresh \+ output · ≥ 200 cached/);
+  assert.match(html,/fresh input ≥ 800.*including reasoning 40/);
   assert.match(html,/fresh input 800.*including reasoning 40/);
   assert.equal((html.match(/Estimated credits/g)??[]).length,3);
   assert.doesNotMatch(html,/uncached/);
@@ -129,6 +130,7 @@ test('a token total without cache attribution shows only the verified lower boun
   assert.match(complete,/fresh input 800/);
   const missingInput = render({...aggregate,inputTokens:null,cachedInputTokens:200,freshInputTokens:0});
   assert.match(missingInput,/≥ 500 fresh \+ output · ≥ 200 cached/);
+  assert.match(missingInput,/fresh input ≥ 0/);
 });
 
 test('the offline meter distinguishes the last received total from live usage', () => {
