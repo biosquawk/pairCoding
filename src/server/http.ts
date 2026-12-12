@@ -971,6 +971,34 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     }
   }
 
+  function startSprintState(command: SprintCommand, pack: ReturnType<typeof learningPack>, old: SprintState | undefined): SprintState {
+    const { topics, level, budgetMinutes } = command;
+    if (!Array.isArray(topics) || !topics.length || topics.length > pack.topics.length ||
+      new Set(topics).size !== topics.length || topics.some(id => !pack.topics.some(topic => topic.id === id)) ||
+      !Number.isInteger(level) || level! < 1 || level! > 5 ||
+      !Number.isInteger(budgetMinutes) || budgetMinutes! < 1 || budgetMinutes! > 1440)
+      fail(400, 'INVALID_SPRINT_OPTIONS', 'Select existing topics, level1–5 and minutes1–1440.');
+
+    const previous = old ? [...(old.previous ?? []), clone(old)] : [];
+    if (previous.length > 20) fail(409, 'SPRINT_HISTORY_LIMIT', 'Archive this training project before starting another sprint.');
+    if (old) {
+      const archived = previous.at(-1)!;
+      delete archived.previous;
+      if (archived.status === 'ACTIVE' && sprintOwnsCurrent(old, pack)) {
+        closeAttempt(currentAttempt(archived), workspace.workspaceVersion, 'next');
+        archived.elapsedMs = Math.max(old.elapsedMs, session.getSession().timer.elapsedMs);
+      }
+      archived.status = 'FINISHED';
+    }
+
+    return {
+      sprintId: randomUUID(), packId: pack.id, packVersion: pack.version, topics: [...topics],
+      startLevel: level!, budgetMinutes: budgetMinutes!, previous, elapsedMs: 0, status: 'ACTIVE',
+      activeAttemptId: 'pending', attempts: [], requests: old?.requests ?? [],
+      recommendation: { taskId: null, reason: 'START' },
+    };
+  }
+
   async function sprintHttp(req:IncomingMessage,res:ServerResponse):Promise<void> {
     if(req.method==='GET'){respond(res,200,sprintView());return;}
     if(req.method!=='POST')fail(404,'NOT_FOUND','Unknown sprint method.');
@@ -991,20 +1019,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if(b.action==='start'&&old)return sprintView(); // Explicit new required to reset history.
       let next:SprintState;
       if(b.action==='start'||b.action==='new') {
-        if(!Array.isArray(b.topics)||!b.topics.length||b.topics.length>pack.topics.length||new Set(b.topics).size!==b.topics.length||
-          b.topics.some(t=>!pack.topics.some(topic=>topic.id===t))||!Number.isInteger(b.level)||b.level!<1||b.level!>5||
-          !Number.isInteger(b.budgetMinutes)||b.budgetMinutes!<1||b.budgetMinutes!>1440)fail(400,'INVALID_SPRINT_OPTIONS','Select existing topics, level1–5 and minutes1–1440.');
-        const previous=old?[...(old.previous??[]),clone(old)]:[];
-        if(previous.length>20)fail(409,'SPRINT_HISTORY_LIMIT','Archive this training project before starting another sprint.');
-        if(old){const archived=previous.at(-1)!;delete archived.previous;
-          if(archived.status==='ACTIVE' && sprintOwnsCurrent(old,pack)){
-            closeAttempt(currentAttempt(archived),workspace.workspaceVersion,'next');
-            archived.elapsedMs=Math.max(old.elapsedMs,session.getSession().timer.elapsedMs);
-          }
-          archived.status='FINISHED';
-        }
-        next={sprintId:randomUUID(),packId:pack.id,packVersion:pack.version,topics:[...b.topics],startLevel:b.level!,budgetMinutes:b.budgetMinutes!,
-          previous,elapsedMs:0,status:'ACTIVE',activeAttemptId:'pending',attempts:[],requests:old?.requests??[],recommendation:{taskId:null,reason:'START'}};
+        next = startSprintState(b, pack, old);
       } else {
         if(!old)fail(409,'SPRINT_REQUIRED','Start a sprint first.');
         next=clone(old!);
