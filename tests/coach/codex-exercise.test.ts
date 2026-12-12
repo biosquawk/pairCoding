@@ -207,6 +207,24 @@ test('a fresh Codex thread clips inherited chat without clipping the current req
   assert.equal(messages[1].text, past);
 });
 
+test('a fresh editor turn keeps a small useful file inventory even when saved paths are long', () => {
+  const nested = Array.from({ length: 8 }, () => 'directory'.repeat(12)).join('/');
+  const omittedPaths = Array.from({ length: 997 }, (_, index) => `old-${index}/${nested}/source.py`);
+  const request = { intent: 'HINT' as const, path: 'main.py', line: 1, documentVersion: 1, text: 'What does this line print?' };
+  const turn = exerciseTurn({ ...context, omittedPaths, editorRequest: request }).input;
+  assert.deepEqual(turn.request, request);
+  assert.ok('workspaceFiles' in turn && turn.workspaceFiles);
+  assert.ok(Buffer.byteLength(JSON.stringify(turn.workspaceFiles)) <= 4096);
+  assert.ok(turn.workspaceFiles.includes('main.py'));
+  assert.ok(turn.workspaceFiles.includes('challenge.md'));
+  assert.equal(turn.workspaceFileCount, 1000);
+  const ordinary = exerciseTurn(context).input;
+  assert.ok('workspaceFiles' in ordinary);
+  assert.deepEqual(ordinary.workspaceFiles, context.documents.map(document => document.path));
+  assert.equal(ordinary.workspaceFileCount, undefined);
+  assert.equal(omittedPaths.length, 997);
+});
+
 test('resumed turns send project memory only when the projected snapshot changes', () => {
   const project = { projectId:'fixture', rules:['Keep examples short'], notes:['Arrays'], transitions:[], observations:[] };
   const fresh = exerciseTurn({ ...context, durableProject: project });

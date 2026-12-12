@@ -6,6 +6,7 @@ import { projectSprintContext } from '../sprint/sprintFacts';
 
 type Document = CoachContext['documents'][number];
 const recentChatTextBudget = 1024;
+const workspaceInventoryBudget = 4096;
 
 export interface ExerciseContext {
   sent: Map<string, Document>;
@@ -63,6 +64,20 @@ function recentChatExcerpt({ author, text }: CoachContext['messages'][number]) {
     end += point.length;
   }
   return { author, text };
+}
+
+function workspaceInventory(observed: Iterable<string>, omitted: readonly string[]) {
+  // The admitted document order already puts the active file and task first.
+  const paths = new Set([...observed, ...omitted]);
+  const workspaceFiles: string[] = [];
+  let bytes = 2; // JSON array brackets.
+  for (const file of paths) {
+    const size = Buffer.byteLength(JSON.stringify(file)) + (workspaceFiles.length ? 1 : 0);
+    if (bytes + size > workspaceInventoryBudget) continue;
+    workspaceFiles.push(file);
+    bytes += size;
+  }
+  return paths.size === workspaceFiles.length ? { workspaceFiles } : { workspaceFiles, workspaceFileCount: paths.size };
 }
 
 function numberedLines(content: string, anchor: number) {
@@ -193,7 +208,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   return {
     input: {
       taskMode: context.taskMode,
-      workspaceFiles: [...new Set([...observed.keys(), ...context.omittedPaths])],
+      ...workspaceInventory(observed.keys(), context.omittedPaths),
       documents: [...targets.values()].filter(document => document.path !== representedPath),
       recentChat: context.messages.filter(entry => entry.messageId !== message?.messageId).slice(-4)
         .map(recentChatExcerpt),
