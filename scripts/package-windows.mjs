@@ -167,9 +167,9 @@ function commandClosure(pkg, paths) {
   }
   return commands;
 }
-function main() {
-  const args = process.argv.slice(2);
-  if (args.length === 1 && args[0] === '--help') { process.stdout.write(help); return; }
+const scriptPath = fileURLToPath(import.meta.url);
+export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
+  if (args.length === 1 && args[0] === '--help') return help;
   let commit, output, mode;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -179,13 +179,12 @@ function main() {
     else throw new Error('Niepoprawne/powtórzone argumenty. Użyj --help.');
   }
   if (!/^[a-f0-9]{40}$/.test(commit ?? '') || !mode) throw new Error('Podaj pełny commit40SHA i dokładnie jeden tryb; użyj --help.');
-  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  const root = text(git(scriptDir, ['rev-parse', '--show-toplevel']));
+  const root = text(git(directory, ['rev-parse', '--show-toplevel']));
   if (text(git(root, ['rev-parse', `${commit}^{commit}`])) !== commit) throw new Error('Niezgodna rewizja.');
   // Git checkout may convert LF to CRLF. Ignore only CR immediately before LF;
   // preserve every other byte, including lone CR, when checking packaging policy.
   const checkoutEol = bytes => bytes.filter((byte, i) => byte !== 0x0d || bytes[i + 1] !== 0x0a);
-  if (!checkoutEol(fs.readFileSync(fileURLToPath(import.meta.url))).equals(checkoutEol(git(root, ['show', `${commit}:scripts/package-windows.mjs`])))) {
+  if (!checkoutEol(fs.readFileSync(scriptPath)).equals(checkoutEol(git(root, ['show', `${commit}:scripts/package-windows.mjs`])))) {
     throw new Error('Skrypt musi być zgodny ze wskazanym commitem (dopuszczalne wyłącznie LF/CRLF).');
   }
   const entries = git(root, ['ls-tree', '-r', '-z', commit]).toString('utf8').split('\0').filter(Boolean).map(row => {
@@ -214,7 +213,7 @@ function main() {
   const pkg = JSON.parse(git(root, ['show', `${commit}:package.json`]).toString('utf8'));
   const commands = commandClosure(pkg, paths);
   const packageId = `paircoach-v3-mvp2-${commit}`;
-  if (mode === 'list') { process.stdout.write(selected.map(e => e.path).join('\n') + '\n'); return; }
+  if (mode === 'list') return selected.map(e => e.path).join('\n') + '\n';
   const files = selected.map(e => {
     const bytes = git(root, ['cat-file', 'blob', e.oid]);
     return { path: e.path, bytes: bytes.length, sha256: sha256(bytes) };
@@ -232,7 +231,7 @@ function main() {
       ], execution: 'NOT_RUN_BY_PACKAGER',
     },
     format: 'git-archive-zip', prefix: `${packageId}/`, commands, files };
-  if (mode === 'dry-run') { process.stdout.write(JSON.stringify(plan, null, 2) + '\n'); return; }
+  if (mode === 'dry-run') return JSON.stringify(plan, null, 2) + '\n';
   const destination = path.resolve(output);
   // All inputs come from git blobs, never the working tree or runtime directories.
   // Existing parent required; resolve its links to prevent an output alias inside the repo.
@@ -253,6 +252,9 @@ function main() {
   fs.writeFileSync(path.join(target, archiveName), archive, { flag: 'wx' });
   fs.writeFileSync(path.join(target, 'manifest.json'), manifestBytes, { flag: 'wx' });
   fs.writeFileSync(path.join(target, 'SHA256SUMS'), `${sha256(archive)}  ${archiveName}\n${sha256(manifestBytes)}  manifest.json\n`, { flag: 'wx' });
-  process.stdout.write(JSON.stringify({ status: manifest.status, output: target, packageId, sourceCommit: commit, archiveSha256: manifest.archive.sha256 }) + '\n');
+  return JSON.stringify({ status: manifest.status, output: target, packageId, sourceCommit: commit, archiveSha256: manifest.archive.sha256 }) + '\n';
 }
-try { main(); } catch (error) { process.stderr.write(`BŁĄD: ${error.message}\n`); process.exitCode = 1; }
+if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
+  try { process.stdout.write(runPackageWindows(process.argv.slice(2))); }
+  catch (error) { process.stderr.write(`BŁĄD: ${error.message}\n`); process.exitCode = 1; }
+}

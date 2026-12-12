@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { requiredFiles, allowedSource } from '../../scripts/verify-source-revision.mjs';
+import { runPackageWindows } from '../../scripts/package-windows.mjs';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const hash = b => createHash('sha256').update(b).digest('hex');
 function write(root, name, content) { const target = path.join(root, name); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, content); }
@@ -48,12 +49,19 @@ function zipFiles(zip) {
 
 test('real synthetic Git -> ZIP exact closure -> trusted archive -> verified disposable bytes', t => {
   const f = fixture(t), output = path.join(f.base, 'package');
-  const list = pack(f, ['--list']).stdout.trim().split('\n');
+  // Measure the real source module with a disposable Git repository. The CLI
+  // path below independently exercises its stdout and script-commit checks.
+  const run = (...args) => runPackageWindows(['--commit', f.revision, ...args], f.root);
+  const list = run('--list').trim().split('\n');
+  assert.equal(pack(f, ['--list']).stdout, run('--list'));
   const tracked = git(f.root, 'ls-tree', '-r', '--name-only', f.revision).split('\n');
   assert.deepEqual(list, tracked.filter(allowedSource).sort(), 'packager/helper selection agree');
   for (const name of [...requiredFiles, 'tests/scripts/revision-verifier-p1.test.mjs', 'tests/scripts/package-closure-p1.test.mjs']) assert.ok(list.includes(name), name);
   assert.ok(!list.some(p => /raw\.|secret\.key|^\.env|scripts\/arbitrary/.test(p)));
-  pack(f, ['--output', output]);
+  const plan = JSON.parse(run('--dry-run'));
+  assert.deepEqual(plan.files.map(file => file.path), list);
+  assert.equal(fs.existsSync(output), false);
+  assert.equal(JSON.parse(run('--output', output)).sourceCommit, f.revision);
   const manifestPath = path.join(output, 'manifest.json'), rawManifest = fs.readFileSync(manifestPath), manifest = JSON.parse(rawManifest);
   assert.equal(manifest.sourceCommit, f.revision); assert.equal(manifest.sourceVerification.execution, 'NOT_RUN_BY_PACKAGER');
   // Coverage task 2026-11-13 adds two bounded commands to the existing eleven.
@@ -115,7 +123,8 @@ for (const [name, mutate] of [
   ['export-subst changes bytes', f => { write(f.root, '.gitattributes', 'README.md export-subst\n'); fs.appendFileSync(path.join(f.root, 'README.md'), '\n$Format:%H$\n'); }],
 ]) test(`packager refuses ${name} before output is created`, t => {
   const f = fixture(t); mutate(f); f.revision = f.commit(); const output = path.join(f.base, 'rejected');
-  pack(f, ['--output', output], 1); assert.equal(fs.existsSync(output), false);
+  assert.throws(() => runPackageWindows(['--commit', f.revision, '--output', output], f.root));
+  assert.equal(fs.existsSync(output), false);
 });
 test('packager rejects wrong SHA and source policy script mismatch', t => {
   const f = fixture(t); pack({ ...f, revision: '0'.repeat(40) }, ['--dry-run'], 1);
