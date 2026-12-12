@@ -869,7 +869,14 @@ export class LiveBackend {
     const generation = ++this.generation;
     const hello = this.helloSnapshot;
     this.synced = false; this.lastSeq = seq;
-    this.saves.forEach(save => { clearTimeout(save.timer); clearTimeout(save.flight?.timer); save.flight = undefined; save.timer = undefined; });
+    this.saves.forEach(save => {
+      clearTimeout(save.timer);
+      clearTimeout(save.flight?.timer);
+      save.flight = undefined;
+      save.timer = undefined;
+      // Replaying a draft on a new connection restores the file, not its earlier coach request.
+      if (hello) save.recovering = true;
+    });
     this.documents.clear(); this.loadErrors.clear(); this.projectState(bundle.project);
     this.sessionState(bundle.session);
     this.applySnapshotTokenUsage(bundle);

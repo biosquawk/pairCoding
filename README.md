@@ -101,7 +101,8 @@ Codexa plik `.pairCoding/codex/resume.json` zawiera ID i argumenty wznowienia
 z terminala, wymagające tego samego konta/CODEX_HOME. Nie kopiuj danych logowania.
 
 Trener sieciowy uruchamia się po pytaniu na czacie lub po zapisaniu prośby
-w komentarzu w edytorze. Odzyskanie zapisanego draftu, zwykła edycja, Run/Test
+w komentarzu w edytorze. Automatyczny zapis odzyskanego draftu po odświeżeniu
+lub ponownym połączeniu nie wysyła prośby do trenera. Zwykła edycja, Run/Test
 i zegar działają lokalnie. IDE wysyła ograniczony kontekst projektu. Przy
 wznowieniu Codex wykorzystuje historię wątku, a PairCoach przekazuje zmiany
 kontekstu. Zmiana modelu lub 10 minut od ostatniego zmierzonego wywołania

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import WebSocket from 'ws';
 import {createPairCoachServer} from '../../src/server/http';
 import {LiveBackend} from '../../src/services/LiveBackend';
 
@@ -37,7 +38,7 @@ for (const paused of [false,true]) test(`restored RUNNING chat preserves manual 
   assert.equal(app.session.getSession().timer.status,paused?'PAUSED':'RUNNING');
 });
 
-test('reopening a stored draft commits its comment without invoking the coach', {timeout:15000}, async t=>{
+for (const mode of ['reload', 'reconnect'] as const) test(`${mode} commits the recovered comment without invoking the coach`, {timeout:15000}, async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-recovered-coach-'));
   const file=path.join(root,'main.py');
   fs.mkdirSync(path.join(root,'.paircoach'),{mode:0o700});
@@ -57,17 +58,43 @@ test('reopening a stored draft commits its comment without invoking the coach', 
   });
   const baseUrl=`http://127.0.0.1:${await app.listen()}`;
   const recovered='value = 0\n# AI: Why was this value zero yesterday?\n';
-  const stored=new Map([[`paircoach:draft:v3:${baseUrl}:legacy:${app.workspace.rootPath}`,
-    JSON.stringify({'main.py':{content:recovered,baseVersion:app.workspace.getDocument('main.py').version}})]]);
+  const stored=new Map<string, string>();
+  if (mode === 'reload') stored.set(`paircoach:draft:v3:${baseUrl}:legacy:${app.workspace.rootPath}`,
+    JSON.stringify({'main.py':{content:recovered,baseVersion:app.workspace.getDocument('main.py').version}}));
+  const editKinds: string[] = [];
+  let holdFirstSave = mode === 'reconnect', held = false;
   const client=new LiveBackend({baseUrl,storage:{
     getItem:key=>stored.get(key)??null,setItem:(key,value)=>{stored.set(key,value);},removeItem:key=>{stored.delete(key);},
+  }, socket: url => {
+    const ws = new WebSocket(url), send = ws.send.bind(ws);
+    ws.send = ((raw: string) => {
+      const message = JSON.parse(raw);
+      if (message.type === 'CODE_CHANGED') {
+        editKinds.push(message.payload.editKind);
+        if (holdFirstSave) { holdFirstSave = false; held = true; return; }
+      }
+      send(raw);
+    }) as typeof ws.send;
+    return ws as any;
   }});
   t.after(async()=>{client.close();await app.close();fs.rmSync(root,{recursive:true,force:true});});
   client.sendWindowState('FOCUSED');
   await client.connect();
+  if (mode === 'reconnect') {
+    await until(() => !client.getState().isOffline);
+    const sessionId = app.session.state.sessionId;
+    await client.selectFile('main.py');
+    client.saveFileContent('main.py', recovered);
+    await until(() => held);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'value = 0\n');
+    client.reconnect();
+    await until(() => !client.getState().isOffline && editKinds.length === 2);
+    assert.equal(app.session.state.sessionId, sessionId);
+  }
   await until(()=>!client.getState().isOffline && fs.readFileSync(file,'utf8')===recovered && !client.getState().pendingPaths.length);
   await delay(1400);
-  assert.deepEqual(calls,[],'committing an old draft on reopen must not dispatch its question');
+  assert.deepEqual(calls,[],'automatic draft recovery must not dispatch the earlier question');
+  assert.deepEqual(editKinds, mode === 'reload' ? ['RECOVERY'] : ['TYPING', 'RECOVERY']);
 
   await client.selectFile('main.py');
   const question='# AI: Why is this value zero now?';
