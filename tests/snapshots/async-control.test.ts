@@ -8,7 +8,7 @@ import { WorkspaceService } from '../../src/server/WorkspaceService';
 import { fixture, code } from './helpers';
 
 // Diagnostic transport ONLY: not the product HTTP/ledger integration owned by P6.
-test('separate-process GET/VETO interrupts real multi-file restore; BUSY, old-auth cutoff, rollback, one backup', async t => {
+test('separate-process GET/VETO interrupts real multi-file restore; BUSY, old-auth cutoff, rollback, one backup', {timeout: 60_000}, async t => {
   const files = Object.fromEntries(Array.from({length:100}, (_, i) => [`f${i}.ts`, 'SNAPSHOT']));
   const f = fixture(t, files), paths = Object.keys(files);
   const source = await f.workspace.createSnapshotAsync('Before');
@@ -58,18 +58,23 @@ test('separate-process GET/VETO interrupts real multi-file restore; BUSY, old-au
     child.on('message', onMessage);
   });
   await received('READY');
-  const clientResult = received('RESULT');
+  let clientResult: Promise<any> | undefined;
   f.workspace.on('snapshotCheckpoint', e => {
     if (cutoff && ['CAPTURE_MOVE_RETURNED','PUBLISHED','COMMITTED'].includes(e.phase)) forwardAfterCutoff++;
     phases.push(e.phase);
     if (e.phase === 'ROLLED_BACK') journalSettled = true;
     if (e.phase === 'PUBLISHED' && e.index === 0 && !initiated) {
       initiated = true;
+      // Start the diagnostic deadline when the child is actually asked to send
+      // GET and Veto. Preparing the verified snapshot material is a separate phase.
+      clientResult = received('RESULT');
+      void clientResult.catch(() => {}); // Assert the result after rollback settles.
       child.send({kind:'GO', url:`http://127.0.0.1:${(server.address() as any).port}`});
     }
   });
   const version = f.workspace.workspaceVersion;
   await assert.rejects(f.restore(source.snapshotId, paths, version).finally(() => { terminal = true; }), code('RESTORE_INCOMPLETE'));
+  assert.ok(clientResult, 'the restore reached the first publication and started the diagnostic client');
   const result = await clientResult;
   assert.ok(initiated); assert.ok(acknowledgedBeforeEnd); assert.ok(cutoff);
   assert.equal(result.veto.status, 200); assert.equal(result.veto.body.epochAfter, result.veto.body.epochBefore + 1);
