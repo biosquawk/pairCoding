@@ -345,6 +345,7 @@ export class CoachAdapter {
 
   private reportAnalysisFailure(error: unknown, pending: Pending, capturing: boolean, locale: NonNullable<CoachContext['locale']>): void {
     // Provider error bodies can include private request content or keys.
+    const requestId = pending.message?.messageId;
     if (error instanceof CoachContextTooLarge) {
       const text = locale === 'en'
         ? 'The coach request is too large. Shorten it or narrow the file context.'
@@ -357,7 +358,7 @@ export class CoachAdapter {
       this.failStatus('PROVIDER_FAILURE', error.diagnostic);
       const code = error.diagnostic.code;
       const message = localizeDiagnostic(code, locale);
-      this.error(code, message.startsWith(code + ': ') ? message.slice(code.length + 2) : message);
+      this.error(code, message.startsWith(code + ': ') ? message.slice(code.length + 2) : message, requestId);
       return;
     }
     const code = capturing ? 'COACH_CONTEXT_UNAVAILABLE' : 'COACH_RESPONSE_REJECTED';
@@ -365,7 +366,7 @@ export class CoachAdapter {
       error instanceof CoachResponseRejected ? error.safeMessage :
       'Odpowiedź trenera jest nieprawidłowa lub nieaktualna; zachowano pracę.';
     this.failStatus(capturing ? 'CONTEXT_UNAVAILABLE' : 'PROVIDER_FAILURE', { code });
-    this.error(code, text);
+    this.error(code, text, requestId);
   }
 
   private invokeProvider(context: CoachContext, pending: Pending, signal: AbortSignal): Promise<unknown> {
@@ -404,7 +405,7 @@ export class CoachAdapter {
       this.failStatus('ANALYSIS_TIMEOUT', { code: 'COACH_CODEX_TIMEOUT' });
       this.error('COACH_ANALYSIS_TIMEOUT', locale === 'en'
         ? 'The coach reached its 30-second analysis limit. You can continue editing.'
-        : 'Przekroczono limit 30 s analizy trenera. Edytor pozostaje dostępny.');
+        : 'Przekroczono limit 30 s analizy trenera. Edytor pozostaje dostępny.', pending.message?.messageId);
     };
     let analysisTimeout = setTimeout(expireAnalysis, 30000);
     this.analysisTimer = analysisTimeout;
@@ -953,8 +954,8 @@ export class CoachAdapter {
     const pointer = this.pointer; this.pointer = null;
     this.options.emit('COACH_POINTER', { id: pointer.id, path: pointer.path, documentVersion: pointer.version, range: null, clear: true });
   }
-  private error(code: string, message: string): void {
-    this.options.emit('ERROR', { code, message, retryable: false, requestId: null, currentVersion: null });
+  private error(code: string, message: string, requestId: string | null = null): void {
+    this.options.emit('ERROR', { code, message, retryable: false, requestId, currentVersion: null });
   }
   private publishControl(): void {
     if (this.closed) return;

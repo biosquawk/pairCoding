@@ -168,6 +168,7 @@ export interface ChatEntry {
   sender: 'STUDENT' | 'COACH' | 'SYSTEM';
   message: string;
   deliveryError?: string;
+  analysisError?: string;
   timestamp: number;
   proposal?: ActionProposal;
 }

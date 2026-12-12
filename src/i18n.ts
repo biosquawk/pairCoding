@@ -201,6 +201,7 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "Rozwiń panel": "Expand panel",
   "Serwer nie potwierdził ustawień. Sprawdź błąd połączenia u góry; formularz pozostaje otwarty.": "Server did not confirm settings. Check the connection error above; the form remains open.",
   "Serwer odrzucił pytanie.": "The server rejected the question.",
+  "Błąd odpowiedzi trenera.": "The coach could not complete its answer.",
   "Sesja, uprawnienia lub wersja zmieniły się. Zachowano formularz.": "Session, permission or version changed. Form preserved.",
   "Sesja:": "Session:",
   "Sprawdzanie autoryzowanego wyniku…": "Reading authorized outcome…",

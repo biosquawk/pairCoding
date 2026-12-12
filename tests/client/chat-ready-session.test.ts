@@ -16,11 +16,11 @@ for(const consent of [true,false])test(`chat in READY session: consent=${consent
   fs.mkdirSync(path.join(root,'.paircoach'),{mode:0o700});
   fs.writeFileSync(path.join(root,'challenge.md'),'# Exercise');
   fs.writeFileSync(path.join(root,'.paircoach/settings.json'),JSON.stringify({schemaVersion:2,taskMode:'IMPLEMENTATION',taskFilePath:'challenge.md',reviewNotesPath:'review.md',contextPatterns:['*.md'],runProfiles:[],aiConsent:consent}),{mode:0o600});
-  let calls=0,answer:(value:unknown)=>void=()=>{};
+  let calls=0,answer:(value:unknown)=>void=()=>{},fail:(reason:Error)=>void=()=>{};
   const app=createPairCoachServer({rootPath:root,port:0,enableCoach:true,runtimeEnvironment:{},runtimeArguments:['--runtime-config',path.join(root,'missing-runtime.json')],
     coachProvider:{name:'controlled-chat',mode:'CODEX',decide:async context=>{
       calls++;assert.equal(context.trigger?.reason,'CHAT');
-      return new Promise(resolve=>{answer=resolve;});
+      return new Promise((resolve,reject)=>{answer=resolve;fail=reject;});
     }}});
   const port=await app.listen(),client=new LiveBackend({baseUrl:`http://127.0.0.1:${port}`});
   t.after(async()=>{answer({kind:'REPLY',text:'Tak, jestem.'});client.close();await app.close();fs.rmSync(root,{recursive:true,force:true});});
@@ -40,4 +40,20 @@ for(const consent of [true,false])test(`chat in READY session: consent=${consent
   answer({kind:'REPLY',text:'Także podczas pauzy.'});
   await until(()=>client.getState().chatEntries.some(entry=>entry.message==='Także podczas pauzy.'));
   assert.equal(app.session.getSession().timer.status,'PAUSED');
+
+  const failingQuestion='Pytanie z przerwaną odpowiedzią';
+  assert.equal(await client.sendChatMessage(failingQuestion),true);
+  await until(()=>calls===3);
+  fail(new Error('private provider response'));
+  await until(()=>client.getState().aiStatus==='FAILED' && !!client.getState().connectionError?.includes('COACH_RESPONSE_REJECTED'));
+  const failed=client.getState().chatEntries.find(entry=>entry.message===failingQuestion);
+  assert.match(failed?.analysisError??'',/COACH_RESPONSE_REJECTED/);
+  assert.doesNotMatch(failed?.analysisError??'',/private provider response/);
+  assert.equal(failed?.deliveryError,undefined);
+
+  assert.equal(await client.sendChatMessage('Pytanie po błędzie'),true);
+  await until(()=>calls===4);
+  answer({kind:'REPLY',text:'Trener znów odpowiada.'});
+  await until(()=>client.getState().chatEntries.some(entry=>entry.message==='Trener znów odpowiada.'));
+  assert.equal(client.getState().aiStatus,'READY');
 });

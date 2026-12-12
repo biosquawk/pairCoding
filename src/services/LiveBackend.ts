@@ -1002,9 +1002,11 @@ export class LiveBackend {
     this.observeFinishReport(report);
   }
 
-  private applyServerError({ code, message }: Wire.ApiError) {
+  private applyServerError({ code, message, requestId }: Wire.ApiError) {
     if (code === 'PROJECT_SAVE_FAILED') this.state.projectError = message;
-    this.fail(new Error(`${code}: ${message}`));
+    const detail = `${code}: ${message}`;
+    if (requestId && code.startsWith('COACH_')) this.markChatFailure(requestId, 'analysisError', detail);
+    this.fail(new Error(detail));
   }
 
   private applyRunState(payload: unknown, seq: number) {
@@ -1196,17 +1198,19 @@ export class LiveBackend {
 
     this.settleViewAck(p);
     this.state.workspaceVersion = Math.max(this.state.workspaceVersion, p.workspaceVersion);
-    if (verifiedEnvelope && p.status === 'REJECTED') this.markRejectedChat(p);
+    if (verifiedEnvelope && p.status === 'REJECTED') {
+      this.markChatFailure(p.replyTo, 'deliveryError', p.error ? `${p.error.code}: ${p.error.message}` : '');
+    }
     this.settleProposalAck(p);
     this.settleVetoAck(p);
   }
 
-  private markRejectedChat({ replyTo, error }: ServerPayloads['ACK']) {
+  private markChatFailure(replyTo: string, field: 'deliveryError' | 'analysisError', detail: string) {
     const index = this.state.chatEntries.findIndex(entry => entry.id === replyTo && entry.sender === 'STUDENT');
     const entry = this.state.chatEntries[index];
-    if (!entry || entry.deliveryError !== undefined) return;
+    if (!entry || entry[field] !== undefined) return;
     const chat = [...this.state.chatEntries];
-    chat[index] = { ...entry, deliveryError: error ? `${error.code}: ${error.message}` : '' };
+    chat[index] = { ...entry, [field]: detail };
     this.state.chatEntries = chat;
   }
 

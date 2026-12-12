@@ -233,9 +233,10 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
                         <div className={`pc-message-content break-words [overflow-wrap:anywhere] ${isUser ? 'whitespace-pre-wrap' : ''}`}>
                           {isUser ? entry.message : <SafeMarkdown content={entry.message} />}
                         </div>
-                        {entry.deliveryError !== undefined && (
+                        {(entry.deliveryError !== undefined || entry.analysisError !== undefined) && (
                           <p role="status" className="mt-1 break-words text-amber-300">
-                            {t("Serwer odrzucił pytanie.")}{entry.deliveryError && <> {problemText(entry.deliveryError)}</>}
+                            {entry.deliveryError !== undefined ? t("Serwer odrzucił pytanie.") : t("Błąd odpowiedzi trenera.")}{' '}
+                            {problemText(entry.deliveryError ?? entry.analysisError)}
                           </p>
                         )}
 
