@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createPairCoachServer } from '../../src/server/http';
 import { ModelBudget } from '../../src/server/coach/ModelBudget';
 import { TokenUsageStore } from '../../src/server/coach/TokenUsageStore';
+import { JournalLease } from '../../src/server/runtime-coordinator/JournalLease';
 import { LiveBackend } from '../../src/services/LiveBackend';
 import { httpRunFixture } from '../backend-cutover/http-run-report-fixture';
 import { nativeUsageFixture } from './native-usage-fixture';
@@ -54,6 +55,37 @@ test('durable receipts deduplicate, recover interrupted calls, and accept a late
   assert.equal(new TokenUsageStore(directory,project).snapshot(first).storageError,true);
   assert.equal(fs.readFileSync(result.file,'utf8'),'invalid receipt');
   fs.writeFileSync(result.file,bytes);
+});
+
+test('live token readings include measured receipts waiting for the ledger lock', t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-usage-locked-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const project=randomUUID(), measurement=randomUUID();
+  const store=new TokenUsageStore(directory,project);
+  const budget=new ModelBudget((call, scope)=>store.record(scope!,call));
+  const start=()=>budget.start({provider:'CODEX',model:'test-model',reason:'CHAT'},measurement);
+  const persisted=fs.readFileSync(store.file);
+  const lease=new JournalLease(store.file+'.lock');
+  try {
+    const call=start();
+    call.markStarted();
+    assert.equal(store.snapshot(measurement).session.pending,1);
+    assert.equal(store.snapshot(measurement).storageError,true);
+    call.complete({inputTokens:100,cachedInputTokens:64,outputTokens:7});
+    assert.equal(store.snapshot(measurement).session.pending,0);
+    assert.equal(store.snapshot(measurement).session.totalTokens,107);
+    assert.equal(store.snapshot(measurement).storageError,true);
+    assert.deepEqual(fs.readFileSync(store.file),persisted);
+  } finally { lease.close(); }
+
+  const next=start();
+  next.markStarted();
+  next.complete({inputTokens:20,cachedInputTokens:0,outputTokens:3});
+  const durable=new TokenUsageStore(directory,project).snapshot(measurement);
+  assert.equal(durable.storageError,false);
+  assert.equal(durable.session.calls,2);
+  assert.equal(durable.session.totalTokens,130);
+  assert.deepEqual(store.snapshot(measurement).session,durable.session);
 });
 
 test('PairCoach streams one receipt per real CLI dispatch and restores totals across backend restart', {timeout:30000}, async t=>{

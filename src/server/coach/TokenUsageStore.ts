@@ -128,33 +128,41 @@ export class TokenUsageStore {
 
   record(measurementId: string, call: TokenUsageCall): void {
     this.unwritten.set(call.callId, { ...call, measurementId, owner: this.owner });
+    this.summary = undefined;
     if (this.unwritten.size > 256) {
       this.unwritten.delete(this.unwritten.keys().next().value!);
       this.lostReceipts = true;
     }
-    this.update(state => {
-      let changed = false;
-      for (const entry of this.unwritten.values()) {
-        const known = state.entries.findIndex(previous => previous.callId === entry.callId);
-        if (known === -1) {
-          state.entries.push(entry);
-          changed = true;
-          continue;
-        }
-        const previous = state.entries[known];
-        if (previous.owner !== entry.owner || previous.measurementId !== entry.measurementId || previous.status === 'MEASURED' ||
-            entry.status === 'PENDING' || previous.status === entry.status) continue;
-        state.entries[known] = entry;
-        changed = true;
-      }
-      return changed;
-    });
+    this.update(state => this.applyBufferedReceipts(state.entries));
     if (!this.storageError) this.unwritten.clear();
+  }
+
+  private applyBufferedReceipts(entries: Entry[]): boolean {
+    let changed = false;
+    for (const entry of this.unwritten.values()) {
+      const known = entries.findIndex(previous => previous.callId === entry.callId);
+      if (known === -1) {
+        entries.push(entry);
+        changed = true;
+        continue;
+      }
+      const previous = entries[known];
+      if (previous.owner !== entry.owner || previous.measurementId !== entry.measurementId || previous.status === 'MEASURED' ||
+          entry.status === 'PENDING' || previous.status === entry.status) continue;
+      entries[known] = entry;
+      changed = true;
+    }
+    return changed;
   }
 
   snapshot(measurementId: string): TokenUsageView {
     if (this.summary?.measurementId !== measurementId) {
-      const { entries, revision, startedAt } = this.current;
+      const { revision, startedAt } = this.current;
+      let entries = this.current.entries;
+      if (this.unwritten.size) {
+        entries = [...entries];
+        this.applyBufferedReceipts(entries);
+      }
       const session = entries.filter(entry => entry.measurementId === measurementId);
       this.summary = {
         measurementId, revision, startedAt, session: sum(session), project: sum(entries),
