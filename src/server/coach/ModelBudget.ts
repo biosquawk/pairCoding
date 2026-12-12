@@ -13,10 +13,10 @@ const isTokenCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 function addReported(first?: number, second?: number): number | undefined {
-  const left = isTokenCount(first) ? first : undefined;
-  const right = isTokenCount(second) ? second : undefined;
-  if (left === undefined && right === undefined) return;
-  return (left ?? 0) + (right ?? 0);
+  const parts = [first, second].filter(isTokenCount);
+  if (parts.length < 2) return parts[0];
+  const total = parts[0] + parts[1];
+  return isTokenCount(total) ? total : undefined;
 }
 
 export function geminiTokenUsage(usage: {
@@ -74,7 +74,8 @@ export class ModelBudget {
         if (isTokenCount(usage?.outputTokens)) this.totals.outputTokens += usage.outputTokens;
         const inputTokens = isTokenCount(usage?.inputTokens) ? usage.inputTokens : null;
         const outputTokens = isTokenCount(usage?.outputTokens) ? usage.outputTokens : null;
-        const total = usage?.totalTokens ?? (inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : undefined);
+        const total = isTokenCount(usage?.totalTokens) ? usage.totalTokens :
+          inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : undefined;
         if (isTokenCount(total)) {
           const cachedInputTokens = isTokenCount(usage?.cachedInputTokens) && (inputTokens === null || usage.cachedInputTokens <= inputTokens)
             ? usage.cachedInputTokens : null;

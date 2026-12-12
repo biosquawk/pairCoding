@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { geminiTokenUsage, ModelBudget } from '../../src/server/coach/ModelBudget';
 import { CoachContextTooLarge, MAX_COACH_JSON_BYTES, serializeCoachContext, type CoachContext } from '../../src/server/coach/context';
+import type { TokenUsageCall } from '../../src/shared/token-usage';
 
 const question = { messageId: 'live', author: 'STUDENT' as const, text: 'Which line needs a fix?', createdAt: new Date(0).toISOString() };
 const active = { path: 'main.py', version: 1, content: 'print(1)\n'.repeat(1000) };
@@ -57,6 +58,31 @@ test('telemetry keeps accepting calls and counts only dispatched calls and actua
   assert.deepEqual(budget.snapshot(), {
     calls: 102, inputTokens: 1_099_500, cachedInputTokens: 7000, outputTokens: 1000, unmeasuredAborts: 1,
   });
+});
+
+test('a malformed provider total falls back to safe input and output measurements', () => {
+  const receipts: TokenUsageCall[] = [];
+  const budget = new ModelBudget(call => receipts.push(call));
+  budget.start({provider:'GEMINI',model:'fixture',reason:'CHAT'}).complete(geminiTokenUsage({
+    totalTokenCount:-1, promptTokenCount:90, toolUsePromptTokenCount:10, cachedContentTokenCount:64,
+    candidatesTokenCount:5, thoughtsTokenCount:2,
+  }));
+  assert.deepEqual(receipts.map(call => call.status), ['PENDING', 'MEASURED']);
+  assert.deepEqual(receipts[1].counts, {
+    totalTokens:107, inputTokens:100, cachedInputTokens:64, outputTokens:7, reasoningTokens:2,
+  });
+});
+
+test('aggregated provider parts must stay within safe integer precision', () => {
+  const candidate = geminiTokenUsage({
+    promptTokenCount:Number.MAX_SAFE_INTEGER, toolUsePromptTokenCount:1,
+    candidatesTokenCount:4, thoughtsTokenCount:-1,
+  })!;
+  assert.equal(candidate.inputTokens, undefined);
+  assert.equal(candidate.outputTokens, 4);
+  const missing = geminiTokenUsage({cachedContentTokenCount:0})!;
+  assert.equal(missing.inputTokens, undefined);
+  assert.equal(missing.outputTokens, undefined);
 });
 
 test('low-priority metadata is trimmed before recent chat and source, and editor payload has small fixed windows', () => {
