@@ -82,7 +82,7 @@ type Draft = { content: string; baseVersion: number };
 type SaveScope = { projectId: string; sessionId: string; generation: number; controlEpoch: number };
 type Flight = { messageId: string; content: string; scope: SaveScope; baseVersion: number; baseWorkspaceVersion: number;
   timer: ReturnType<typeof setTimeout> };
-type Save = { draft: Draft; flight?: Flight; timer?: ReturnType<typeof setTimeout>; conflict: boolean; pasted?: boolean };
+type Save = { draft: Draft; flight?: Flight; timer?: ReturnType<typeof setTimeout>; conflict: boolean; pasted?: boolean; recovering?: boolean };
 
 type SaveAckDecision = { kind: 'PRESERVE' } | { kind: 'READ_BACK' } |
   { kind: 'RECOVER_EPOCH'; scope: SaveScope; previous: Wire.Document } |
@@ -468,7 +468,7 @@ export class LiveBackend {
     if (this.recoveryKey && this.saves.size) {
       for (const save of this.saves.values()) {
         clearTimeout(save.timer); clearTimeout(save.flight?.timer);
-        save.timer = undefined; save.flight = undefined;
+        save.timer = undefined; save.flight = undefined; save.recovering = true;
       }
       this.persist();
       this.inactiveDrafts.set(this.recoveryKey, this.saves);
@@ -483,7 +483,7 @@ export class LiveBackend {
       if (!stored) return;
       for (const [path, value] of Object.entries(JSON.parse(stored) as Record<string, Draft>)) {
         if (!this.saves.has(path) && value && typeof value.content === 'string' && Number.isInteger(value.baseVersion) && value.baseVersion >= 1)
-          this.saves.set(path, { draft: value, conflict: false });
+          this.saves.set(path, { draft: value, conflict: false, recovering: true });
       }
     } catch { this.state.storageError = 'Nie można odczytać zapisanego draftu. Magazyn przeglądarki wymaga sprawdzenia.'; }
   }
@@ -1202,7 +1202,7 @@ export class LiveBackend {
     if (!save || !doc || !project || save.flight || save.conflict || !this.synced || this.vetoPending || this.session?.writeOwner !== 'STUDENT') return;
     clearTimeout(save.timer); save.timer = undefined;
     const messageId = id();
-    const editKind = save.pasted ? 'PASTE' : 'TYPING';
+    const editKind = save.recovering ? 'RECOVERY' : save.pasted ? 'PASTE' : 'TYPING';
     save.flight = { messageId, content: save.draft.content, scope: this.saveScope()!, baseVersion: doc.version,
       baseWorkspaceVersion: project.workspaceVersion, timer: setTimeout(() => {
       this.fail(new Error('Brak ACK zapisu. Draft zachowany; sprawdzam stan serwera.')); this.resync();
@@ -1317,6 +1317,8 @@ export class LiveBackend {
         const entry = project.files.find(file => file.path === path);
         if (entry) entry.version = decision.document.version;
         save.draft.baseVersion = decision.document.version;
+        // Only a verified commit makes older recovered comments part of the baseline.
+        save.recovering = false;
         if (!decision.keepDraft) this.saves.delete(path);
         else if (this.preparing) this.flushFile(path);
         else this.schedule(path);
