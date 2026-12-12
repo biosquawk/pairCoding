@@ -114,7 +114,14 @@ async function fixture(t: TestContext, withTrainingProject = false) {
       body: JSON.stringify({ requestId: crypto.randomUUID(), clientId: 'cache-tab', rootPath, settings }) });
     assert.equal(response.status, 201, await response.text());
   };
-  return { app, client, root, other, requests, frames, hold, posts, lists, ids, actual, finished, cached, finish,
+  const setModelOnServer = async (tier: 'luna' | 'terra') => {
+    const response = await fetch(baseUrl + '/api/durable-project/coach-model-tier', {method:'POST',
+      headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
+      body:JSON.stringify({requestId:crypto.randomUUID(),clientId:'cache-tab',projectId:client.getState().durableProject?.id,
+        sessionId:app.session.state.sessionId,tier})});
+    assert.equal(response.status, 200, await response.text());
+  };
+  return { app, client, root, other, requests, frames, hold, posts, lists, ids, actual, finished, cached, finish, setModelOnServer,
     openOnServer, holdSaves: () => heldSaveSessions.add(app.session.state.sessionId) };
 }
 
@@ -316,6 +323,21 @@ test('REAL lost coach model response is confirmed through a read without another
   assert.equal(f.client.getState().durableProject?.coachModelTier, 'luna');
   assert.equal(f.client.getState().coachModelPending, false);
   assert.equal(f.client.getState().projectError, null);
+});
+
+test('REAL an older model confirmation cannot restore a replaced model in the UI', {timeout: 15000}, async t => {
+  const f = await fixture(t, true);
+  const held = f.hold('/api/durable-project/coach-model-tier');
+  const changing = f.client.setCoachModelTier('luna');
+  await held.arrived.promise;
+  await until(() => f.client.getState().coachModelTier === 'luna', 'first model acknowledged through WebSocket');
+  await f.setModelOnServer('terra');
+  await until(() => f.client.getState().coachModelTier === 'terra', 'newer model acknowledged through WebSocket');
+  held.release.resolve();
+  assert.equal(await changing, false);
+  assert.equal(f.client.getState().coachModelTier, 'terra');
+  assert.equal(f.client.getState().durableProject?.coachModelTier, 'terra');
+  assert.equal(f.app.session.state.coachModelTier, 'terra');
 });
 
 test('REAL delayed language response leaves the current exercise selected', { timeout: 15000 }, async t => {
