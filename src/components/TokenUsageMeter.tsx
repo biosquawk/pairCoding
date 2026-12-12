@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { memo, useId } from 'react';
 import { estimateTokenCredits, type TokenCounts, type TokenUsageReason, type TokenUsageTotals, type TokenUsageView } from '../shared/token-usage';
 import { t } from '../i18n';
 
@@ -41,7 +41,7 @@ function sessionTokenCounts(usage: TokenUsageView | undefined, emptyProject: boo
   };
 }
 
-export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offline, receivedAt }: {
+export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offline, receivedAt }: {
   usage?: TokenUsageView; locale: 'pl' | 'en'; projectName?: string; exerciseOpen: boolean; offline: boolean; receivedAt?: number;
 }) {
   const panel = useId();
@@ -72,16 +72,8 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
       ' · '+t('świeże wejście', {}, locale)+' '+format(uncached)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens)+
       ' · '+text('w tym rozumowanie', 'including reasoning')+' '+format(counts.reasoningTokens ?? null);
   }
-  return <>
-    <button type="button" id="session-token-meter" popoverTarget={panel}
-      aria-label={[label+' '+caption(number), status, unmeasured].filter(Boolean).join(', ')}
-      className="shrink-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs tabular-nums hover:border-zinc-400">
-      <span className="hidden text-zinc-400 sm:inline">{label}</span><span className="text-zinc-400 sm:hidden">{text('Tokeny', 'Tokens')}</span>{' '}
-      <strong className="hidden lg:inline">{caption(number)}</strong><strong className="lg:hidden">{caption(compact)}</strong>
-      {(status || unmeasured) && <span className={lastReading ? 'ml-1.5 text-amber-300' :
-        'ml-1.5 hidden text-amber-300 sm:inline'}>{status || unmeasured}</span>}
-    </button>
-    <section id={panel} popover="auto" aria-label={label}
+  function renderDetails() {
+    return <section id={panel} popover="auto" aria-label={label}
       className="fixed top-12 right-3 bottom-auto left-auto m-0 w-96 max-w-[calc(100vw-1.5rem)] max-h-[75vh] overflow-y-auto whitespace-normal rounded-md border border-zinc-700 bg-zinc-950 p-3 text-xs text-zinc-100 shadow-xl">
       {projectName && <h2 className="font-semibold break-words">{projectName}</h2>}
       {usage && <p className="text-zinc-400">{text('Pomiar od', 'Tracking since')} {time.format(new Date(usage.startedAt))}</p>}
@@ -121,6 +113,17 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
           </ol>
         </div>}
       </div>}
-    </section>
+    </section>;
+  }
+  return <>
+    <button type="button" id="session-token-meter" popoverTarget={panel}
+      aria-label={[label+' '+caption(number), status, unmeasured].filter(Boolean).join(', ')}
+      className="shrink-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs tabular-nums hover:border-zinc-400">
+      <span className="hidden text-zinc-400 sm:inline">{label}</span><span className="text-zinc-400 sm:hidden">{text('Tokeny', 'Tokens')}</span>{' '}
+      <strong className="hidden lg:inline">{caption(number)}</strong><strong className="lg:hidden">{caption(compact)}</strong>
+      {(status || unmeasured) && <span className={lastReading ? 'ml-1.5 text-amber-300' :
+        'ml-1.5 hidden text-amber-300 sm:inline'}>{status || unmeasured}</span>}
+    </button>
+    {renderDetails()}
   </>;
-}
+});
