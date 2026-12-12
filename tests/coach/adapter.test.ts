@@ -9,6 +9,7 @@ import { SessionController } from '../../src/server/SessionController';
 import { WriteGate } from '../../src/server/WriteGate';
 import { CoachAdapter, passiveEditWaitMs, PASSIVE_EDIT_INTERVAL_MS, type CoachOptions } from '../../src/server/CoachAdapter';
 import { LocalFallbackProvider } from '../../src/server/coach/provider';
+import { CodexFailure } from '../../src/server/coach/CodexProvider';
 import type { CoachProvider } from '../../src/server/CoachAdapter';
 import type { CoachContext } from '../../src/server/coach/context';
 import type { ChatEntry, CoachDecision, Run, TextEdit } from '../../src/shared/protocol';
@@ -1085,6 +1086,32 @@ for (const showPointer of [false, true]) test(`WARNING with a code range always 
   assert.ok(pointer);assert.equal(pointer.payload.id,hint.payload.id);assert.deepEqual(pointer.payload.range,hint.payload.range);
   assert.equal(f.session.getSession().writeOwner,'STUDENT');
   f.studentWrite('changed\n');assert.equal(f.events.filter(e=>e.type==='COACH_POINTER').at(-1)!.payload.clear,true);
+});
+
+test('a provider failure can report in the captured language without rereading exercise context', async t => {
+  const f = fixture(t, new LocalFallbackProvider());
+  f.adapter.close();
+  let contextReads = 0;
+  const adapter = new CoachAdapter({
+    workspace: f.workspace, session: f.session, gate: f.gate,
+    emit: (type, payload) => f.events.push({ type, payload }), onProposal() {},
+    contextExtras: () => {
+      if (++contextReads > 1) throw Error('Exercise context changed after the provider started');
+      return { locale: 'en' };
+    },
+    provider: { name: 'failed CLI', mode: 'CODEX', async decide() {
+      throw new CodexFailure('COACH_CODEX_TIMEOUT');
+    } },
+  });
+  t.after(() => adapter.close());
+  adapter.trigger('CHAT', chat('failed-call'));
+  await until(() => f.events.some(event => event.type === 'ERROR'));
+  const errors = f.events.filter(event => event.type === 'ERROR');
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].payload.code, 'COACH_CODEX_TIMEOUT');
+  assert.match(errors[0].payload.message, /Codex timed out/);
+  assert.equal(f.session.state.aiStatus, 'FAILED');
+  assert.equal(contextReads, 1);
 });
 
 test('provider failure remains visible after edits and muted retry; explicit chat can recover', async t => {

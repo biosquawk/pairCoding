@@ -595,7 +595,17 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         },generate:reportGenerator(modelBudget),locale:()=>locale});
       }
       boundCoach=options.enableCoach ? (options.coachFactory?.(boundContext) ??
-        new CoachAdapter({...boundContext,provider:options.coachProvider ?? defaultCoachProvider(desk ? key=>desk.nativeSession(key) : undefined, modelBudget),restoredMessages:desk?.snapshot().chat,contextExtras:()=>({locale, ...(desk ? {durableProject:desk.coachContext(),sprint:sprintContext(learningPack(),desk.snapshot().sprint,boundWorkspace.workspaceVersion)} : {})}),sensitiveValues,editorRequestDebounceMs:1200})) : undefined;
+        new CoachAdapter({
+          ...boundContext,
+          provider: options.coachProvider ?? defaultCoachProvider(desk ? key => desk.nativeSession(key) : undefined, modelBudget),
+          restoredMessages: desk?.snapshot().chat,
+          locale: () => locale,
+          contextExtras: desk ? () => ({
+            durableProject: desk.coachContext(),
+            sprint: sprintContext(learningPack(), desk.snapshot().sprint, boundWorkspace.workspaceVersion),
+          }) : undefined,
+          sensitiveValues, editorRequestDebounceMs: 1200,
+        })) : undefined;
       on(boundWorkspace,'external',(payload:unknown)=>{
         // The built-in adapter observes the workspace itself. Custom coaches
         // still need the composition to revoke their outstanding work.

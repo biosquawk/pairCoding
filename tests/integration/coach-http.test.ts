@@ -323,8 +323,8 @@ test('G2 default factory exact token redaction and explicit local fallback prese
   assert.equal(JSON.stringify(contexts).includes(f.token),false);assert(JSON.stringify(contexts).includes('[REDACTED]'));
   const fallback=await fixture(t,new LocalFallbackProvider());
   await fallback.chat('No AI configured');
-  assert(fallback.initialSnapshot.payload.chat.some((entry:any)=>entry.text.includes('brak GEMINI_API_KEY')) ||
-    fallback.peer.frames.some(m=>m.type==='CHAT_REPLY'&&m.payload.text.includes('brak GEMINI_API_KEY')),
+  assert(fallback.initialSnapshot.payload.chat.some((entry:any)=>entry.text.includes('Sprawdź konfigurację dostawcy')) ||
+    fallback.peer.frames.some(m=>m.type==='CHAT_REPLY'&&m.payload.text.includes('Sprawdź konfigurację dostawcy')),
     'Fallback reason is delivered as an actual WS event or retained initial session chat');
   assert.equal(fallback.app.session.getSession().aiStatus,'OFF');await fallback.write('manual work with fallback\n');
   f.peer.assertProtocol();fallback.peer.assertProtocol();

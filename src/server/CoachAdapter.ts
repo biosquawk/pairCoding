@@ -36,6 +36,7 @@ export interface CoachOptions {
   sensitiveValues?: readonly string[];
   restoredMessages?: readonly ChatEntry[];
   editorRequestDebounceMs?: number;
+  locale?: () => NonNullable<CoachContext['locale']>;
   contextExtras?: () => Pick<CoachContext, 'locale'|'durableProject'|'sprint'>;
 }
 type Ready = { requestId: string; workspaceVersion: number; ready: boolean };
@@ -203,7 +204,7 @@ export class CoachAdapter {
       if (!this.fallbackAnnounced) {
         this.fallbackAnnounced = true;
         this.options.emit('CHAT_REPLY', { replyTo: message?.messageId ?? null,
-          text: this.options.contextExtras?.().locale === 'en'
+          text: this.options.locale?.() === 'en'
             ? 'The AI coach is off. Check the provider configuration in PairCoach. You can continue editing.'
             : 'Trener AI jest wyłączony. Sprawdź konfigurację dostawcy w PairCoach. Możesz dalej edytować pliki.' });
       }
@@ -300,10 +301,10 @@ export class CoachAdapter {
     while (this.fingerprints.size > 200) this.fingerprints.delete(this.fingerprints.values().next().value!);
   }
 
-  private reportAnalysisFailure(error: unknown, pending: Pending, capturing: boolean): void {
+  private reportAnalysisFailure(error: unknown, pending: Pending, capturing: boolean, locale: NonNullable<CoachContext['locale']>): void {
     // Provider error bodies can include private request content or keys.
     if (error instanceof CoachContextTooLarge) {
-      const text = this.options.contextExtras?.().locale === 'en'
+      const text = locale === 'en'
         ? 'The coach request is too large. Shorten it or narrow the file context.'
         : 'Żądanie do trenera jest za duże. Skróć je lub zawęź kontekst plików.';
       if (pending.message) this.replyToChat(text, pending);
@@ -313,7 +314,7 @@ export class CoachAdapter {
     if (error instanceof CodexFailure) {
       this.failStatus('PROVIDER_FAILURE', error.diagnostic);
       const code = error.diagnostic.code;
-      const message = localizeDiagnostic(code, this.options.contextExtras?.().locale ?? 'pl');
+      const message = localizeDiagnostic(code, locale);
       this.error(code, message.startsWith(code + ': ') ? message.slice(code.length + 2) : message);
       return;
     }
@@ -355,10 +356,13 @@ export class CoachAdapter {
     this.active = true;
     this.activeRequest = pending;
     this.setStatus('THINKING');
+    let locale = this.options.locale?.() ?? 'pl';
     const expireAnalysis = () => {
       controller.abort();
       this.failStatus('ANALYSIS_TIMEOUT', { code: 'COACH_CODEX_TIMEOUT' });
-      this.error('COACH_ANALYSIS_TIMEOUT', 'Przekroczono limit 30 s analizy trenera. Edytor pozostaje dostępny.');
+      this.error('COACH_ANALYSIS_TIMEOUT', locale === 'en'
+        ? 'The coach reached its 30-second analysis limit. You can continue editing.'
+        : 'Przekroczono limit 30 s analizy trenera. Edytor pozostaje dostępny.');
     };
     let analysisTimeout = setTimeout(expireAnalysis, 30000);
     this.analysisTimer = analysisTimeout;
@@ -373,6 +377,7 @@ export class CoachAdapter {
       // Legacy callers still build synchronously here, inside this guarded lifecycle.
       const read = this.contextReader(generation, controller.signal, pending);
       const context = this.options.readContext ? await this.options.readContext(read, controller.signal) : read();
+      locale = context.locale ?? locale;
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) :
           !this.fresh(context, generation, controller.signal)) return;
       if (!this.attachRequest(context, pending)) return;
@@ -411,7 +416,7 @@ export class CoachAdapter {
       this.rememberCompletedTurn(context, pending, fingerprint, controller.signal);
     } catch (error) {
       if (!controller.signal.aborted && generation === this.generation && !this.closed && this.options.canAnalyze?.() !== false)
-        this.reportAnalysisFailure(error, pending, capturing);
+        this.reportAnalysisFailure(error, pending, capturing, locale);
     } finally {
       clearTimeout(analysisTimeout);
       if (this.analysisTimer === analysisTimeout) this.analysisTimer = null;
@@ -436,8 +441,10 @@ export class CoachAdapter {
       if (generation !== this.generation || !(explicit ? this.canDiscuss() : this.allowed()) ||
           epoch !== this.options.session.getSession().controlEpoch || !explicit && version !== this.options.workspace.workspaceVersion)
         throw new Error('COACH_CONTEXT_REVOKED');
+      const locale = this.options.locale?.();
       const context={...buildContext(this.options.workspace, this.options.session.getSession(), this.messages,
-        this.lastRun, this.interventions, this.sensitive, this.options.session.getEditorView(), pending.editorRequest), ...this.options.contextExtras?.()};
+        this.lastRun, this.interventions, this.sensitive, this.options.session.getEditorView(), pending.editorRequest),
+        ...(locale && {locale}), ...this.options.contextExtras?.()};
       if(context.sprint)context.allowedEvidenceIds=[...new Set([...(context.allowedEvidenceIds??[]),...context.sprint.sources.map(s=>s.id)])];
       return context;
     };
