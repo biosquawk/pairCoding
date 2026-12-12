@@ -56,6 +56,7 @@ const compactMute = object({ kind: { const: 'MUTE' }, durationSeconds: nullable(
 const compactProposal = object({ kind: { const: 'PROPOSE' }, proposalKind: choices('RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'),
   text: str(600), snapshotIndex: nullable(integer(0)) });
 const compactAjv = new Ajv2020({ strict: true });
+const compactValidators = new Map<string, ReturnType<typeof compactAjv.compile>>();
 
 type LinePatch = { startLine: number; deleteLines: number; insertText: string };
 
@@ -112,7 +113,14 @@ export function codexDecisionContract(context: Readonly<CoachContext>) {
     }
   }
   const schema = { oneOf: branches };
-  const validateCompact = compactAjv.compile<any>(schema);
+  // The variants contain only fixed schema branches. Cache their validator
+  // while keeping the evidence, document and action checks scoped to this turn.
+  const key = JSON.stringify(schema);
+  let validateCompact = compactValidators.get(key);
+  if (!validateCompact) {
+    validateCompact = compactAjv.compile(schema);
+    compactValidators.set(key, validateCompact);
+  }
   return { schema, parse(value: any): CoachDecision {
     if (!validateCompact(value)) throw Error('COACH_INVALID_COMPACT_DECISION');
     if (value.kind === 'HINT') {

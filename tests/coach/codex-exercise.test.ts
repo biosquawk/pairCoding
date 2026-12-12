@@ -78,6 +78,17 @@ test('a bounded numbered view retains the raw active document when it covers onl
   assert.deepEqual((turn as {documents?:object[]}).documents, edit.documents);
 });
 
+test('identical compact schemas still bind hints to the evidence of each turn', () => {
+  const decision = { kind: 'HINT', text: 'Consider the previous result.', evidenceIndices: [0] };
+  const first = codexDecisionContract({ ...context, allowedEvidenceIds: ['first'] });
+  const second = codexDecisionContract({ ...context, allowedEvidenceIds: ['second'] });
+  assert.deepEqual(first.schema, second.schema);
+  assert.deepEqual(first.parse(decision), { kind: 'HINT', text: decision.text, severity: 'NEUTRAL', path: null,
+    documentVersion: null, range: null, showPointer: false, evidenceIds: ['first'] });
+  assert.deepEqual(second.parse(decision), { ...first.parse(decision), evidenceIds: ['second'] });
+  assert.throws(() => codexDecisionContract(context).parse(decision), /COACH_INVALID_EVIDENCE/);
+});
+
 test('line patches insert and delete at document boundaries, including a UTF-16 end column', () => {
   const source = 'first\n😀last';
   const ctx = { ...context, documents: [{ path: 'main.py', version: 1, content: source }] };
