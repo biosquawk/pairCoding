@@ -950,50 +950,11 @@ export class LiveBackend {
         break;
       case 'ACK':
         this.ack(message.payload,message.messageId,message.sessionId,validateV2WireShape('ServerMessage',message));break;
-      case 'CONTROL_PREPARE':
-        this.wiring.invalidate('CONTROL_PREPARE');
-        if (!this.synced || this.vetoPending || this.savesHasConflict()) { this.send('CONTROL_READY', { requestId: message.payload.requestId, workspaceVersion: this.state.workspaceVersion, ready: false }); break; }
-        this.preparing = message.payload.requestId; this.prepareLoaded = false; this.readySent = false;
-        this.saves.forEach((_, path) => this.flushFile(path));
-        if (this.documents.has(message.payload.path)) { this.prepareLoaded = true; this.ready(); }
-        else {
-          const requestId = message.payload.requestId;
-          void this.loadFile(message.payload.path).then(() => { if (this.preparing === requestId) { this.prepareLoaded = true; this.ready(); } }).catch(error => { this.fail(error); if (this.preparing === requestId) { this.send('CONTROL_READY', { requestId, workspaceVersion: this.state.workspaceVersion, ready: false }); this.preparing = null; this.publish(); } });
-        }
-        break;
-      case 'CONTROL_STATE': {
-        if (!this.session || message.payload.controlEpoch < this.session.controlEpoch) break;
-        const changed=this.preparing!==null||this.vetoPending!==null||this.vetoCutoff!==null||this.pendingSteps.size>0||
-          this.session.controlEpoch!==message.payload.controlEpoch||this.session.writeOwner!==message.payload.writeOwner||
-          this.session.coachMode!==message.payload.coachMode||this.session.interventionId!==message.payload.interventionId||
-          this.session.cooldownAfterVeto!==message.payload.cooldownAfterVeto;
-        if(changed)this.wiring.sourceChanged();
-        this.session = { ...this.session, ...message.payload };
-        this.preparing = null;
-        if(changed)this.wiring.authoritativeState(message.payload.controlEpoch);
-        this.state.controlEpoch = message.payload.controlEpoch; this.state.coachMode = message.payload.coachMode;
-        // Student CONTROL_STATE acknowledges the cutoff, not permission to overwrite a draft.
-        if (message.payload.writeOwner === 'STUDENT') { this.pendingSteps.clear(); this.saves.forEach((_, path) => this.schedule(path)); }
-        break;
-      }
+      case 'CONTROL_PREPARE': this.prepareControl(message.payload); break;
+      case 'CONTROL_STATE': this.applyControlState(message.payload); break;
       case 'COACH_STEP_EDIT': void this.coachStep(message.payload); break;
       case 'SESSION_STATE': this.sessionState(message.payload); void this.reconcileFinish(); break;
-      case 'EXTERNAL_FILE_SYNC': {
-        this.maintenanceSourceRevision++;
-        this.wiring.sourceChanged();
-        const p = message.payload; this.state.workspaceVersion = p.workspaceVersion;
-        if(p.operation==='DELETED'||p.operation==='CREATED')this.wiring.fileOperation(p.operation==='DELETED'?'DELETE':'CREATE',p.path);
-        if (this.editorView?.path === p.path) this.invalidateEditorView();
-        if (this.project) {
-          this.project.workspaceVersion = p.workspaceVersion;
-          this.project.files = this.project.files.filter(f => f.path !== p.path);
-          if (p.operation !== 'DELETED') this.project.files.push({ path: p.path, kind: 'FILE', version: p.version });
-          if (p.document) this.installDocument(p.document, true, false, p.historyAction);
-          else if (this.saves.has(p.path)) { const s = this.saves.get(p.path)!; s.conflict = true; this.documents.delete(p.path); this.state.fileConflict = { path: p.path, diskContent: '', localDraftContent: s.draft.content, diskDeleted: true }; this.projectState(this.project); }
-          else { this.documents.delete(p.path); this.projectState(this.project); }
-        }
-        this.state.activePointer = null; this.state.activeHintBubble = null; break;
-      }
+      case 'EXTERNAL_FILE_SYNC': this.applyExternalFileSync(message.payload); break;
       case 'COACH_POINTER': this.applyCoachPointer(message.payload); break;
       case 'COACH_HINT_BUBBLE': this.applyCoachHint(message.payload); break;
       case 'ACTION_PROPOSAL': this.applyCoachProposal(message.payload); break;
@@ -1019,6 +980,89 @@ export class LiveBackend {
     }
     this.publish();
   }
+
+  private prepareControl({ requestId, path }: ServerPayloads['CONTROL_PREPARE']) {
+    this.wiring.invalidate('CONTROL_PREPARE');
+    if (!this.synced || this.vetoPending || this.savesHasConflict()) {
+      this.send('CONTROL_READY', { requestId, workspaceVersion: this.state.workspaceVersion, ready: false });
+      return;
+    }
+
+    this.preparing = requestId;
+    this.prepareLoaded = false;
+    this.readySent = false;
+    this.saves.forEach((_, savePath) => this.flushFile(savePath));
+    if (this.documents.has(path)) {
+      this.prepareLoaded = true;
+      this.ready();
+      return;
+    }
+
+    void this.loadFile(path).then(() => {
+      if (this.preparing !== requestId) return;
+      this.prepareLoaded = true;
+      this.ready();
+    }).catch(error => {
+      this.fail(error);
+      if (this.preparing !== requestId) return;
+      this.send('CONTROL_READY', { requestId, workspaceVersion: this.state.workspaceVersion, ready: false });
+      this.preparing = null;
+      this.publish();
+    });
+  }
+
+  private applyControlState(state: ServerPayloads['CONTROL_STATE']) {
+    const session = this.session;
+    if (!session || state.controlEpoch < session.controlEpoch) return;
+
+    const changed = this.preparing !== null || this.vetoPending !== null || this.vetoCutoff !== null ||
+      this.pendingSteps.size > 0 || session.controlEpoch !== state.controlEpoch ||
+      session.writeOwner !== state.writeOwner || session.coachMode !== state.coachMode ||
+      session.interventionId !== state.interventionId || session.cooldownAfterVeto !== state.cooldownAfterVeto;
+    if (changed) this.wiring.sourceChanged();
+    this.session = { ...session, ...state };
+    this.preparing = null;
+    if (changed) this.wiring.authoritativeState(state.controlEpoch);
+    this.state.controlEpoch = state.controlEpoch;
+    this.state.coachMode = state.coachMode;
+
+    // Resuming student authority acknowledges the cutoff while autosave still owns draft reconciliation.
+    if (state.writeOwner === 'STUDENT') {
+      this.pendingSteps.clear();
+      this.saves.forEach((_, path) => this.schedule(path));
+    }
+  }
+
+  private applyExternalFileSync(update: ServerPayloads['EXTERNAL_FILE_SYNC']) {
+    const { path, operation, workspaceVersion, version, document, historyAction } = update;
+    this.maintenanceSourceRevision++;
+    this.wiring.sourceChanged();
+    this.state.workspaceVersion = workspaceVersion;
+    if (operation === 'DELETED' || operation === 'CREATED') {
+      this.wiring.fileOperation(operation === 'DELETED' ? 'DELETE' : 'CREATE', path);
+    }
+    if (this.editorView?.path === path) this.invalidateEditorView();
+
+    if (this.project) {
+      this.project.workspaceVersion = workspaceVersion;
+      this.project.files = this.project.files.filter(file => file.path !== path);
+      if (operation !== 'DELETED') this.project.files.push({ path, kind: 'FILE', version });
+      if (document) {
+        this.installDocument(document, true, false, historyAction);
+      } else {
+        const save = this.saves.get(path);
+        if (save) {
+          save.conflict = true;
+          this.state.fileConflict = { path, diskContent: '', localDraftContent: save.draft.content, diskDeleted: true };
+        }
+        this.documents.delete(path);
+        this.projectState(this.project);
+      }
+    }
+    this.state.activePointer = null;
+    this.state.activeHintBubble = null;
+  }
+
   private hasLiveCoachAnchor(path: string, version: number | null): boolean {
     return this.documents.get(path)?.version === version && !this.saves.has(path);
   }
