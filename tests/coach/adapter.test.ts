@@ -369,6 +369,38 @@ test('a clock correction between edit steps does not revoke a current coach plan
   assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'xxa\n');
 });
 
+for (const acknowledge of [true, false]) test(`switching files after one editor edit preserves the saved step (ACK ${acknowledge})`, async t => {
+  let calls = 0;
+  const f = fixture(t, {name:'explicit editor plan',mode:'CODEX',async decide(context) {
+    calls++;
+    return plan(context);
+  }});
+  f.controls.autoRender = false;
+  f.session.state.activeFilePath = 'main.py';
+  const source = 'a\n# popraw tę metodę\n';
+  f.adapter.savedEdit(f.studentWrite(source), 'a\n');
+  const steps = () => f.events.filter(event => event.type === 'COACH_STEP_EDIT');
+  await until(() => steps().length === 1);
+  const first = steps()[0].payload;
+  const other = f.workspace.getDocument('review.md');
+  f.session.setEditorView('test-client', f.session.state.sessionId, {
+    path: other.path, documentVersion: other.version, cursor: null, selection: null,
+  });
+  if (acknowledge) f.adapter.stepRendered({stepId:first.stepId,interventionId:first.interventionId,documentVersion:first.version});
+
+  await until(() => f.session.state.writeOwner === 'STUDENT', 3000);
+  assert.equal(steps().length, 1);
+  assert.equal(calls, 1);
+  assert.equal(readFileSync(join(f.root,'main.py'),'utf8'), 'x' + source);
+  assert.equal(readFileSync(join(f.root,other.path),'utf8'), other.content);
+  assert.equal(f.session.state.aiStatus, 'READY');
+  assert.ok(!f.events.some(event => event.type === 'ERROR'));
+  const replies = f.events.filter(event => event.type === 'CHAT_REPLY');
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].payload.source, 'EDITOR_REQUEST');
+  assert.match(replies[0].payload.text, /Zapisano 1 z 2 kroków edycji/);
+});
+
 test('a single save with identical requests writes at the selected committed comment', async t => {
   const lines: number[] = [];
   const suggestion = 'Zapisuje wynik ostatniego kroku.';
