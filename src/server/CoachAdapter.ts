@@ -515,16 +515,8 @@ export class CoachAdapter {
         return;
       }
       if (decision.kind === 'EDIT') {
-        if (request.intent !== 'EDIT' || decision.path !== request.path || decision.documentVersion !== request.documentVersion ||
-            decision.workspaceVersion !== context.workspaceVersion)
-          throw new CoachResponseRejected('EDITOR_SCOPE');
-        if (!mayWrite) {
-          if (stale || workspace.workspaceVersion !== context.workspaceVersion) this.offerStaleEditorPlan(decision, pending, context);
-          return;
-        }
-        await this.executePlan(decision, context, generation, signal, request, rejected => {
-          if (this.canDeliverChat(context, generation, signal)) this.offerStaleEditorPlan(decision, pending, context, rejected);
-        });
+        await this.applyExplicitEditorPlan(decision, context, pending, generation, signal, mayWrite,
+          stale || workspace.workspaceVersion !== context.workspaceVersion);
         return;
       }
       if ((decision.kind !== 'REPLY' && decision.kind !== 'HINT') || !decision.text.trim())
@@ -538,6 +530,20 @@ export class CoachAdapter {
     } finally {
       if (this.editorRequest === pending.editorRequest && generation === this.generation) this.editorRequest = undefined;
     }
+  }
+
+  private async applyExplicitEditorPlan(decision: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext,
+      pending: Pending, generation: number, signal: AbortSignal, mayWrite: boolean, stale: boolean): Promise<void> {
+    const request = context.editorRequest!;
+    if (request.intent !== 'EDIT' || decision.path !== request.path || decision.documentVersion !== request.documentVersion ||
+        decision.workspaceVersion !== context.workspaceVersion) throw new CoachResponseRejected('EDITOR_SCOPE');
+    if (!mayWrite) {
+      if (stale) this.offerStaleEditorPlan(decision, pending, context);
+      return;
+    }
+    await this.executePlan(decision, context, generation, signal, request, rejected => {
+      if (this.canDeliverChat(context, generation, signal)) this.offerStaleEditorPlan(decision, pending, context, rejected);
+    });
   }
 
   private async applyEditorCommentReply(text: string, context: CoachContext, pending: Pending, generation: number,
