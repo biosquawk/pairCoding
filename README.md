@@ -104,8 +104,8 @@ Trener sieciowy uruchamia się po pytaniu na czacie lub po zapisaniu prośby
 w komentarzu w edytorze. Odzyskanie zapisanego draftu, zwykła edycja, Run/Test
 i zegar działają lokalnie. IDE wysyła ograniczony kontekst projektu. Przy
 wznowieniu Codex wykorzystuje historię wątku, a PairCoach przekazuje zmiany
-kontekstu. Po 10 minutach od ostatniego zmierzonego wywołania następna prośba
-otwiera nowy wątek. Zapisany identyfikator z końcówką zakresu `:latest` służy
+kontekstu. Zmiana modelu lub 10 minut od ostatniego zmierzonego wywołania
+oznaczają nowy wątek przy następnej prośbie. Zapisany identyfikator z końcówką zakresu `:latest` służy
 do ręcznego wznowienia ostatniej zakończonej tury w terminalu.
 
 Licznik obok zegara pokazuje świeże tokeny wejściowe razem z wyjściowymi oraz
@@ -240,7 +240,7 @@ Plik [paircoach.config.json](paircoach.config.json) w katalogu aplikacji:
 
 Wybór **Luna** w projekcie używa `gpt-6-luna`. W trybie **Auto** trener wybiera Lunę do krótkich próśb o komentarz, `gpt-6.1-terra` do zwykłej rozmowy i `gpt-6.1-sol` do trudniejszych zadań, takich jak diagnoza nieudanego uruchomienia. Zwykła rozmowa używa poziomu `low`, a trudniejsze pytania i raport używają `medium`.
 
-Trener trwałego projektu zapisuje ID sesji i wznawia ją przy kolejnych pytaniach. Raport używa odrębnego `codex exec --ephemeral`. Obie ścieżki korzystają z logowania ChatGPT w lokalnym Codex CLI bez dodatkowego klucza API. Aplikacja jawnie wyłącza ComputerUse (`features.computer_use=false`).
+Trener trwałego projektu zapisuje ID wątku i model. Może wznowić ten wątek przy kolejnym pytaniu skierowanym do tego samego modelu. Raport używa odrębnego `codex exec --ephemeral`. Obie ścieżki korzystają z logowania ChatGPT w lokalnym Codex CLI bez dodatkowego klucza API. Aplikacja jawnie wyłącza ComputerUse (`features.computer_use=false`).
 
 Po zmianie pliku zrestartuj serwer. `PAIRCOACH_CONFIG` może wskazać inny plik JSON pełną ścieżką. `PAIRCOACH_CODEX_MODEL` wymusza dokładny model także przy zapisanym wyborze w projekcie. `PAIRCOACH_CODEX_REASONING_EFFORT` wymusza poziom rozumowania zarówno trenera, jak i raportu. PairCoach przekazuje te ustawienia jawnie. Błędna konfiguracja wyłącza dostawcę z komunikatem diagnostycznym.
 

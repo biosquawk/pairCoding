@@ -77,6 +77,7 @@ export class CodexFailure extends Error {
 
 type ExerciseThread = {
   id?: string;
+  model: string;
   context?: ExerciseContext;
   turns: number;
   inputTokens: number;
@@ -142,19 +143,27 @@ export class CodexCoachProvider implements CoachProvider {
       return true;
     } catch { return false; }
   }
+
+  private previousExerciseThread(model: string, native?: NativeCoachSession): ExerciseThread | undefined {
+    if (this.exerciseThread) return this.exerciseThread.model === model ? this.exerciseThread : undefined;
+    const saved = native?.restoreExercise?.();
+    // Older checkpoints are readable, but carry no record of the model that received their context.
+    if (!saved || saved.model !== model) return;
+    return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens,
+      lastUsedAtMs: saved.lastUsedAtMs, freshTurnsRemaining: saved.freshTurnsRemaining,
+      context: { runId: saved.runId, projectFingerprint: saved.projectFingerprint,
+        sent: new Map(saved.sent.map(document => [document.path, document])),
+        observed: new Map(saved.observed.map(document => [document.path, document])) } };
+  }
+
   async decide(context: Readonly<CoachContext>, signal: AbortSignal): Promise<unknown> {
     signal.throwIfAborted();
     if (this.exerciseBusy) throw Error('COACH_EXERCISE_BUSY');
+    const route = routeCodex(this.configuration, context);
     const native = this.nativeSessions?.(this.exerciseScope);
-    const saved = this.exerciseThread ? undefined : native?.restoreExercise?.();
-    const previous = this.exerciseThread ?? (saved && { id: saved.id, turns: saved.turns, inputTokens: saved.inputTokens,
-      lastUsedAtMs: saved.lastUsedAtMs,
-      freshTurnsRemaining: saved.freshTurnsRemaining,
-      context: { runId: saved.runId, projectFingerprint: saved.projectFingerprint,
-        sent: new Map(saved.sent.map(document => [document.path, document])),
-        observed: new Map(saved.observed.map(document => [document.path, document])) } });
+    const previous = this.previousExerciseThread(route.model, native);
     let thread = previous && canResume(previous)
-      ? previous : { turns: 0, inputTokens: 0, freshTurnsRemaining: Math.max(0, (previous?.freshTurnsRemaining ?? 0) - 1) };
+      ? previous : { model: route.model, turns: 0, inputTokens: 0, freshTurnsRemaining: Math.max(0, (previous?.freshTurnsRemaining ?? 0) - 1) };
     let generation = this.exerciseGeneration;
     const editor = !!context.editorRequest;
     const contract = codexDecisionContract(context);
@@ -199,13 +208,13 @@ export class CodexCoachProvider implements CoachProvider {
             thread.context = turn.state;
             thread.turns++;
             this.exerciseThread = thread;
-            if (thread.id) native?.checkpointExercise?.({ id: thread.id, turns: thread.turns, inputTokens: thread.inputTokens,
+            if (thread.id) native?.checkpointExercise?.({ id: thread.id, model: thread.model, turns: thread.turns, inputTokens: thread.inputTokens,
               lastUsedAtMs: thread.lastUsedAtMs,
               runId: turn.state.runId,
               ...(turn.state.projectFingerprint !== undefined && { projectFingerprint: turn.state.projectFingerprint }),
               ...(thread.freshTurnsRemaining && { freshTurnsRemaining: thread.freshTurnsRemaining }),
               sent: [...turn.state.sent.values()], observed: [...turn.state.observed.values()] });
-          }, routeCodex(this.configuration,context));
+          }, route);
         } catch (error) {
           if (!(error instanceof CodexFailure) || generation !== this.exerciseGeneration) throw error;
           if (error.requestStarted) {
@@ -223,7 +232,7 @@ export class CodexCoachProvider implements CoachProvider {
             this.resetExerciseThread();
             retriedResume = true;
             generation = this.exerciseGeneration;
-            thread = { turns: 0, inputTokens: 0 };
+            thread = { model: route.model, turns: 0, inputTokens: 0 };
             continue;
           }
           throw error;

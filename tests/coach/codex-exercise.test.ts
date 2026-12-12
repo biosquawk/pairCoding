@@ -303,7 +303,8 @@ test('startup recovers measured Codex calls and retains subtotals across missing
   const read = () => new TokenUsageStore(root,projectId).snapshot(measurementId).session;
   const first = read();
   assert.equal(first.totalTokens,220);
-  assert.equal(first.cachedInputTokens,50);
+  assert.equal(first.cachedInputTokens,null);
+  assert.equal(first.observedSubtotal?.cachedInputTokens,50);
   assert.equal(first.freshInputTokens,50);
   assert.equal(first.reasoningTokens,2);
   assert.equal(first.missingCacheCalls,1);

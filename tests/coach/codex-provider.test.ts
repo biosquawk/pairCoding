@@ -287,6 +287,47 @@ test('a project reopened after ten idle minutes uses fresh Codex context while q
   assert.equal(await ask(), true);
 });
 
+test('auto model routing starts fresh across models and resumes only within the same model', async t => {
+  const f = await fake(t, `
+    ${nativeUsageFixture}
+    const resume=argv.indexOf('resume');
+    const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];
+    emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
+      decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:''
+    })}});
+    recordUsage(id,{input_tokens:100,cached_input_tokens:resume===-1?0:80,output_tokens:5});
+  `);
+  let project = DurableProjectStore.create(f.base, 'Reuse within a model');
+  f.closeBeforeCleanup(async () => project.close());
+  project.recordExercise(f.rootPath);
+  const provider = () => new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000,
+    { model: 'test-terra', reasoning_effort: 'low', tier: 'auto', models: { luna: 'test-luna', terra: 'test-terra', sol: 'test-sol' } },
+    undefined, scope => project.nativeSession(scope));
+  const ask = async (engine: CodexCoachProvider, request: CoachContext) => {
+    await engine.decide(request, new AbortController().signal);
+    const { argv, input } = await f.read();
+    return { model: argv[argv.indexOf('--model') + 1], resumed: argv.includes('resume'), input: JSON.parse(input) };
+  };
+  const comment: CoachContext = { ...context, trigger: { reason: 'EDITOR_REQUEST', messageId: null },
+    editorRequest: { intent: 'COMMENT', path: 'main.py', documentVersion: 2, line: 1, text: 'Dodaj komentarz.' } };
+
+  assert.equal((await ask(provider(), context)).model, 'test-terra');
+  const projectFile = project.projectFile;
+  project.close();
+  project = DurableProjectStore.open(projectFile);
+  const engine = provider();
+  const switched = await ask(engine, comment);
+  assert.equal(switched.model, 'test-luna');
+  assert.equal(switched.resumed, false);
+  assert.ok(switched.input.documents.some((document: { path: string }) => document.path === 'main.py'));
+  assert.equal((await ask(engine, comment)).resumed, true);
+  const returned = await ask(engine, context);
+  assert.equal(returned.model, 'test-terra');
+  assert.equal(returned.resumed, false);
+  assert.ok(returned.input.recentChat.length);
+});
+
 test('a stale managed credential is refreshed regardless of mtime and one auth retry is allowed', async t => {
   const f = await fake(t, `
     const target=require('node:path').join(process.env.CODEX_HOME,'auth.json');
@@ -314,7 +355,8 @@ test('Codex receives locale, project memory, history and the current chat or edi
   const fakeProcess = await fake(t, success);
   const signal = new AbortController().signal;
   const project = { projectId:'fixture-project', rules:['Prefer examples'], notes:['Recent note'], observations:[], transitions:[] };
-  await fakeProcess.provider.decide({ ...context, locale:'en', durableProject:project, trigger:{reason:'CHAT',messageId:'student-1'},
+  const sameModel: CoachContext = { ...context, modelTier: 'luna' };
+  await fakeProcess.provider.decide({ ...sameModel, locale:'en', durableProject:project, trigger:{reason:'CHAT',messageId:'student-1'},
     fileHistory:{path:'main.py',documentVersion:2,undo:1,redo:0},
     messages:[{ ...context.messages[0], text:'Show me the full solution.' }] }, signal);
   const chat = await fakeProcess.read();
@@ -326,7 +368,7 @@ test('Codex receives locale, project memory, history and the current chat or edi
   assert.match(chatInput.applicationTurnRules, /jawnie poprosił o pełne rozwiązanie/);
   assert.deepEqual(chatInput.durableProject, project);
 
-  await fakeProcess.provider.decide({ ...context, locale:'pl', durableProject:project, editorRequest:{
+  await fakeProcess.provider.decide({ ...sameModel, locale:'pl', durableProject:project, editorRequest:{
     path:'main.py', documentVersion:2, line:1, intent:'COMMENT', text:'Dodaj komentarz',
   } }, signal);
   const comment = await fakeProcess.read();
@@ -339,7 +381,7 @@ test('Codex receives locale, project memory, history and the current chat or edi
   assert.equal(commentInput.request.text,'Dodaj komentarz');
   assert.doesNotMatch(commentInput.applicationTurnRules, /Jawna prośba o edycję/);
   assert.equal(Object.hasOwn(commentInput,'durableProject'),false);
-  await fakeProcess.provider.decide({ ...context, locale:'en', editorRequest:{
+  await fakeProcess.provider.decide({ ...sameModel, locale:'en', editorRequest:{
     path:'main.py', documentVersion:2, line:1, intent:'HINT', text:'are you there?',
   } }, signal);
   const hint = await fakeProcess.read();
@@ -901,13 +943,12 @@ test('local Codex readiness rejects absent or non-file executables without a pro
   await assert.rejects(fs.stat(f.record),{code:'ENOENT'});
 });
 
-test('plain saves skip Codex, an explicit editor question produces a bubble, and chat resumes its thread',async t=>{
+test('plain saves skip Codex, an editor question produces a bubble, and chat opens a new thread after a model switch',async t=>{
   const thread='11111111-1111-4111-8111-111111111111';
+  const otherModelThread='22222222-2222-4222-8222-222222222222';
   const f=await fake(t,`
     const context=JSON.parse(input),isEditor=!!context.request?.intent;
-    emit({type:'thread.started',thread_id:${JSON.stringify(thread)}});
-    if (!isEditor)emit({type:'item.completed',item:{type:'error',
-      message:'This session was recorded with model \`gpt-6.1-terra\` but is resuming with \`gpt-6.1-sol\`. Consider switching back to \`gpt-6.1-terra\` as it may affect Codex performance.'}});
+    emit({type:'thread.started',thread_id:isEditor?${JSON.stringify(thread)}:${JSON.stringify(otherModelThread)}});
     const decision=isEditor?{kind:'REPLY',text:'Check the bounds before indexing.'}:{kind:'REPLY',text:'Distinct chat answer.'};
     emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision,memoryNote:''})}});
     emit({type:'turn.completed',usage:{input_tokens:100,output_tokens:5}});`);
@@ -975,19 +1016,20 @@ test('plain saves skip Codex, an explicit editor question produces a bubble, and
   assert.equal(await live.sendChatMessage('Which line indexes the collection?'),true,live.getState().connectionError??undefined);
   await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.message,'Distinct chat answer.'),5000);
   const second=await f.read();
-  assert.ok(Object.values((await savedState()).nativeSessions).includes(thread));
-  assert.deepEqual(second.argv.slice(-3),['resume',thread,'-']);
+  assert.equal((await savedState()).nativeSessions['default:exercise:latest'],otherModelThread);
+  assert.equal(second.argv.includes('resume'),false);
   assert.equal(second.argv[second.argv.indexOf('--model')+1],'gpt-6.1-sol');
   assert.deepEqual(second.schema.required,['decision','memoryNote']);
   assert.equal(second.schema.properties.decision.anyOf.some((branch:any)=>branch.properties.kind.const==='SILENT'),false);
   const instructions = (record: {instructions:string}) => record.instructions;
   assert.ok(instructions(first)!.length<instructions(second)!.length);
   assert.match(second.input,/Which line indexes the collection/);
-  const resumedInput=JSON.parse(second.input);
-  assert.equal(resumedInput.view.selectedText,'return');
-  assert.equal(resumedInput.activeFilePath,'other.py');
-  assert.deepEqual(resumedInput.activeFileLines,otherContent.split('\n').map((line,index)=>`${index+1}: ${line}`));
-  assert.equal(resumedInput.changes.some((change:{path:string})=>change.path==='other.py'),false);
+  const chatInput=JSON.parse(second.input);
+  assert.equal(chatInput.view.selectedText,'return');
+  assert.equal(chatInput.activeFilePath,'other.py');
+  assert.deepEqual(chatInput.activeFileLines,otherContent.split('\n').map((line,index)=>`${index+1}: ${line}`));
+  assert.equal(chatInput.documents.some((document:{path:string})=>document.path==='other.py'),false);
+  assert.ok(chatInput.recentChat.some((entry:{text:string})=>entry.text==='Check the bounds before indexing.'));
 });
 
 for(const [label,decision,memory,reason] of [
