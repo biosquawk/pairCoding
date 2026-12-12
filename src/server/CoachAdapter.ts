@@ -460,18 +460,20 @@ export class CoachAdapter {
     if (decision.evidenceIds.some(id => !evidence.has(id))) throw new CoachResponseRejected('EVIDENCE');
   }
 
+  private visibleEditorDocument(path: string): Document | undefined {
+    const { session, workspace } = this.options;
+    if (session.state.activeFilePath !== path || session.state.presence === 'HIDDEN') return;
+    try { return workspace.getDocument(path); }
+    catch (error) {
+      if (!(error instanceof AppError) || error.code !== 'FILE_NOT_FOUND') throw error;
+    }
+  }
+
   private async applyEditorDecision(decision: CoachDecision, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
     const request = context.editorRequest!;
     try {
-      const { session, workspace } = this.options;
-      const focusedDocument = () => {
-        if (session.state.activeFilePath !== request.path || session.state.presence === 'HIDDEN') return;
-        try { return workspace.getDocument(request.path); }
-        catch (error) {
-          if (!(error instanceof AppError) || error.code !== 'FILE_NOT_FOUND') throw error;
-        }
-      };
-      const current = focusedDocument();
+      const { workspace } = this.options;
+      const current = this.visibleEditorDocument(request.path);
       const writable = !!current && !current.readOnly && isCoachWriteAllowed(request.path, workspace.settings);
       const stale = current?.version !== request.documentVersion;
       const mayWrite = !stale && this.fresh(context, generation, signal, request.intent !== 'HINT');
@@ -625,15 +627,9 @@ export class CoachAdapter {
         !context.documents.some(doc => doc.path === plan.path && doc.version === plan.documentVersion)) {
       throw new CoachResponseRejected('EDITOR_SCOPE');
     }
-    const { workspace, session } = this.options;
+    const { workspace } = this.options;
     const { locale } = context;
-    let current: Document | undefined;
-    if (session.state.presence !== 'HIDDEN' && session.state.activeFilePath === plan.path) {
-      try { current = workspace.getDocument(plan.path); }
-      catch (error) {
-        if (!(error instanceof AppError) || error.code !== 'FILE_NOT_FOUND') throw error;
-      }
-    }
+    const current = this.visibleEditorDocument(plan.path);
     const changed = workspace.workspaceVersion !== plan.workspaceVersion || (current && current.version !== plan.documentVersion);
     const explanation = locale === 'en'
       ? 'The file was not edited automatically. The proposed changes are below.'
@@ -653,13 +649,16 @@ export class CoachAdapter {
       }
     }
     if (current && (changed || rejected)) {
+      const request = pending.editorRequest;
+      const line = request ? this.locateEditorRequest(request, redactSecrets(current.content, this.sensitive), current.version)?.line
+        : context.view?.cursor?.line ?? plan.steps[0].range.startLine;
+      if (line === undefined) return;
       const notice = changed
         ? (locale === 'en' ? 'The code changed while I was preparing this edit. The proposal is in chat.'
           : 'Kod zmienił się podczas przygotowywania edycji. Propozycja jest w czacie.')
         : (locale === 'en' ? 'The editor did not confirm it was ready. The proposal is in chat.'
           : 'Edytor nie potwierdził gotowości do zapisu. Propozycja jest w czacie.');
-      this.inlineHint(notice, current, pending.editorRequest?.line ?? context.view?.cursor?.line ?? plan.steps[0].range.startLine,
-        { fullReplyInChat: false });
+      this.inlineHint(notice, current, line, { fullReplyInChat: false });
     }
   }
 

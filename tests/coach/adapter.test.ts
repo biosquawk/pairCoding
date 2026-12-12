@@ -197,6 +197,39 @@ test('a silent editor decision shows a visible result without another model call
   assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), source);
 });
 
+test('a stale editor plan goes to chat and its bubble follows only the matching comment', async t => {
+  for (const removed of [false, true]) {
+    let finish!: () => void;
+    let calls = 0;
+    const f = fixture(t, {name: 'editor fixture', mode: 'CODEX', decide(context) {
+      assert.equal(context.editorRequest?.intent, 'EDIT');
+      calls++;
+      return new Promise(resolve => { finish = () => resolve(plan(context, [insertion])); });
+    }});
+    f.session.state.activeFilePath = 'main.py';
+    const question = '# popraw tę metodę\n';
+    f.adapter.savedEdit(f.studentWrite('a\n' + question), 'a\n');
+    await until(() => !!finish);
+    try {
+      const source = 'x = 0\na\n' + (removed ? '' : question);
+      writeFileSync(join(f.root, 'main.py'), source);
+      const current = f.workspace.getDocument('main.py');
+      finish();
+      await until(() => f.events.filter(event => event.type === 'CHAT_REPLY').length === 2);
+      const hints = f.events.filter(event => event.type === 'COACH_HINT_BUBBLE');
+      if (removed) assert.deepEqual(hints, []);
+      else {
+        assert.equal(hints.length, 1);
+        assert.equal(hints[0].payload.documentVersion, current.version);
+        assert.equal(hints[0].payload.range.startLine, 3);
+      }
+      assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'), false);
+      assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), source);
+      assert.equal(calls, 1);
+    } finally { finish(); }
+  }
+});
+
 test('a single save with identical requests writes at the selected committed comment', async t => {
   const lines: number[] = [];
   const suggestion = 'Zapisuje wynik ostatniego kroku.';
