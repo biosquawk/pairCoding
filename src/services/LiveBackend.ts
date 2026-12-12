@@ -943,16 +943,7 @@ export class LiveBackend {
       this.resync();
       return;
     }
-    if (message.type === 'SESSION_SNAPSHOT') {
-      // A shaped V2 project may not silently downgrade a missing/malformed REQUIRED bootstrap
-      // to legacy/null. Mixed raw settings retain their explicit manual-migration path only.
-      if(validateV2WireShape('Project',message.payload.project)&&!validateV2WireShape('SessionBundle',message.payload)) {
-        this.maintenanceRevision++;
-        this.wiring.invalidate('SCOPE');this.languageScope=null;this.synced=false;this.languagePresentation();
-        throw new Error('Niepoprawny SESSION_SNAPSHOT V2: wymagany ścisły languageBootstrap.');
-      }
-      void this.snapshot(message.payload, message.seq);return;
-    }
+    if (message.type === 'SESSION_SNAPSHOT') return this.receiveSnapshot(message.payload, message.seq);
     // Filtered presentation still consumes its wire sequence; the next ACK is not a gap.
     this.lastSeq = message.seq;
     if (!canPresentCoachOutput(message, this.state.locale, this.localeSwitching)) return;
@@ -961,13 +952,7 @@ export class LiveBackend {
       this.wiring.receive(message); return;
     }
     switch (message.type) {
-      case 'TOKEN_USAGE_UPDATED':
-        if (!validateV2WireShape('ServerMessage',message)) throw Error('Invalid token usage update.');
-        if (!this.state.tokenUsage || (this.state.tokenUsage.measurementId===message.payload.measurementId &&
-            this.state.tokenUsage.revision<=message.payload.revision)) {
-          this.state.tokenUsage=message.payload;this.state.tokenUsageReceivedAt=Date.now();
-        }
-        break;
+      case 'TOKEN_USAGE_UPDATED': this.applyTokenUsage(message); break;
       case 'ACK':
         this.ack(message.payload,message.messageId,message.sessionId,validateV2WireShape('ServerMessage',message));break;
       case 'CONTROL_PREPARE': this.prepareControl(message.payload); break;
@@ -981,21 +966,45 @@ export class LiveBackend {
       case 'DURABLE_PROJECT_STATE': this.acceptDurableState(message.payload);break;
       case 'CHAT_REPLY': this.appendCoachText(message.messageId, message.payload); break;
       case 'RUN_STATE': this.applyRunState(message.payload, message.seq); break;
-      case 'RUN_OUTPUT': {
-        const p = message.payload;
-        if (p.outputSeq <= (this.outputSeq.get(p.runId) ?? 0)) break;
-        this.outputSeq.set(p.runId, p.outputSeq);
-        if (this.state.activeRun?.runId === p.runId) this.state.activeRun = { ...this.state.activeRun,
-          logs: this.appendLogs(p) };
-        break;
-      }
-      case 'SESSION_REPORT':
-        if (message.payload.sessionId !== this.session?.sessionId) break;
-        this.state.report = mapReport(message.payload); this.observeFinishReport(message.payload); break;
-      case 'ERROR':
-        if(message.payload.code==='PROJECT_SAVE_FAILED')this.state.projectError=message.payload.message; this.fail(new Error(`${message.payload.code}: ${message.payload.message}`)); break;
+      case 'RUN_OUTPUT': this.applyRunOutput(message.payload); break;
+      case 'SESSION_REPORT': this.applySessionReport(message.payload); break;
+      case 'ERROR': this.applyServerError(message.payload); break;
     }
     this.publish();
+  }
+
+  private receiveSnapshot(bundle: BundleSnapshot, seq: number) {
+    // V2 projects require a valid bootstrap. Mixed raw settings keep their manual migration path.
+    if (validateV2WireShape('Project', bundle.project) && !validateV2WireShape('SessionBundle', bundle)) {
+      this.maintenanceRevision++;
+      this.wiring.invalidate('SCOPE');
+      this.languageScope = null;
+      this.synced = false;
+      this.languagePresentation();
+      throw new Error('Niepoprawny SESSION_SNAPSHOT V2: wymagany ścisły languageBootstrap.');
+    }
+    void this.snapshot(bundle, seq);
+  }
+
+  private applyTokenUsage(message: Extract<ServerMessage, { type: 'TOKEN_USAGE_UPDATED' }>) {
+    if (!validateV2WireShape('ServerMessage', message)) throw Error('Invalid token usage update.');
+    const update = message.payload;
+    const shown = this.state.tokenUsage;
+    if (!shown || (shown.measurementId === update.measurementId && shown.revision <= update.revision)) {
+      this.state.tokenUsage = update;
+      this.state.tokenUsageReceivedAt = Date.now();
+    }
+  }
+
+  private applySessionReport(report: Wire.Report) {
+    if (report.sessionId !== this.session?.sessionId) return;
+    this.state.report = mapReport(report);
+    this.observeFinishReport(report);
+  }
+
+  private applyServerError({ code, message }: Wire.ApiError) {
+    if (code === 'PROJECT_SAVE_FAILED') this.state.projectError = message;
+    this.fail(new Error(`${code}: ${message}`));
   }
 
   private applyRunState(payload: unknown, seq: number) {
@@ -1014,6 +1023,14 @@ export class LiveBackend {
       // receive it while runtime commands still wait for synchronization.
       this.state.activeRun = mapRun(payload, this.state.activeRun);
     }
+  }
+
+  private applyRunOutput(output: ServerPayloads['RUN_OUTPUT']) {
+    const { runId, outputSeq } = output;
+    if (outputSeq <= (this.outputSeq.get(runId) ?? 0)) return;
+    this.outputSeq.set(runId, outputSeq);
+    const run = this.state.activeRun;
+    if (run?.runId === runId) this.state.activeRun = { ...run, logs: this.appendLogs(output) };
   }
 
   private prepareControl({ requestId, path }: ServerPayloads['CONTROL_PREPARE']) {
