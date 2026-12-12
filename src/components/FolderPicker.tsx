@@ -49,6 +49,7 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
   async function choose(projectFile?:string) {
     if(!folder||!canChoose||openingRef.current)return;
     openingRef.current=true;setOpening(true);setError('');
+    dialog.current?.focus();
     try {
       const completed=await (mode==='create'&&create?create(folder.path,name):open(projectFile??folder.path));
       if(!alive.current)return;
@@ -63,10 +64,13 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
       onKeyDown={event=>{
         if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();}
         if(event.key==='Tab') {
-          const controls=Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled)')??[]);
+          const controls=Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled)'));
           const first=controls[0],last=controls.at(-1);
-          if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
-          else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
+          const active=document.activeElement;
+          if(!controls.some(control=>control===active)||active===(event.shiftKey?first:last)) {
+            event.preventDefault();
+            (event.shiftKey?last:first)?.focus();
+          }
         }
       }}>
       <h2 id="folder-picker-title" className="font-semibold">{t(mode==='create'?'Wybierz katalog projektu':mode==='project'?'Wybierz plik projektu':'Otwórz folder zadania')}</h2>

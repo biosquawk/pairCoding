@@ -170,6 +170,11 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   const pathInput = picker.getByRole('textbox', { name: /Current folder|Bieżący folder/ });
   const projectFile = picker.getByRole('button', { name: /unavailable.paircoding.json/ });
   await expect(pathInput).toHaveValue('/fixture');
+  await expect(picker).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(picker.getByRole('button', { name: /^(Cancel|Anuluj)$/ })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(pathInput).toBeFocused();
   await pathInput.fill('/missing');
   await expect(projectFile).toBeDisabled();
   await pathInput.press('Enter');
@@ -188,6 +193,13 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await projectFile.click();
   await expect(picker.getByRole('alert')).toBeVisible();
   await expect(picker.getByRole('alert')).not.toContainText('Missing fixture folder.');
+  await pathInput.fill('/missing');
+  await pathInput.press('Enter');
+  await expect(picker.getByRole('alert')).toContainText('Missing fixture folder.');
+  await pathInput.fill('/fixture');
+  await pathInput.press('Enter');
+  await expect(projectFile).toBeEnabled();
+  await expect(picker.getByRole('alert')).toHaveCount(0);
   await pathInput.press('Escape');
   await expect(picker).toHaveCount(0);
   await expect(openProject).toBeFocused();

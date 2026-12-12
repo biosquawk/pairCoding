@@ -530,7 +530,10 @@ export default function App() {
         onSave={(settings,version)=>client.saveRuntimeSettings(settings,version)} onClose={()=>setIsRuntimeSettingsOpen(false)} />
       {/* Project Settings Modal */}
       {folderPickerMode && <FolderPicker key={folderPickerMode+':'+(state.durableProject?.id??'empty')}
-        mode={folderPickerMode} actionError={projectActionError} list={(path,signal)=>client.listFolders(path,signal)}
+        mode={folderPickerMode} actionError={projectActionError} list={(path,signal)=>{
+          setProjectActionError('');
+          return client.listFolders(path,signal);
+        }}
         open={path=>projectAction(()=>folderPickerMode==='project'?client.openDurableProject(path):client.openProject(path))}
         create={(directory,name)=>projectAction(()=>client.createDurableProject(directory,name))}
         blocked={projectBusy?t('Otwieranie…'):folderPickerMode==='exercise'?client.folderOpenProblem():null}
