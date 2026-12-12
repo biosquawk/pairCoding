@@ -52,6 +52,26 @@ async function fixture(t:TestContext, provider:CoachProvider, consent=true, repo
   return {...f,peer,command,chat,write,initialSnapshot};
 }
 
+test('an oversized committed editor question emits a local bubble anchored to its save receipt', {timeout: 10000}, async t => {
+  let calls = 0;
+  const f = await fixture(t, {name:'oversized source fixture', mode:'CODEX', async decide() {
+    calls++;
+    return silent;
+  }});
+  const padded = 'value = 0\n'.repeat(7000);
+  const ack = await f.write(padded + '# AI: How can I simplify this code?\n', 'PASTE');
+  const reply = (await f.peer.take(message => message.type === 'CHAT_REPLY')).payload;
+  assert.equal(reply.source, 'EDITOR_REQUEST');
+  assert.match(reply.text, /limit kontekstu/);
+  const bubble = f.peer.frames.find(message => message.type === 'COACH_HINT_BUBBLE')?.payload;
+  assert.equal(bubble?.source, 'EDITOR_REQUEST');
+  assert.equal(bubble.path, 'main.py');
+  assert.equal(bubble.range.startLine, 7001);
+  assert.equal(bubble.documentVersion, ack.documentVersion);
+  assert.equal(calls, 0);
+  f.peer.assertProtocol();
+});
+
 for (const intent of ['EDIT', 'COMMENT'] as const) {
   test('a committed editor ' + intent + ' uses the saved path and writes while visibly blurred', {timeout: 10000}, async t => {
     let active!: { context: Readonly<CoachContext>; signal: AbortSignal; resolve: (value: unknown) => void };

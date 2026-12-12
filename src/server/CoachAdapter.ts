@@ -162,10 +162,7 @@ export class CoachAdapter {
         const editorRequest = { ...request, path, documentVersion: version };
         if (Buffer.byteLength(safe, 'utf8') > CONTEXT_DOCUMENT_BYTES) {
           if (previous !== undefined) this.clearDeferredEditorRequest();
-          const text = this.options.locale?.() === 'en'
-            ? 'This file exceeds the coach context limit. Paste the relevant excerpt into chat to ask about it.'
-            : 'Ten plik przekracza limit kontekstu trenera. Wklej potrzebny fragment do czatu, aby o niego zapytać.';
-          this.deliverEditorText(text, editorRequest, { reason: 'EDITOR_REQUEST', editorRequest });
+          this.reportEditorContextLimit(document, editorRequest);
           return;
         }
         // Re-anchor an unchanged question without restarting its debounce on every save.
@@ -185,6 +182,16 @@ export class CoachAdapter {
     if (!this.explicitOnly && this.activeRequest?.reason === 'CHAT' && this.pending?.reason !== 'CHAT')
       this.pending = this.activeRequest;
     if (!keepEditorDeadline) this.trigger('EDIT');
+  }
+
+  private reportEditorContextLimit(document: Readonly<Document>, editorRequest: EditorRequest): void {
+    const text = this.options.locale?.() === 'en'
+      ? 'This file exceeds the coach context limit. Paste the relevant excerpt into chat to ask about it.'
+      : 'Ten plik przekracza limit kontekstu trenera. Wklej potrzebny fragment do czatu, aby o niego zapytać.';
+    // The write still owns the workspace FIFO. Its receipt already gives us the current anchor.
+    if (this.options.session.state.activeFilePath === document.path)
+      this.inlineHint(text, document, editorRequest.line, { fullReplyInChat: false });
+    this.replyToChat(text, { reason: 'EDITOR_REQUEST', editorRequest });
   }
 
   trigger(reason: 'EDIT' | 'CHAT' | 'RUN' | 'START' | 'OVERTIME', message?: ChatEntry): void {
