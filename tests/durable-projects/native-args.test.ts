@@ -19,12 +19,18 @@ test('explicit flag overrides persona and exercise language without rewriting hi
 });
 
 test('fresh and resumed turns carry their own locale even after switching files',async()=>{
- const context:any={workspaceVersion:1,controlEpoch:1,taskMode:'IMPLEMENTATION',taskFilePath:'t',activeFilePath:'a',documents:[],omittedPaths:[],messages:[],lastRun:null};
+ const documents=['a','b'].map(path=>({path,version:1,content:path}));
+ const context:any={workspaceVersion:1,controlEpoch:1,taskMode:'IMPLEMENTATION',taskFilePath:'t',documents,omittedPaths:[],messages:[],lastRun:null};
  const provider=new CodexCoachProvider('',1000,config);
  const capture:any[]=[];
  (provider as any).invoke=async (...args:any[])=>{capture.push(args);args[10]?.();};
- for(const locale of ['pl','en','pl'] as const) await provider.decide({...context,locale},new AbortController().signal);
- assert.deepEqual(capture.map(args=>JSON.parse(args[0]).locale),['pl','en','pl']);
- assert.ok(capture.every(args=>args[2].includes('Follow the locale of the current request')));
- assert.ok(capture.slice(1).every(args=>!Object.hasOwn(JSON.parse(args[0]),'documents')));
+ for(const [locale,activeFilePath] of [['pl','a'],['en','b'],['pl','a']] as const)
+  await provider.decide({...context,locale,activeFilePath},new AbortController().signal);
+ const requests=capture.map(args=>JSON.parse(args[0]));
+ assert.deepEqual(requests.map(request=>[request.locale,request.activeFilePath]),[['pl','a'],['en','b'],['pl','a']]);
+ assert.match(requests[0].applicationTurnRules,/po polsku/);
+ assert.match(requests[1].applicationTurnRules,/MUST be in English/);
+ assert.match(requests[2].applicationTurnRules,/po polsku/);
+ assert.ok(capture.every(args=>args[2]===capture[0][2]&&args[2].includes('applicationTurnRules')));
+ assert.ok(requests.slice(1).every(request=>!Object.hasOwn(request,'documents')));
 });

@@ -7,6 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { once } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
 import type { TestContext } from 'node:test';
 import WebSocket from 'ws';
 import { createPairCoachServer, type ReportAIFacts, type ServerOptions } from '../../src/server/http';
@@ -16,6 +17,26 @@ import { resolvePreparedToolchainIdentity } from '../../scripts/runtime-prepare.
 import { FakeDocker } from '../runtime-executor/fixtures';
 import type { RuntimeProfile, SettingsV2, RunRequestV2 } from '../../src/shared/runtime-v2';
 export const sha=(b:string|Buffer)=>createHash('sha256').update(b).digest('hex');
+
+export async function awaitRecoveryChild(child: ChildProcess, t: TestContext, boundary: string) {
+  let stderr = '';
+  child.stderr?.on('data', data => { stderr += data.toString(); });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  // Cold tsx loading on WSL has a separate bound from the recovery assertions.
+  let startupTimer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    startupTimer = setTimeout(() => reject(Error('Child startup timeout at ' + boundary + ': ' + stderr)), 15_000);
+    startupTimer.unref();
+  });
+  try {
+    return await Promise.race([
+      once(child, 'message').then(([message]) => message as { port: number }),
+      once(child, 'exit').then(() => { throw Error('Child exited before ready at ' + boundary + ': ' + stderr); }),
+      timeout,
+    ]);
+  } finally { clearTimeout(startupTimer!); }
+}
+
 export async function httpRunFixture(t:TestContext, overrides:{files?:Record<string,string>;settings?:Partial<SettingsV2>;server?:Partial<ServerOptions>}={}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'http-neutral-run-report-')), project=path.join(root,'project'), prepared=path.join(root,'prepared');
   fs.mkdirSync(project);fs.mkdirSync(path.join(project,'.paircoach'),{mode:0o700});fs.mkdirSync(prepared,{mode:0o700});

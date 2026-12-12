@@ -6,15 +6,14 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { httpRunFixture,until } from '../backend-cutover/http-run-report-fixture';
+import { awaitRecoveryChild,httpRunFixture,until } from '../backend-cutover/http-run-report-fixture';
 import { validateRunV2,validateMutationOutcomeV2 } from '../../src/shared/validation-v2';
 const command=(p:any)=>({requestId:randomUUID(),clientId:'tab',sessionId:p.sessionId});
 for(const boundary of ['CREATED','REVOKED','EVIDENCE','REMOVED'])test('UNIT actual HTTP SIGKILL '+boundary+': original QUEUED unchanged, exact no-start cancellation across restart, no duplicate effect/terminal fiction',async t=>{
   const f=await httpRunFixture(t),marker=path.join(f.root,'unstarted-boundary'),daemonFile=path.join(f.root,'daemon.json');
   const child=fork(new URL('./http-child.ts',import.meta.url),[],{execArgv:['--import','tsx'],stdio:['ignore','ignore','pipe','ipc'],
     env:{...process.env,UNSTARTED_CHILD:JSON.stringify({project:f.project,config:f.config,prepared:f.prepared,token:f.token,boundary,marker,daemonFile})}});
-  let stderr='';child.stderr!.on('data',b=>stderr+=b.toString());t.after(()=>{if(child.exitCode===null)child.kill('SIGKILL');});
-  const ready=await Promise.race([once(child,'message').then(([m])=>m as {port:number}),once(child,'exit').then(()=>{throw Error('Child early exit '+stderr);}),new Promise<never>((_,reject)=>{const timer=setTimeout(()=>reject(Error('Child startup timeout '+stderr)),5000);timer.unref();})]);
+  const ready=await awaitRecoveryChild(child,t,boundary);
   const old=(await f.http(ready.port,'GET','/api/project')).body;await f.connect(ready.port,old.sessionId);const request=f.runRequest(old,'RUN_TESTS');
   let pending:Promise<unknown>,accepted:any;
   if(boundary==='CREATED'){
