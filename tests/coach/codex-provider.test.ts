@@ -107,21 +107,31 @@ test('Codex receives locale, project memory, history and the current chat or edi
     fileHistory:{path:'main.py',documentVersion:2,undo:1,redo:0},
     messages:[{ ...context.messages[0], text:'Show me the full solution.' }] }, signal);
   const chat = await fakeProcess.read();
-  assert.match(chat.instructions, /selected ENGLISH/);
-  assert.match(chat.instructions, /memoryNote/);
-  assert.match(chat.instructions, /HISTORY_APPLY/);
-  assert.match(chat.instructions, /jawnie poprosił o pełne rozwiązanie/);
-  assert.deepEqual(JSON.parse(chat.input).durableProject, project);
+  const chatInput=JSON.parse(chat.input);
+  assert.match(chat.instructions, /top-level applicationTurnRules/);
+  assert.match(chatInput.applicationTurnRules, /selected ENGLISH/);
+  assert.match(chatInput.applicationTurnRules, /memoryNote/);
+  assert.match(chatInput.applicationTurnRules, /HISTORY_APPLY/);
+  assert.match(chatInput.applicationTurnRules, /jawnie poprosił o pełne rozwiązanie/);
+  assert.deepEqual(chatInput.durableProject, project);
 
   await fakeProcess.provider.decide({ ...context, locale:'pl', durableProject:project, editorRequest:{
     path:'main.py', documentVersion:2, line:1, intent:'COMMENT', text:'Dodaj komentarz',
   } }, signal);
   const comment = await fakeProcess.read();
-  assert.match(comment.instructions, /jawnie wybrał POLSKI/);
-  assert.match(comment.instructions, /memoryNote/);
-  assert.match(comment.instructions, /samą treścią jednego krótkiego/);
-  assert.doesNotMatch(comment.instructions, /Jawna prośba o edycję/);
-  assert.deepEqual(JSON.parse(comment.input).durableProject, project);
+  const commentInput=JSON.parse(comment.input);
+  assert.match(commentInput.applicationTurnRules, /jawnie wybrał POLSKI/);
+  assert.match(commentInput.applicationTurnRules, /memoryNote/);
+  assert.match(commentInput.applicationTurnRules, /samą treścią jednego krótkiego/);
+  assert.doesNotMatch(commentInput.applicationTurnRules, /Jawna prośba o edycję/);
+  assert.deepEqual(commentInput.durableProject, project);
+  await fakeProcess.provider.decide({ ...context, locale:'en', editorRequest:{
+    path:'main.py', documentVersion:2, line:1, intent:'HINT', text:'are you there?',
+  } }, signal);
+  const hint = await fakeProcess.read();
+  assert.equal(hint.instructions,comment.instructions);
+  assert.match(JSON.parse(hint.input).applicationTurnRules,/selected ENGLISH[\s\S]*dymku/);
+  assert.doesNotMatch(JSON.parse(hint.input).applicationTurnRules,/samą treścią jednego krótkiego/);
 });
 async function until<T>(read:()=>Promise<T>, timeoutMs = 1000) {
   const deadline = Date.now() + timeoutMs;
