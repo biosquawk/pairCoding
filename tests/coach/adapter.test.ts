@@ -636,6 +636,37 @@ test('a refused history write answers the original chat without changing the fil
   assert.equal(calls, 1);
 });
 
+test('switching files before a queued undo reports the rejected write without marking the model failed', async t => {
+  let calls = 0;
+  const f = fixture(t, {name:'history fixture',mode:'CODEX',async decide() {
+    calls++;
+    return {kind:'REPLY',text:'Ready for another question.'};
+  }});
+  f.session.state.activeFilePath = 'main.py';
+  f.studentWrite('new content\n');
+  const other = f.workspace.getDocument('review.md');
+  const changeHistory = f.gate.changeHistory.bind(f.gate);
+  t.mock.method(f.gate, 'changeHistory', (...args: Parameters<WriteGate['changeHistory']>) => {
+    f.session.setEditorView('test-client', f.session.state.sessionId, {
+      path: other.path, documentVersion: other.version, cursor: null, selection: null,
+    });
+    return changeHistory(...args);
+  });
+
+  f.adapter.trigger('CHAT', chat('undo-after-switch', '/undo'));
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' || event.type === 'ERROR'));
+  assert.equal(f.session.state.activeFilePath, other.path);
+  assert.equal(f.session.state.aiStatus, 'READY');
+  assert.equal(f.session.state.writeOwner, 'STUDENT');
+  assert.equal(calls, 0);
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'new content\n');
+  assert.ok(!f.events.some(event => event.type === 'EXTERNAL_FILE_SYNC' || event.type === 'ERROR'));
+  const replies = f.events.filter(event => event.type === 'CHAT_REPLY');
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].payload.replyTo, 'undo-after-switch');
+  assert.match(replies[0].payload.text, /Nie wykonano polecenia historii/);
+});
+
 test('a committed history edit keeps its receipt but cannot answer after Veto', async t => {
   const f = fixture(t, {name: 'follow-up fixture', mode: 'CODEX', async decide() {
     return {kind: 'REPLY', text: 'Ready for the next question.'};

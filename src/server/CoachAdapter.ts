@@ -835,11 +835,11 @@ export class CoachAdapter {
 
   private async executeHistory(action: 'UNDO' | 'REDO', context: CoachContext, pending: Pending, generation: number,
       signal: AbortSignal): Promise<void> {
-    const { workspace, session, gate, emit } = this.options;
+    const { workspace, session, emit } = this.options;
     const history = context.fileHistory;
     if (!history || pending.reason !== 'CHAT' || pending.message?.author !== 'STUDENT' ||
         requestedHistoryAction(pending.message.text) !== action) throw new CoachResponseRejected('EDITOR_SCOPE');
-    const { path, documentVersion } = history;
+    const { path } = history;
     if (!isCoachWriteAllowed(path, workspace.settings)) throw new CoachResponseRejected('EDITOR_SCOPE');
     const messages = historyMessages[context.locale ?? 'pl'];
     if (!(action === 'UNDO' ? history.undo : history.redo)) {
@@ -858,6 +858,15 @@ export class CoachAdapter {
     }
     const clientId = session.leaseClientId;
     if (!clientId) return;
+    const applied = await this.commitHistory(action, history, context.workspaceVersion, clientId, signal);
+    if (this.isCurrentAnalysis(generation, signal) && this.canDiscuss())
+      this.replyToChat(applied ? completed + path + '.' : messages.rejected, pending);
+  }
+
+  private async commitHistory(action: 'UNDO' | 'REDO', history: NonNullable<CoachContext['fileHistory']>,
+      workspaceVersion: number, clientId: string, signal: AbortSignal): Promise<boolean> {
+    const { workspace, session, gate, emit } = this.options;
+    const { path, documentVersion } = history;
     const id = randomUUID();
     const epoch = session.acquireCoach(id);
     this.owned = { id, epoch };
@@ -865,15 +874,17 @@ export class CoachAdapter {
       await gate.changeHistory({ clientId, sessionId: session.state.sessionId, controlEpoch: epoch, actor: 'COACH',
         path, baseVersion: documentVersion, action }, () => {
         signal.throwIfAborted();
-        if (session.state.activeFilePath !== path || workspace.workspaceVersion !== context.workspaceVersion)
+        if (session.state.activeFilePath !== path || workspace.workspaceVersion !== workspaceVersion)
           throw new AppError(409, 'HISTORY_OUTDATED', 'The active file changed before the history command.');
       }, document => emit('EXTERNAL_FILE_SYNC', { operation: 'UPDATED', historyAction: action, path, document, version: document.version,
         workspaceVersion: workspace.workspaceVersion }));
+      return true;
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'HISTORY_OUTDATED') return false;
+      throw error;
     } finally {
       this.releaseOwned();
     }
-    if (this.isCurrentAnalysis(generation, signal) && this.canDiscuss())
-      this.replyToChat(completed + path + '.', pending);
   }
 
   private validateEditPlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext): Document {
