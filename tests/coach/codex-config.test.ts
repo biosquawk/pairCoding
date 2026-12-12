@@ -67,6 +67,18 @@ test('a past failed run escalates its diagnosis without escalating an unrelated 
   assert.deepEqual(routeCodex(config, followup), {model:'gpt-6.1-sol',reasoning_effort:'medium'});
   assert.deepEqual(routeCodex(config, {...context, modelTier:'luna'}), {model:'gpt-6-luna',reasoning_effort:'low'});
   assert.deepEqual(routeCodex(config, {...followup, modelTier:'luna'}), {model:'gpt-6-luna',reasoning_effort:'medium'});
+
+  const coachReply = {messageId:'old-coach-reply',author:'COACH',text:'Diagnose the stack trace as the next step.',createdAt} as const;
+  assert.deepEqual(routeCodex(config, {...context, messages:[...context.messages,coachReply]}),
+    {model:'gpt-6.1-terra',reasoning_effort:'low'});
+
+  const unrelated = {...context.messages[0],messageId:'unrelated'};
+  assert.deepEqual(routeCodex(config, {...followup, messages:[...followup.messages,unrelated]}),
+    {model:'gpt-6.1-sol',reasoning_effort:'medium'});
+
+  const successfulRun = {...context.lastRun!,status:'SUCCEEDED',testOutcome:'PASSED',exitCode:0} as const;
+  assert.deepEqual(routeCodex(config, {...context, trigger:{reason:'RUN',messageId:null}, lastRun:successfulRun, messages:[coachReply]}),
+    {model:'gpt-6.1-terra',reasoning_effort:'low'});
 });
 
 test('invalid or missing configuration fails explicitly rather than silently switching models',t=>{

@@ -56,16 +56,24 @@ export function loadCodexConfig(configPath = process.env.PAIRCOACH_CONFIG || DEF
     ...(effortOverride !== undefined && { effortOverridden: true as const }) });
 }
 
+function needsAdvancedReasoning(context: Readonly<CoachContext>): boolean {
+  const { editorRequest, lastRun, messages, trigger } = context;
+  const question = trigger?.reason === 'CHAT'
+    ? messages.find(message => message.author === 'STUDENT' && message.messageId === trigger.messageId)
+    : undefined;
+  const turnText = editorRequest?.text ?? question?.text ?? '';
+  const failed = !!lastRun && (lastRun.status !== 'SUCCEEDED' || lastRun.testOutcome === 'FAILED');
+  const asksAboutRun = trigger?.reason === 'RUN' ||
+    /\b(?:last (?:test )?run|failing tests?|failed tests?|ostatn\p{L}* (?:uruchomieni\p{L}*|test\p{L}*)|nieudan\p{L}* (?:uruchomieni\p{L}*|test\p{L}*))\b/iu.test(turnText);
+  return failed && asksAboutRun || !!editorRequest?.fullSolution ||
+    /\b(?:debug\w*|stack trace|segfault|diagnose|full solution|błąd|kompilacj\w*|następny krok)\b/iu.test(turnText);
+}
+
 export function routeCodex(configuration: Readonly<CodexConfig>, context?: Readonly<CoachContext>,
   override?: CoachModelTier): Readonly<CodexConfig> {
   const tier = override ?? context?.modelTier ?? configuration.tier;
-  const turnText = context?.editorRequest?.text ?? context?.messages.at(-1)?.text ?? '';
-  const failed = !!context?.lastRun && (context.lastRun.status !== 'SUCCEEDED' || context.lastRun.testOutcome === 'FAILED');
-  const asksAboutRun = context?.trigger?.reason === 'RUN' ||
-    /\b(?:last (?:test )?run|failing tests?|failed tests?|ostatn\p{L}* (?:uruchomieni\p{L}*|test\p{L}*)|nieudan\p{L}* (?:uruchomieni\p{L}*|test\p{L}*))\b/iu.test(turnText);
-  const advanced = failed && asksAboutRun || !!context?.editorRequest?.fullSolution ||
-    /\b(?:debug\w*|stack trace|segfault|diagnose|full solution|błąd|kompilacj\w*|następny krok)\b/iu.test(turnText);
-  const trivial = !!context && context.editorRequest?.intent === 'COMMENT' && !advanced;
+  const advanced = !!context && needsAdvancedReasoning(context);
+  const trivial = context?.editorRequest?.intent === 'COMMENT' && !advanced;
   const modelTier = tier === 'auto' ? trivial ? 'luna' : advanced ? 'sol' : 'terra' : tier;
   const reasoning_effort = configuration.effortOverridden ? configuration.reasoning_effort
     : !context || advanced ? 'medium' : trivial && modelTier === 'luna' ? 'none' : 'low';
