@@ -36,13 +36,22 @@ export interface SprintCommand {
 }
 
 /** A deterministic, bounded selection over available tasks only. No AI or IO. */
+export function hasCurrentSprintPass(attempt: SprintAttempt | undefined, version: number | null): boolean {
+  if (!attempt) return false;
+  for (let index = attempt.runs.length - 1; index >= 0; index--) {
+    const run = attempt.runs[index];
+    if (run.inputVersion === version) return run.outcome === 'PASSED';
+  }
+  return false;
+}
+
 export function selectTask(pack:LearningPack,s:SprintState,action:SprintAction,version:number|null):SprintState['recommendation'] {
   const attempt=s.attempts.find(a=>a.attemptId===s.activeAttemptId);
   const current=pack.tasks.find(t=>t.id===attempt?.taskId);
   const visited=new Set(s.attempts.filter(a=>a.outcome!=='IN_PROGRESS').map(a=>a.taskId));
   let candidates=pack.tasks.filter(t=>t.ready && s.topics.includes(t.topicId) && t.id!==current?.id);
   const same=candidates.filter(t=>t.topicId===current?.topicId);
-  const passed=attempt?.runs.some(r=>r.outcome==='PASSED'&&r.inputVersion===version);
+  const passed=hasCurrentSprintPass(attempt,version);
   const failures=attempt?.runs.filter(r=>r.outcome==='FAILED'&&r.inputVersion===version).length??0;
   const harder=action==='harder'||(action==='next'&&passed&&(attempt?.selfAssessment??3)>=4);
   const easier=action==='easier'||(action==='next'&&!passed&&failures>=2);
@@ -75,7 +84,7 @@ export function currentAttempt(s:SprintState):SprintAttempt {
   return a;
 }
 export function closeAttempt(a:SprintAttempt,version:number,action:SprintAction):void {
-  const tested=a.runs.some(r=>r.outcome==='PASSED'&&r.inputVersion===version);
+  const tested=hasCurrentSprintPass(a,version);
   a.outcome=tested?(a.help?'ASSISTED':'TESTED'):action==='harder'?'DECLARED_SKIP':a.runs.some(r=>r.outcome==='FAILED')?'REVIEW':'INTERRUPTED';
 }
 function validId(value: unknown): boolean {

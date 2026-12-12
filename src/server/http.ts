@@ -50,7 +50,7 @@ import { RuntimeClientOwnership } from './runtime-coordinator/RuntimeClientOwner
 import {canonical,sha256} from './runtime-coordinator/storage';
 import {readLearningPack,installLearningTask,learningTaskPath} from './sprint/LearningPack';
 import {sprintContext,sprintReportFacts} from './sprint/sprintFacts';
-import {selectTask,currentAttempt,closeAttempt,validSprintCommandEnvelope,type SprintState,type SprintView,type SprintCommand} from '../shared/sprint';
+import {selectTask,currentAttempt,closeAttempt,hasCurrentSprintPass,validSprintCommandEnvelope,type SprintState,type SprintView,type SprintCommand} from '../shared/sprint';
 import type { ReconcileMutationRequestV2 } from '../shared/runtime-mutation-v2';
 
 /** Network AI receives structural Run facts, never local stdout/stderr or future Run fields. */
@@ -941,7 +941,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       case 'selfAssess': {
         const attempt = currentAttempt(sprint);
         if (!Number.isInteger(command.selfAssessment) || command.selfAssessment! < 1 || command.selfAssessment! > 5 ||
-          !attempt.runs.some(run => run.outcome === 'PASSED' && run.inputVersion === version))
+          !hasCurrentSprintPass(attempt, version))
           fail(409, 'SPRINT_FRESH_PASS_REQUIRED', 'Self assessment follows a fresh PASSED Run.');
         attempt.selfAssessment = command.selfAssessment!;
         return null;

@@ -1,7 +1,7 @@
 import {useEffect,useState,useRef} from 'react';
 import type {PairCoachClient} from '../services/PairCoachClient';
 import type {ClientState} from '../services/liveTypes';
-import {currentAttempt,type SprintView,type SprintAction} from '../shared/sprint';
+import {currentAttempt,hasCurrentSprintPass,type SprintView,type SprintAction} from '../shared/sprint';
 /** Presentation cache only; the leased durable backend owns attempts and transitions. */
 export function SprintPanel({client,state}:{client:PairCoachClient;state:ClientState}) {
   const en=state.locale==='en',text=(pl:string,english:string)=>en?english:pl;
@@ -24,7 +24,7 @@ export function SprintPanel({client,state}:{client:PairCoachClient;state:ClientS
     finally{pending.current=false;setBusy(false);}
   };
   const elapsed=s?.status==='ACTIVE'?Math.max(s.elapsedMs,state.elapsedMs):s?.elapsedMs??0;
-  const passed=a?.runs.some(r=>r.outcome==='PASSED'&&r.inputVersion===state.workspaceVersion);
+  const passed=hasCurrentSprintPass(a,state.workspaceVersion);
   const why:Record<string,string>={NO_EASIER_HINT_AVAILABLE:text('Brak prostszego wariantu — skorzystaj z przykładu.','No easier task — try an example.'),
     BUDGET_SUMMARY_OR_CONTINUE:text('Budżet wyczerpany: podsumuj lub świadomie wydłuż sprint.','Budget exhausted: summarize or explicitly extend.'),
     NO_AVAILABLE_TASK:text('Brak kolejnego dostępnego zadania.','No next available task.'),EASIER:text('Prostszy wariant','Easier variant'),

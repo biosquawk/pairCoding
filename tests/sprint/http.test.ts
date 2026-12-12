@@ -84,7 +84,15 @@ test('TEST201 backend Run identities/dedup, stale version not passing, failure o
  const f=await fixture(t);await f.command('start',{topics:['http'],level:1,budgetMinutes:60});await f.connect();
  const v=f.app.workspace.workspaceVersion,r={runId:randomUUID(),mode:'RUN_TESTS',status:'SUCCEEDED',exitCode:0,workspaceVersionAtStart:v,workspaceChangedDuringRun:false,testOutcome:'PASSED',testCount:1,outputTail:'',outputTruncated:false,startedAt:new Date().toISOString(),finishedAt:new Date().toISOString()};
  f.ctx.emit('RUN_STATE',r);f.ctx.emit('RUN_STATE',r);await f.refresh();assert.equal(currentAttempt(f.view.sprint!).runs.length,1);
- await f.command('selfAssess',{selfAssessment:5});await f.edit('package demo; // newer untested code\n');
+ await f.command('selfAssess',{selfAssessment:5});
+ f.ctx.emit('RUN_STATE',{...r,runId:randomUUID(),status:'FAILED',exitCode:1,testOutcome:'FAILED'});
+ await f.refresh();
+ assert.deepEqual(currentAttempt(f.view.sprint!).runs.map(run=>run.outcome),['PASSED','FAILED']);
+ await f.command('selfAssess',{selfAssessment:5},409);assert.notEqual(f.view.sprint!.recommendation.reason,'HARDER');
+ f.ctx.emit('RUN_STATE',{...r,runId:randomUUID()});
+ await f.refresh();
+ await f.command('selfAssess',{selfAssessment:5});
+ await f.edit('package demo; // newer untested code\n');
  await f.command('selfAssess',{selfAssessment:5},409);assert.notEqual(f.view.sprint!.recommendation.reason,'HARDER');
  const s=f.view.sprint!,oldCtx=f.ctx,source=path.join(f.pack,'tasks/create-item/src/main/java/demo/ApiApplication.java');
  fs.unlinkSync(source);fs.symlinkSync(path.join(f.pack,'references/create-item/ApiApplication.java'),source);
