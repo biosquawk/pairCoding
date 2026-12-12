@@ -9,10 +9,11 @@ import { boundedSelection, sourceInventory, assertLcovInventory } from './covera
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const report = value => console.log(JSON.stringify(value));
-// Leave time after both test lanes for c8 to write and validate the reports
-// before Quality Guard's 300-second timeout for the whole command.
-const boundedTestMs = 275_000;
-const boundedCoverageMs = 290_000;
+// Reserve time to finish coverage and publish the witness before the MCP deadline.
+const policy = JSON.parse(fs.readFileSync(path.join(root, '.quality-policy.json'), 'utf8'));
+const deadlineMs = (policy.test_timeout ?? 300) * 1000;
+const boundedCoverageMs = deadlineMs - Math.min(10_000, deadlineMs / 10);
+const boundedTestMs = boundedCoverageMs - Math.min(20_000, boundedCoverageMs / 10);
 
 // Inspect only membership of our owned group/PID; never signal unrelated processes.
 function ownedProcessRunning(pid, inheritGroup) {

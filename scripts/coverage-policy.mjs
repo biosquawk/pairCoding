@@ -76,6 +76,7 @@ export const boundedFiles = [
   'tests/runtime-prepare-cli/remainder.test.mjs',
   'tests/runtime-prepare-cli/staging-mode.test.mjs',
   'tests/runtime-prepare-cli/tree-control.test.mjs',
+  'tests/save-confirmation/autosave-ack.test.ts',
   'tests/scripts/package-closure-p1.test.mjs',
   'tests/scripts/revision-verifier-p1.test.mjs',
   'tests/settings-v2/file-identity.test.ts',
