@@ -362,6 +362,7 @@ export class CoachAdapter {
     this.analysisTimer = analysisTimeout;
     const chatAnalysis = this.explicitOnly && pending.reason === 'CHAT' && pending.message?.author === 'STUDENT'
       ? { lostFocus: false } : null;
+    this.chatAnalysis = chatAnalysis;
     const currentForEffects = (context: CoachContext) =>
       !chatAnalysis?.lostFocus && this.fresh(context, generation, controller.signal);
     let capturing = true;
@@ -380,7 +381,6 @@ export class CoachAdapter {
         if (this.fingerprints.has(fingerprint)) return;
       }
       capturing = false;
-      this.chatAnalysis = chatAnalysis;
       const local = this.localDecision(context, pending);
       const raw = local ?? await this.invokeProvider(context, pending, controller.signal);
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
@@ -950,7 +950,7 @@ export class CoachAdapter {
     if (event.actor === 'STUDENT' && !this.owned && !this.readyWaiter &&
         (this.activeRequest?.editorRequest || this.editorRequest?.path === event.path)) return;
     if (this.explicitOnly) {
-      if (event.actor === 'STUDENT' && this.chatAnalysis) {
+      if (event.actor === 'STUDENT' && (this.chatAnalysis || this.pending?.reason === 'CHAT')) {
         this.clearDeferredEditorRequest();
         return;
       }

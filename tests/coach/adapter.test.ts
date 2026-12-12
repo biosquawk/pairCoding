@@ -1004,6 +1004,46 @@ test('R1 control: rejected superseded provider is silent and latest request stil
   assert.equal(f.events.some(event => event.type === 'ERROR'), false);
 });
 
+test('ordinary autosave during context admission keeps the explicit chat request', async t => {
+  let release!: () => void;
+  const admission = new Promise<void>(resolve => { release = resolve; });
+  const captured: Readonly<CoachContext>[] = [];
+  const f = fixture(t, { name: 'chat-admission', mode: 'CODEX', async decide(context) {
+    captured.push(context);
+    return { kind: 'REPLY', text: 'Read the saved value.' };
+  } }, 'main.py', async read => { await admission; return read(); });
+
+  f.adapter.trigger('CHAT', chat('admitted-chat'));
+  f.studentWrite('value = 7\n');
+  release();
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY'));
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].documents.find(document => document.path === 'main.py')?.content, 'value = 7\n');
+  assert.deepEqual(f.events.filter(event => event.type === 'CHAT_REPLY').map(event => event.payload),
+    [{ replyTo: 'admitted-chat', text: 'Read the saved value.' }]);
+});
+
+test('ordinary autosave keeps a newer explicit chat queued behind a settling turn', async t => {
+  let settle!: () => void;
+  const captured: (string | null | undefined)[] = [];
+  const f = fixture(t, { name: 'queued-chat', mode: 'CODEX', async decide(context) {
+    const message = context.trigger?.messageId;
+    captured.push(message);
+    if (message === 'superseded') await new Promise<void>(resolve => { settle = resolve; });
+    return { kind: 'REPLY', text: 'Only the latest question is answered.' };
+  } });
+
+  f.adapter.trigger('CHAT', chat('superseded'));
+  await until(() => !!settle);
+  f.adapter.trigger('CHAT', chat('queued-chat'));
+  f.studentWrite('value = 8\n');
+  settle();
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY'));
+  assert.deepEqual(captured, ['superseded', 'queued-chat']);
+  assert.deepEqual(f.events.filter(event => event.type === 'CHAT_REPLY').map(event => event.payload),
+    [{ replyTo: 'queued-chat', text: 'Only the latest question is answered.' }]);
+});
+
 test('answered chat is history; each new Run has its own trigger and is analyzed once', async t => {
   const contexts: Readonly<CoachContext>[] = [];
   const f = fixture(t, { name: 'injected', decide: async ctx => {
