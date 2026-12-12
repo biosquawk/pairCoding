@@ -17,6 +17,7 @@ import type { ClientState, ServerMessage, ServerPayloads, UpdatedFile, ProjectSn
 import type { EditHistoryAction, EditHistoryRequest, EditHistoryStatus } from '../shared/editHistory';
 import type {FolderListing} from '../shared/folders';
 import { tokenUsageSocketProtocol } from '../shared/token-usage';
+import { coachFailureCodes } from '../shared/coachFailure';
 import { emptyLiveState, mapDocument, mapProposal, mapReport, mapRun, mapSettings } from './liveMapper';
 
 // Keep the set in step with the server's locale-stamped coach output. Control state
@@ -24,6 +25,7 @@ import { emptyLiveState, mapDocument, mapProposal, mapReport, mapRun, mapSetting
 const localizedCoachOutput: ReadonlySet<ServerMessage['type']> = new Set([
   'CHAT_REPLY', 'COACH_HINT_BUBBLE', 'COACH_POINTER', 'ACTION_PROPOSAL', 'COACH_STEP_EDIT', 'CONTROL_PREPARE',
 ]);
+const transientCoachErrors = new Set<string>([...coachFailureCodes, 'COACH_ANALYSIS_TIMEOUT']);
 
 function classifyServerSequence(message: ServerMessage, session: Pick<Wire.Session, 'sessionId'> | null, lastSeq: number) {
   if (message.protocolVersion !== '3.0' || !Number.isSafeInteger(message.seq) || message.seq < 1 ||
@@ -665,6 +667,10 @@ export class LiveBackend {
     // cannot acquire a new grant from an unrelated session-state publication.
     if(authorityChanged) this.wiring.authoritativeState(session.controlEpoch);
     this.state.controlEpoch = session.controlEpoch; this.state.workspaceVersion = session.workspaceVersion;
+    if (session.aiStatus === 'READY' && this.state.aiStatus !== 'READY') {
+      const code = this.state.connectionError?.split(':', 1)[0] ?? '';
+      if (transientCoachErrors.has(code)) this.state.connectionError = null;
+    }
     this.state.coachMode = session.coachMode; this.state.aiStatus = session.aiStatus;
     this.state.aiStatusReason = session.aiStatusReason; this.state.coachFailure = session.coachFailure;
     this.state.coachSessionLifecycle = session.lifecycle;

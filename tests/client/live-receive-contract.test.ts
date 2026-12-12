@@ -175,3 +175,23 @@ test('V2 snapshots and updates accept incomplete telemetry and sanitized failure
   assert.equal(f.client.getState().isOffline,false);
   assert.equal(f.ws.readyState,1);
 });
+
+test('a recovered coach clears its prior diagnostic without clearing other errors', async t => {
+  const f = await fixture(t);
+  const failed = {...f.b.session, aiStatus:'FAILED' as const, aiStatusReason:'PROVIDER_FAILURE' as const,
+    coachFailure:{code:'COACH_CODEX_AUTH_REQUIRED' as const}};
+  const error = (code:string,message:string) => ({code,message,retryable:false,requestId:null,currentVersion:null});
+  f.receive(6,'SESSION_STATE',failed);
+  f.receive(7,'ERROR',error('COACH_CODEX_AUTH_REQUIRED','Codex authentication failed.'));
+  assert.match(f.client.getState().connectionError ?? '',/COACH_CODEX_AUTH_REQUIRED/);
+  f.receive(8,'SESSION_STATE',{...f.b.session,aiStatus:'THINKING'});
+  f.receive(9,'SESSION_STATE',{...f.b.session,aiStatus:'READY'});
+  assert.equal(f.client.getState().connectionError,null);
+  assert.equal(f.client.getState().coachFailure,undefined);
+
+  f.receive(10,'SESSION_STATE',failed);
+  f.receive(11,'ERROR',error('RUN_NOT_READY','Run configuration is unavailable.'));
+  f.receive(12,'SESSION_STATE',{...f.b.session,aiStatus:'READY'});
+  assert.match(f.client.getState().connectionError ?? '',/RUN_NOT_READY/);
+  assert.equal(f.client.getState().isOffline,false);
+});
