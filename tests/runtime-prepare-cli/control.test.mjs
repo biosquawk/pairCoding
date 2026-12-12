@@ -18,7 +18,15 @@ function project(p) {
   fs.writeFileSync(path.join(dest,'.paircoach/settings.json'),JSON.stringify({schemaVersion:2,taskFilePath:null,taskMode:'IMPLEMENTATION',reviewNotesPath:'notes.md',aiConsent:false,contextPatterns:[],runProfiles:task.runProfiles}),{mode:0o600});
 }
 const delay = ms => new Promise(r => setTimeout(r,ms));
-async function waitFile(p, child) { for(let n=0;n<200;n++){ if(fs.existsSync(p))return; if(child.exitCode!==null)throw Error('child exited before marker');await delay(25); } throw Error('marker not reached'); }
+async function waitFile(p, child, startupMs = 5000) {
+  const deadline = Date.now() + startupMs;
+  do {
+    if (fs.existsSync(p)) return;
+    if (child.exitCode !== null || child.signalCode !== null) throw Error('child exited before marker');
+    await delay(25);
+  } while (Date.now() < deadline);
+  throw Error('marker not reached');
+}
 
 test('prepare timeout is explicit, strict and independent of task timeout; plan remains read-only',async t=>{
   const p=root(t);project(p);const a=args(p);
@@ -78,10 +86,13 @@ for (const stop of ['Ctrl+C','timeout']) test('public CLI '+stop+' interrupts bl
   if(process.platform==='win32'){t.skip('POSIX fake executable; native Windows remains NOT_RUN');return;}
   const p=root(t);project(p);const bin=path.join(p,'bin');fs.mkdirSync(bin,{mode:0o700});const marker=path.join(p,'docker-pid');
   fs.writeFileSync(path.join(bin,'docker'),`#!${process.execPath}\nprocess.stderr.write('UNIT fake daemon stalled\\n',()=>require('node:fs').writeFileSync(${JSON.stringify(marker)},String(process.pid)));setInterval(()=>{},1000);`,{mode:0o700});
-  const child=spawn(process.execPath,['scripts/runtime-prepare-cli.mjs',...args(p),'--execute','--prepare-timeout-ms',stop==='timeout'?'3000':'60000'],{cwd:repo,env:{...process.env,PATH:bin+path.delimiter+process.env.PATH},stdio:['ignore','pipe','pipe']});
+  // The public budget includes cold worker startup. Observe a blocked transport
+  // before asserting its cancellation, including when the CLI runs under coverage.
+  const startupMs=10_000;
+  const child=spawn(process.execPath,['scripts/runtime-prepare-cli.mjs',...args(p),'--execute','--prepare-timeout-ms',String(stop==='timeout'?startupMs:60000)],{cwd:repo,env:{...process.env,PATH:bin+path.delimiter+process.env.PATH},stdio:['ignore','pipe','pipe']});
   t.after(()=>{if(child.exitCode===null)child.kill('SIGKILL');});let stderr='',stdout='';child.stderr.on('data',b=>stderr+=b);child.stdout.on('data',b=>stdout+=b);
   const ended=new Promise(resolve=>child.on('close',code=>resolve(code)));
-  await waitFile(marker,child);if(stop==='Ctrl+C')child.kill('SIGINT');assert.equal(await ended,1);assert.equal(stdout,'');assert.match(stderr,/cancelling/);assert.match(stderr,/UNIT fake daemon stalled/);const terminal=JSON.parse(stderr.trim().split('\n').at(-1));assert.equal(terminal.status,'CANCELLED_RETAIN_AND_RECONCILE');assert.match(terminal.problem,stop==='timeout'?/PREPARE_TIMEOUT/:/PREPARE_CANCELLED/);
+  await waitFile(marker,child,startupMs);if(stop==='Ctrl+C')child.kill('SIGINT');assert.equal(await ended,1);assert.equal(stdout,'');assert.match(stderr,/cancelling/);assert.match(stderr,/UNIT fake daemon stalled/);const terminal=JSON.parse(stderr.trim().split('\n').at(-1));assert.equal(terminal.status,'CANCELLED_RETAIN_AND_RECONCILE');assert.match(terminal.problem,stop==='timeout'?/PREPARE_TIMEOUT/:/PREPARE_CANCELLED/);
   const receipt=JSON.parse(fs.readFileSync(path.join(p,'output/receipt.json')));assert.equal(receipt.status,'CANCELLED_RETAIN_AND_RECONCILE');assert.equal(receipt.commands.length,1);assert.ok(receipt.commands[0].error);assert.equal(fs.existsSync(path.join(p,'output/runtime-config.json')),false);
   assert.throws(()=>process.kill(Number(fs.readFileSync(marker)),0),/ESRCH/);
 });

@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { spawnPrepareCommand } from '../../scripts/runtime-prepare-control.mjs';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const linux = { skip: process.platform !== 'linux', timeout: 10000 };
+const commandTimeoutMs = 2000;
 function proc(pid) {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
@@ -34,7 +35,8 @@ async function fixture(t, mode, { stubbornLeader = false, maxBuffer = 4096 } = {
   });
   const descendantCode = `process.on('SIGTERM',()=>{});require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid}));setInterval(()=>{},1000)`;
   const leaderCode = `${stubbornLeader ? "process.on('SIGTERM',()=>{});" : ''}require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendantCode)}],{stdio:'ignore'});process.stdout.write(String(process.pid)+'\\n');process.on('SIGUSR1',()=>process.stdout.write('x'.repeat(8192)));setInterval(()=>{},1000)`;
-  operation = spawnPrepareCommand(process.execPath, ['-e', leaderCode], {env:{PATH:process.env.PATH},timeout:mode === 'timeout' ? 700 : 5000,maxBuffer}, {signal:controller.signal,onProgress:e=>{if(e.phase==='docker-stdout')output+=e.text;}});
+  // Both real Node processes must start under coverage before the command expires.
+  operation = spawnPrepareCommand(process.execPath, ['-e', leaderCode], {env:{PATH:process.env.PATH},timeout:mode === 'timeout' ? commandTimeoutMs : 5000,maxBuffer}, {signal:controller.signal,onProgress:e=>{if(e.phase==='docker-stdout')output+=e.text;}});
   for (let n=0; n<200 && (!fs.existsSync(marker) || !output); n++) await delay(10);
   assert.ok(fs.existsSync(marker) && output, 'both owned processes ready');
   leader = proc(Number(output.trim())); descendant = proc(JSON.parse(fs.readFileSync(marker)).pid);
@@ -49,7 +51,8 @@ for (const mode of ['abort','timeout','output-limit']) test(`owned stdio-ignore 
   if (mode === 'abort') f.controller.abort('tree regression cancel');
   if (mode === 'output-limit') process.kill(f.leader.pid, 'SIGUSR1');
   // Observe actual leader death while its child has no inherited transport pipe.
-  for(let n=0; n<150 && live(proc(f.leader.pid)); n++) await delay(10);
+  const leaderDeadline = started + (mode === 'timeout' ? commandTimeoutMs + 500 : 1500);
+  while (live(proc(f.leader.pid)) && Date.now() < leaderDeadline) await delay(10);
   assert.equal(live(proc(f.leader.pid)) ?? false, false, 'leader really exited before escalation');
   assert.ok(live(proc(f.descendant.pid)), 'descendant really resists TERM');
   assert.equal(settled, false, 'leader close alone cannot settle tree cancellation');
