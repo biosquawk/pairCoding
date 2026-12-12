@@ -166,22 +166,23 @@ test('automatic routing selects fast comments, normal teaching and failed-run de
   assert.equal(routeCodex(config, undefined, 'sol').reasoning_effort, 'medium');
 });
 
-test('rollout sums current-turn receipts and ignores previous cumulative totals', async t => {
+test('rollout sums unique current-turn receipts and ignores replayed totals regardless of their field order', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'codex-rollout-'));
   t.after(() => rm(root,{recursive:true,force:true}));
   const file = path.join(root,'rollout.jsonl');
   const line = (payload: object) => JSON.stringify({type:'event_msg',payload}) + '\n';
-  const receipt = (total: number, inputTokens = 111) => line({type:'token_count',info:{
-    total_token_usage:{input_tokens:total},last_token_usage:{input_tokens:inputTokens,input_tokens_details:{cached_tokens:64},
+  const receipt = (total: number, inputTokens = 111, reordered = false) => line({type:'token_count',info:{
+    total_token_usage:reordered ? {output_tokens:9,input_tokens:total} : {input_tokens:total,output_tokens:9},
+    last_token_usage:{input_tokens:inputTokens,input_tokens_details:{cached_tokens:64},
       output_tokens:9,output_tokens_details:{reasoning_tokens:2}},
   }});
   const earlier = line({type:'task_started'}) + receipt(111) + line({type:'task_complete'});
-  await writeFile(file, earlier + line({type:'task_started'}) + receipt(222) + receipt(222));
+  await writeFile(file, earlier + line({type:'task_started'}) + receipt(222) + receipt(222) + receipt(333) + receipt(222, 111, true));
   const { size, dev, ino } = await stat(file);
   const captured = { file, size, dev, ino };
   await appendFile(file, line({type:'task_started'}) + receipt(22000, 21778));
   assert.deepEqual(await readTurnUsage(captured, Buffer.byteLength(earlier)),
-    {inputTokens:111,cachedInputTokens:64,outputTokens:9,reasoningTokens:2});
+    {inputTokens:222,cachedInputTokens:128,outputTokens:18,reasoningTokens:4});
   await rename(file, path.join(root, 'rotated.jsonl'));
   await writeFile(file, line({type:'task_started'}) + receipt(250000, 250000).repeat(10));
   assert.equal(await readTurnUsage(captured, Buffer.byteLength(earlier)), undefined);

@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { canonical } from '../runtime-coordinator/storage';
 
 export type NativeUsage = { inputTokens: number; cachedInputTokens?: number; outputTokens: number; reasoningTokens?: number };
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
@@ -35,6 +36,39 @@ export function turnUsageOffset(rollout: Rollout, resumed: boolean, previous?: R
     return previous.size;
 }
 
+const addOptional = (left: number | undefined, right: number | undefined): number | undefined =>
+  left === undefined || right === undefined ? undefined : left + right;
+
+function sumUsageReceipts(lines: string[]): NativeUsage | undefined {
+  let receipts: Set<string> | undefined;
+  let total: NativeUsage | undefined;
+  for (const line of lines) {
+    if (!line) continue;
+    const event = JSON.parse(line);
+    if (event.type !== 'event_msg') continue;
+    const item = event.payload;
+    if (item?.type === 'task_started') {
+      receipts = new Set();
+      total = undefined;
+      continue;
+    }
+    if (!receipts || item?.type !== 'token_count') continue;
+    const usage = nativeUsage(item.info?.last_token_usage);
+    const cumulative = item.info?.total_token_usage;
+    if (!usage || cumulative === undefined) continue;
+    const receipt = canonical(cumulative);
+    if (receipts.has(receipt)) continue;
+    receipts.add(receipt);
+    total = total ? {
+      inputTokens: total.inputTokens + usage.inputTokens,
+      outputTokens: total.outputTokens + usage.outputTokens,
+      cachedInputTokens: addOptional(total.cachedInputTokens, usage.cachedInputTokens),
+      reasoningTokens: addOptional(total.reasoningTokens, usage.reasoningTokens),
+    } : usage;
+  }
+  return total;
+}
+
 /** Codex 0.174 emits thread totals to stdout on resume. The local rollout also
  * records response-level receipts, so prior turns never enter the calculation. */
 export async function readTurnUsage(rollout: Rollout, previousSize = 0): Promise<NativeUsage | undefined> {
@@ -51,32 +85,6 @@ export async function readTurnUsage(rollout: Rollout, previousSize = 0): Promise
     const lines = bytes.toString('utf8').split('\n');
     lines.pop();
     if (start > previousSize) lines.shift();
-    let active = false;
-    let total: NativeUsage | undefined;
-    let lastReceipt: string | undefined;
-    for (const line of lines) {
-      if (!line) continue;
-      const event = JSON.parse(line);
-      if (event.type !== 'event_msg') continue;
-      const item = event.payload;
-      if (item?.type === 'task_started') {
-        active = true;
-        total = undefined;
-        lastReceipt = undefined;
-      } else if (active && item?.type === 'token_count') {
-        const usage = nativeUsage(item.info?.last_token_usage);
-        const receipt = JSON.stringify(item.info?.total_token_usage);
-        if (!usage || receipt === lastReceipt) continue;
-        lastReceipt = receipt;
-        total = total ? {
-          inputTokens: total.inputTokens + usage.inputTokens, outputTokens: total.outputTokens + usage.outputTokens,
-          cachedInputTokens: total.cachedInputTokens === undefined || usage.cachedInputTokens === undefined ? undefined :
-            total.cachedInputTokens + usage.cachedInputTokens,
-          reasoningTokens: total.reasoningTokens === undefined || usage.reasoningTokens === undefined ? undefined :
-            total.reasoningTokens + usage.reasoningTokens,
-        } : usage;
-      }
-    }
-    return total;
+    return sumUsageReceipts(lines);
   } finally { await handle.close(); }
 }
