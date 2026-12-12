@@ -160,3 +160,36 @@ test('a demo report keeps the test count captured at the end of the exercise', t
   assert.match(report.markdown ?? '', /Uruchomienia testów\*\* \| 0 \|/);
   simulator.stopExecution();
 });
+
+test('only an automatic demo timer pause is released when the tab becomes visible', t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const simulator = new MockBackendSimulator();
+  t.after(() => simulator.stopTimer());
+  simulator.setPauseOnHidden(true);
+  simulator.startTimer();
+  simulator.setWindowPresence('HIDDEN');
+  t.mock.timers.tick(2000);
+  assert.equal(simulator.getFullState().sessionStatus, 'PAUSED');
+  assert.equal(simulator.getFullState().elapsedMs, 0);
+
+  simulator.setWindowPresence('BLURRED');
+  assert.equal(simulator.getFullState().sessionStatus, 'RUNNING');
+  t.mock.timers.tick(1000);
+  assert.equal(simulator.getFullState().elapsedMs, 1000);
+
+  simulator.pauseTimer();
+  simulator.setWindowPresence('HIDDEN');
+  simulator.setWindowPresence('FOCUSED');
+  assert.equal(simulator.getFullState().sessionStatus, 'PAUSED');
+
+  simulator.setWindowPresence('HIDDEN');
+  simulator.resumeTimer();
+  assert.equal(simulator.getFullState().sessionStatus, 'PAUSED');
+  simulator.setPauseOnHidden(false);
+  assert.equal(simulator.getFullState().sessionStatus, 'RUNNING');
+
+  simulator.setPauseOnHidden(true);
+  simulator.pauseTimer();
+  simulator.setWindowPresence('FOCUSED');
+  assert.equal(simulator.getFullState().sessionStatus, 'PAUSED');
+});

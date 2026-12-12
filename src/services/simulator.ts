@@ -57,10 +57,10 @@ export class MockBackendSimulator {
   private snapshots: SnapshotItem[] = [];
 
   // Timer
-  private startTime: number = 0;
   private elapsedMs: number = 0;
   private limitMs: number = 15 * 60 * 1000;
-  private timerInterval: any = null;
+  private timerInterval: ReturnType<typeof setInterval> | null = null;
+  private pausedByHiddenTab = false;
 
   // Intervention & Steps
   private currentInterventionId: string | null = null;
@@ -333,31 +333,42 @@ export class MockBackendSimulator {
 
   // Timer Control
   public startTimer() {
-    if (this.sessionStatus === 'RUNNING') return;
-    this.sessionStatus = this.elapsedMs >= this.limitMs ? 'OVERTIME' : 'RUNNING';
-    const lastTick = Date.now();
-
-    if (this.timerInterval) clearInterval(this.timerInterval);
-    this.timerInterval = setInterval(() => {
-      if (this.sessionStatus === 'RUNNING' || this.sessionStatus === 'OVERTIME') {
-        this.elapsedMs += 1000;
-        if (this.elapsedMs >= this.limitMs && this.sessionStatus === 'RUNNING') {
-          this.sessionStatus = 'OVERTIME';
-          this.addChatMessage(
-            'SYSTEM',
-            '⏱️ Uwaga: Przekroczono zaplanowany limit czasu sesji! Możesz kontynuować pisanie kodu bez ograniczeń.'
-          );
-        }
-        this.emit('TIMER_TICK', { elapsedMs: this.elapsedMs, limitMs: this.limitMs, status: this.sessionStatus });
-        this.emit('STATE_CHANGED', this.getFullState());
-      }
-    }, 1000);
-
+    if (this.timerInterval !== null) return;
+    if (this.pauseOnHidden && this.windowPresence === 'HIDDEN') {
+      this.sessionStatus = 'PAUSED';
+      this.pausedByHiddenTab = true;
+    } else {
+      this.startTimerInterval();
+    }
     this.emit('STATE_CHANGED', this.getFullState());
   }
 
+  private startTimerInterval() {
+    this.pausedByHiddenTab = false;
+    this.sessionStatus = this.elapsedMs >= this.limitMs ? 'OVERTIME' : 'RUNNING';
+    this.timerInterval = setInterval(() => {
+      this.elapsedMs += 1000;
+      if (this.elapsedMs >= this.limitMs && this.sessionStatus === 'RUNNING') {
+        this.sessionStatus = 'OVERTIME';
+        this.addChatMessage(
+          'SYSTEM',
+          '⏱️ Uwaga: Przekroczono zaplanowany limit czasu sesji! Możesz kontynuować pisanie kodu bez ograniczeń.'
+        );
+      }
+      this.emit('TIMER_TICK', { elapsedMs: this.elapsedMs, limitMs: this.limitMs, status: this.sessionStatus });
+      this.emit('STATE_CHANGED', this.getFullState());
+    }, 1000);
+  }
+
+  private clearTimerInterval() {
+    if (this.timerInterval !== null) clearInterval(this.timerInterval);
+    this.timerInterval = null;
+  }
+
   public pauseTimer() {
-    if (this.sessionStatus !== 'RUNNING' && this.sessionStatus !== 'OVERTIME') return;
+    if (this.timerInterval === null && !this.pausedByHiddenTab) return;
+    this.clearTimerInterval();
+    this.pausedByHiddenTab = false;
     this.sessionStatus = 'PAUSED';
     this.emit('STATE_CHANGED', this.getFullState());
   }
@@ -367,32 +378,36 @@ export class MockBackendSimulator {
   }
 
   public stopTimer() {
-    if (this.timerInterval) {
-      clearInterval(this.timerInterval);
-      this.timerInterval = null;
-    }
+    this.clearTimerInterval();
+    this.pausedByHiddenTab = false;
     this.sessionStatus = 'STOPPED';
   }
 
   public setPauseOnHidden(value: boolean) {
     this.pauseOnHidden = value;
+    this.syncTimerWithVisibility();
     this.emit('STATE_CHANGED', this.getFullState());
+  }
+
+  private syncTimerWithVisibility() {
+    if (this.pauseOnHidden && this.windowPresence === 'HIDDEN') {
+      if (this.timerInterval === null) return;
+      this.clearTimerInterval();
+      this.pausedByHiddenTab = true;
+      this.sessionStatus = 'PAUSED';
+    } else if (this.pausedByHiddenTab) {
+      this.startTimerInterval();
+    }
   }
 
   // Window presence
   public setWindowPresence(presence: WindowPresence) {
     this.windowPresence = presence;
-    if (presence === 'HIDDEN') {
-      if (this.pauseOnHidden && (this.sessionStatus === 'RUNNING' || this.sessionStatus === 'OVERTIME')) {
-        this.pauseTimer();
-      }
-      if (this.coachMode === 'ACTIVE_WATCHING') {
-        this.coachMode = 'MUTED_WINDOW_HIDDEN';
-      }
-    } else if (presence === 'FOCUSED') {
-      if (this.coachMode === 'MUTED_WINDOW_HIDDEN') {
-        this.coachMode = 'ACTIVE_WATCHING';
-      }
+    this.syncTimerWithVisibility();
+    if (presence === 'HIDDEN' && this.coachMode === 'ACTIVE_WATCHING') {
+      this.coachMode = 'MUTED_WINDOW_HIDDEN';
+    } else if (presence !== 'HIDDEN' && this.coachMode === 'MUTED_WINDOW_HIDDEN') {
+      this.coachMode = 'ACTIVE_WATCHING';
     }
     this.emit('STATE_CHANGED', this.getFullState());
   }
