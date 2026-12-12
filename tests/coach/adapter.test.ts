@@ -138,6 +138,45 @@ test('a refused editor write keeps a generated code comment in chat without anot
   assert.equal(calls, 1);
 });
 
+test('external saves preserve a live editor question unless its anchor is removed', async t => {
+  for (const removed of [false, true]) {
+    let active: AbortSignal | undefined;
+    let resolve!: (decision: CoachDecision) => void;
+    let calls = 0;
+    const f = fixture(t, {name: 'editor fixture', mode: 'CODEX', decide(context, signal) {
+      assert.equal(context.editorRequest?.intent, 'HINT');
+      calls++;
+      active = signal;
+      return new Promise(done => { resolve = done; });
+    }});
+    f.session.state.activeFilePath = 'main.py';
+    const original = 'a\n# co tu jest źle?\n';
+    const externalSave = (file: string, content: string) => {
+      writeFileSync(join(f.root, file), content);
+      return f.workspace.getDocument(file);
+    };
+    f.adapter.savedEdit(f.studentWrite(original), 'a\n');
+    await until(() => !!active);
+    try {
+      externalSave('review.md', 'other file changed\n');
+      assert.equal(active!.aborted, false, 'an unrelated save must not cancel the provider call');
+      const current = externalSave('main.py', removed ? 'x = 0\na\n' : 'x = 0\n' + original);
+      assert.equal(active!.aborted, removed);
+      resolve({kind: 'REPLY', text: 'Sprawdź zakres.'});
+      if (!removed) {
+        const hint = () => f.events.find(event => event.type === 'COACH_HINT_BUBBLE')?.payload;
+        await until(() => !!hint());
+        assert.equal(hint().documentVersion, current.version);
+        assert.equal(hint().range.startLine, 3);
+      }
+      await until(() => f.session.state.aiStatus !== 'THINKING');
+      assert.equal(f.events.filter(event => event.type === 'CHAT_REPLY').length, removed ? 0 : 1);
+      assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'), false);
+      assert.equal(calls, 1);
+    } finally { resolve({kind: 'REPLY', text: 'Sprawdź zakres.'}); }
+  }
+});
+
 test('a single save with identical requests writes at the selected committed comment', async t => {
   const lines: number[] = [];
   const suggestion = 'Zapisuje wynik ostatniego kroku.';

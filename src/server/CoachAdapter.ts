@@ -2,7 +2,7 @@ import { CodexFailure } from './coach/CodexProvider';
 import { localizeDiagnostic } from '../shared/localizeDiagnostic';
 import { randomUUID } from 'node:crypto';
 import type { ChatEntry, CoachDecision, Document, Run, Session } from '../shared/protocol';
-import type { WorkspaceService } from './WorkspaceService';
+import type { ExternalSync, WorkspaceService } from './WorkspaceService';
 import type { SessionController } from './SessionController';
 import type { WriteGate } from './WriteGate';
 import { viewOffsets } from './EditorView';
@@ -890,14 +890,21 @@ export class CoachAdapter {
         (this.chatAnalysis && state.presence === 'HIDDEN' && state.timer.pauseOnHidden)) this.abort();
     else if (!this.active && this.canPump()) queueMicrotask(() => void this.pump());
   };
-  private keepStaleEditAnalysis(): boolean {
-    return !this.owned && !!(this.activeRequest?.editorRequest?.intent === 'EDIT' || this.chatAnalysis || this.readyWaiter?.editMode);
+  private keepExternalAnalysis(change?: ExternalSync): boolean {
+    if (this.owned) return false;
+    const request = this.activeRequest?.editorRequest ?? this.editorRequest;
+    if (request?.intent === 'EDIT' || this.chatAnalysis || this.readyWaiter?.editMode) return true;
+    if (!request) return false;
+    if (change?.path !== request.path) return true;
+    if (!change.document) return false;
+    const content = redactSecrets(change.document.content, this.sensitive);
+    return editorRequestMatches(content, request.text, /\.py$/i.test(request.path)).length > 0;
   }
-  private readonly onExternal = () => {
+  private readonly onExternal = (change?: ExternalSync) => {
     this.clearPointer();
-    // Existing versions still fence the write. Keep an explicit edit turn long
-    // enough to return the plan as text if the workspace changed on disk.
-    if (this.keepStaleEditAnalysis()) return;
+    // Keep an explicit answer while its question still exists. Write authority
+    // stays tied to the original versions even if the answer can reach chat.
+    if (this.keepExternalAnalysis(change)) return;
     this.abort();
   };
   private readonly onChanged = (event: { path: string; actor: string }) => {
@@ -908,7 +915,7 @@ export class CoachAdapter {
       this.refreshAvailability();
       return;
     }
-    if (event.actor === 'EXTERNAL' && this.keepStaleEditAnalysis()) return;
+    if (event.actor === 'EXTERNAL' && this.keepExternalAnalysis()) return;
     // CODE_CHANGED classifies the saved text after this event. Keep the request
     // available to rebind it to the new version or drop it if removed.
     if (event.actor === 'STUDENT' && this.readyWaiter?.editMode) return;
