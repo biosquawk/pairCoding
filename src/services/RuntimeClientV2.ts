@@ -74,6 +74,15 @@ export class RuntimeClientV2 {
   }
   constructor(private readonly dependencies: RuntimeClientV2Dependencies) {}
   snapshot(): RuntimeClientV2State { return { ...clone(this.state), reconciliationRequired: this.requiresReconciliation() }; }
+  operationStatus() {
+    const { pending, run } = this.state;
+    return {
+      pending,
+      reconciliationRequired: this.requiresReconciliation(),
+      activeRun: !!busyRun(run),
+      run: run ? { runId: run.runId, status: run.status } : null,
+    };
+  }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private publish() { for (const listener of this.listeners) listener(); }
   /** Admission for legacy/mixed/unknown raw settings: read-only readiness is still available.

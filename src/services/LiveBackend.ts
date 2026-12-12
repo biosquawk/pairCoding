@@ -246,7 +246,7 @@ export class LiveBackend {
    * revision retains real change-and-return (ABA); READY/PENDING, presence and seq do not.
    */
   private maintenanceStamp(): string {
-    const p=this.project,s=this.session,r=this.wiring.runtime.snapshot();
+    const p=this.project,s=this.session,r=this.wiring.runtime.operationStatus();
     const e=p&&'execution' in p.capabilities?p.capabilities.execution:null;
     const vector=[this.connectionGeneration,this.stopped,this.ws?.readyState,this.clientId,
       this.maintenanceSourceRevision,this.sourceRequests,this.state.workspaceVersion,
@@ -292,17 +292,24 @@ export class LiveBackend {
     },
   });
 
+  private preparationSessionProblem(project: ProjectSnapshot, session: Wire.Session): string | undefined {
+    if (!this.synced || this.stopped || this.ws?.readyState !== 1 ||
+        project.projectId !== session.projectId || project.sessionId !== session.sessionId)
+      return 'Połącz i zsynchronizuj bieżący projekt przed przygotowaniem.';
+    if (session.lifecycle === 'FINISHED') return 'Sesja zakończona; przygotowanie niedostępne.';
+    if (session.writeOwner !== 'STUDENT' || this.preparing || this.vetoPending)
+      return 'Poczekaj na rozliczenie sterowania i Veto.';
+    if (this.finishAttempt || this.finishStarting || this.proposalDecision || this.pendingSteps.size)
+      return 'Najpierw rozstrzygnij bieżącą operację sesji.';
+  }
   private servicePreparationAuthority(captureStamp = true) {
-    const p=this.project,s=this.session,e=p&&'execution' in p.capabilities?p.capabilities.execution:null,r=this.wiring.runtime.snapshot();
+    const p=this.project,s=this.session,e=p&&'execution' in p.capabilities?p.capabilities.execution:null;
     if(!p||!s||!e)return null;
-    const active=r.run&&['QUEUED','RUNNING','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(r.run.status);
-    const reason=!this.synced||this.stopped||this.ws?.readyState!==1||p.projectId!==s.projectId||p.sessionId!==s.sessionId?'Połącz i zsynchronizuj bieżący projekt przed przygotowaniem.':
-      s.lifecycle==='FINISHED'?'Sesja zakończona; przygotowanie niedostępne.':
-      s.writeOwner!=='STUDENT'||this.preparing||this.vetoPending?'Poczekaj na rozliczenie sterowania i Veto.':
-      this.finishAttempt||this.finishStarting||this.proposalDecision||this.pendingSteps.size?'Najpierw rozstrzygnij bieżącą operację sesji.':
+    const r=this.wiring.runtime.operationStatus();
+    const reason=this.preparationSessionProblem(p,s) ?? (
       this.saves.size||this.state.fileConflict||this.sourceRequests?'Poczekaj na potwierdzenie zapisu i rozstrzygnij konflikt pliku.':
       r.pending||r.reconciliationRequired?'Najpierw rozstrzygnij bieżący Run lub zapis ustawień.':
-      active?'Zatrzymaj i rozlicz bieżące wykonanie przed przygotowaniem.':undefined;
+      r.activeRun?'Zatrzymaj i rozlicz bieżące wykonanie przed przygotowaniem.':undefined);
     return {projectId:p.projectId,clientId:this.clientId,sessionId:s.sessionId,workspaceVersion:this.state.workspaceVersion,
       configurationGeneration:e.runtime.configurationGeneration,controlEpoch:s.controlEpoch,
       stamp:captureStamp || this.observingMaintenance ? this.maintenanceStamp() : '',
@@ -418,9 +425,9 @@ export class LiveBackend {
     this.clientId = options.clientId ?? id();
     this.servicePreparation.initialize(this.storage,maintenanceKey,this.clientId,options.maintenanceIdentityError);
     this.wiring.runtime.subscribe(()=>{
-      this.state.runtime=this.wiring.runtime.snapshot();
-      if(this.state.runtime.run) this.state.activeRun=mapRun(this.state.runtime.run,this.state.activeRun);
-      this.publish();
+      const runtime=this.wiring.runtime.snapshot();
+      if(runtime.run) this.state.activeRun=mapRun(runtime.run,this.state.activeRun);
+      this.publish(runtime);
     });
     if (!this.storage && typeof window !== 'undefined') this.state.storageError = 'localStorage niedostępne. Skopiuj niezapisany draft przed zamknięciem strony.';
   }
@@ -431,8 +438,8 @@ export class LiveBackend {
     return () => { set.delete(fn); };
   }
   private emit(event: string, value: any) { this.listeners.get(event)?.forEach(fn => fn(value)); }
-  private publish() {
-    this.state.runtime={...this.wiring.runtime.snapshot(),maintenance:this.servicePreparation.snapshot()};
+  private publish(runtime=this.wiring.runtime.snapshot()) {
+    this.state.runtime={...runtime,maintenance:this.servicePreparation.snapshot()};
     this.state = { ...this.state, pendingPaths: [...this.saves.keys()], isOffline: this.project ? !this.synced : !this.shellAuthenticated,
       writeOwner: !this.synced ? 'SYNCING' : this.vetoPending ? 'STUDENT' : this.preparing ? 'SYNCING' : this.session?.writeOwner ?? 'SYNCING' };
     this.emit('state', this.state);
@@ -1703,11 +1710,10 @@ export class LiveBackend {
     if(!this.project && this.shellAuthenticated && !this.stopped)return null;
     if(!this.synced || this.stopped)return 'Połącz się z backendem przed zmianą folderu.';
     if(this.preparing || this.session?.writeOwner!=='STUDENT')return 'Przerwij pisanie trenera przed zmianą folderu.';
-    const runtime=this.wiring.runtime.snapshot();
+    const runtime=this.wiring.runtime.operationStatus();
     if(runtime.pending || runtime.reconciliationRequired || this.servicePreparation.snapshot().blocked)
       return 'Najpierw rozstrzygnij bieżącą operację środowiska; zachowaj draft.';
-    if((runtime.run&&['QUEUED','RUNNING','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(runtime.run.status)) ||
-      this.state.activeRun?.status==='RUNNING')return 'Zatrzymaj bieżące wykonanie przed zmianą folderu.';
+    if(runtime.activeRun || this.state.activeRun?.status==='RUNNING')return 'Zatrzymaj bieżące wykonanie przed zmianą folderu.';
     return null;
   }
   private folderListingScope(): string {

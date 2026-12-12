@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
 import {fixture,prepared,deferred,MemoryStorage,storageKey} from './fixture';
 import {run} from '../client-v2/fixtures';
+import type {RuntimeClientV2} from '../../src/services/RuntimeClientV2';
 
 test('explicit action only: same authenticated exact POST6/controlEpoch, durable original then fresh GET; Main/Tests independent',async t=>{
   const f=await fixture(t);assert.equal(f.posts().length,0);assert.equal(f.maintenance().canPrepare,true);
@@ -18,10 +19,12 @@ test('explicit action only: same authenticated exact POST6/controlEpoch, durable
 
 test('ordinary editor state updates avoid rebuilding maintenance authority until a command needs it', async t=>{
   const f=await fixture(t);
-  const client=f.live as unknown as {maintenanceStamp(): string};
+  const client=f.live as unknown as {maintenanceStamp(): string; wiring: {runtime: RuntimeClientV2}};
   const stamp=t.mock.method(client,'maintenanceStamp');
+  const snapshot=t.mock.method(client.wiring.runtime,'snapshot');
   for(let turn=0;turn<20;turn++) f.receive('SESSION_STATE',{...f.b.session});
   assert.equal(stamp.mock.callCount(),0);
+  assert.equal(snapshot.mock.callCount(),20,'one full runtime snapshot per editor publication');
   assert.equal(f.maintenance().canPrepare,true);
 
   const receipt=deferred();
