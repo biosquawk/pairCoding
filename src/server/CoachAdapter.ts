@@ -514,28 +514,39 @@ export class CoachAdapter {
       if ((decision.kind !== 'REPLY' && decision.kind !== 'HINT') || !decision.text.trim())
         throw new CoachResponseRejected('EDITOR_SCOPE');
       if (decision.kind === 'HINT') this.assertHintEvidence(decision, context);
-      if (request.intent === 'COMMENT' && decision.kind === 'REPLY' && repeatsCommentRequest(request.text, decision.text)) {
-        this.replyToChat(context.locale === 'en'
-          ? 'The coach repeated the request. The original comment was preserved.'
-          : 'Trener powtórzył polecenie. Zachowano oryginalny komentarz.', pending);
-        return;
-      }
-      if (request.intent === 'COMMENT' && decision.kind === 'REPLY' && writable && mayWrite) {
-        const alreadyShared = Array.from(decision.text).length > 400;
-        if (alreadyShared) this.deliverEditorText(decision.text, request, pending);
-        const document = context.documents.find(doc => doc.path === request.path)!;
-        const step = commentInsertion(document.content, request, /\.py$/i.test(request.path), decision.text);
-        const purpose = context.locale === 'en' ? 'Add a comment' : 'Dopisanie komentarza';
-        await this.executePlan({ kind: 'EDIT', purpose, path: request.path, documentVersion: request.documentVersion,
-          workspaceVersion: context.workspaceVersion, steps: [step] }, context, generation, signal, request, () => {
-          if (!alreadyShared && this.canDeliverChat(context, generation, signal)) this.replyToChat(decision.text, pending);
-        });
+      if (request.intent === 'COMMENT' && decision.kind === 'REPLY') {
+        await this.applyEditorCommentReply(decision.text, context, pending, generation, signal, writable && mayWrite);
         return;
       }
       this.deliverEditorText(decision.text, request, pending);
     } finally {
       if (this.editorRequest === pending.editorRequest && generation === this.generation) this.editorRequest = undefined;
     }
+  }
+
+  private async applyEditorCommentReply(text: string, context: CoachContext, pending: Pending, generation: number,
+      signal: AbortSignal, mayWrite: boolean): Promise<void> {
+    const request = context.editorRequest!;
+    if (repeatsCommentRequest(request.text, text)) {
+      this.replyToChat(context.locale === 'en'
+        ? 'The coach repeated the request. The original comment was preserved.'
+        : 'Trener powtórzył polecenie. Zachowano oryginalny komentarz.', pending);
+      return;
+    }
+    if (!mayWrite) {
+      this.deliverEditorText(text, request, pending);
+      return;
+    }
+
+    const alreadyShared = Array.from(text).length > 400;
+    if (alreadyShared) this.deliverEditorText(text, request, pending);
+    const document = context.documents.find(doc => doc.path === request.path)!;
+    const step = commentInsertion(document.content, request, /\.py$/i.test(request.path), text);
+    const purpose = context.locale === 'en' ? 'Add a comment' : 'Dopisanie komentarza';
+    await this.executePlan({ kind: 'EDIT', purpose, path: request.path, documentVersion: request.documentVersion,
+      workspaceVersion: context.workspaceVersion, steps: [step] }, context, generation, signal, request, () => {
+      if (!alreadyShared && this.canDeliverChat(context, generation, signal)) this.replyToChat(text, pending);
+    });
   }
 
   private async applyHintDecision(decision: Extract<CoachDecision, { kind: 'HINT' }>, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
