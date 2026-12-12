@@ -16,6 +16,7 @@ export interface ExerciseContext {
   observed: Map<string, Document>;
   runId: string | null;
   projectFingerprint?: string;
+  sprintFingerprint?: string;
 }
 
 export interface ExerciseCheckpoint {
@@ -28,6 +29,7 @@ export interface ExerciseCheckpoint {
   observed: Document[];
   runId: string | null;
   projectFingerprint?: string;
+  sprintFingerprint?: string;
   freshTurnsRemaining?: number;
 }
 
@@ -35,6 +37,8 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
   if (!value || typeof value !== 'object') return false;
   const c = value as ExerciseCheckpoint;
   const validNumber = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
+  const validFingerprint = (fingerprint: unknown) => fingerprint === undefined ||
+    typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint);
   const documents = (entries: Document[]) => Array.isArray(entries) && entries.length <= 2048 &&
     entries.every(doc => doc && typeof doc.path === 'string' && doc.path.length <= 1024 &&
       validNumber(doc.version) && typeof doc.content === 'string') &&
@@ -44,7 +48,7 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
     (c.model === undefined || isModelId(c.model)) &&
     (c.lastUsedAtMs === undefined || validNumber(c.lastUsedAtMs)) &&
     (c.freshTurnsRemaining === undefined || validNumber(c.freshTurnsRemaining) && c.freshTurnsRemaining <= freshTurnsAfterCacheMiss) &&
-    (c.projectFingerprint === undefined || typeof c.projectFingerprint === 'string' && /^[a-f0-9]{64}$/.test(c.projectFingerprint));
+    validFingerprint(c.projectFingerprint) && validFingerprint(c.sprintFingerprint);
 }
 
 function documentDiff(before: string, after: string) {
@@ -159,9 +163,12 @@ function editorView(view: CoachContext['view']) {
 function projectMemory(project: CoachContext['durableProject'], previous?: ExerciseContext) {
   const snapshot = project && { projectId: project.projectId, rules: project.rules.slice(-20), notes: project.notes.slice(-6),
     transitions: project.transitions.slice(-4), observations: project.observations.slice(-6) };
+  return changedSnapshot(snapshot, previous?.projectFingerprint);
+}
+
+function changedSnapshot<T extends object>(snapshot: T | undefined, previousFingerprint: string | undefined) {
   const fingerprint = snapshot && createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
-  if (fingerprint === previous?.projectFingerprint) return { fingerprint };
-  return { fingerprint, snapshot: snapshot ?? null };
+  return { fingerprint, snapshot: fingerprint === previousFingerprint ? undefined : snapshot ?? null };
 }
 
 function documentChanges(targets: Map<string, Document>, sent: Map<string, Document>, observed: Map<string, Document>,
@@ -200,13 +207,14 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const numbered = activeSourceView(context, active);
   const representedPath = numbered?.complete ? active?.path : undefined;
   const memory = projectMemory(context.durableProject, previous);
+  const sprint = changedSnapshot(context.sprint && projectSprintContext(context.sprint), previous?.sprintFingerprint);
   const turn = {
     locale: context.locale ?? 'pl', request, activeFilePath: active?.path,
     durableProject: memory.snapshot,
     activeFileLines: numbered?.lines,
     view: editorView(context.view),
     lastRun, fileHistory: context.fileHistory,
-    sprint: context.sprint && projectSprintContext(context.sprint),
+    sprint: sprint.snapshot,
     evidence: context.allowedEvidenceIds?.flatMap((id, index) =>
       !includeRun && id === context.lastRun?.runId ? [] : [{ index, id }]),
     // Keep every server-side index. The model picks a snapshot, and the decision
@@ -217,12 +225,12 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     })) : undefined,
   };
   const runId = includeRun ? run?.runId ?? null : previous?.runId ?? null;
-  const projectFingerprint = memory.fingerprint;
+  const state = { observed, runId, projectFingerprint: memory.fingerprint, sprintFingerprint: sprint.fingerprint };
   if (previous) {
     addChangedObservedDocuments(targets, observed, previous);
     const sent = new Map(previous.sent);
     const changes = documentChanges(targets, sent, observed, context.omittedPaths, representedPath);
-    return { input: { changes, ...turn }, state: { sent, observed, runId, projectFingerprint } };
+    return { input: { changes, ...turn }, state: { ...state, sent } };
   }
   return {
     input: {
@@ -233,6 +241,6 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
         .map(recentChatExcerpt),
       ...turn,
     },
-    state: { sent: targets, observed, runId, projectFingerprint },
+    state: { ...state, sent: targets },
   };
 }

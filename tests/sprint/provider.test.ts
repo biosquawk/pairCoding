@@ -6,30 +6,69 @@ import path from 'node:path';
 import {coreFixture,workspaceFiles} from '../qa/helpers';
 import {CodexCoachProvider} from '../../src/server/coach/CodexProvider';
 import {CoachAdapter} from '../../src/server/CoachAdapter';
+import {DurableProjectStore} from '../../src/server/DurableProjectStore';
 import {readLearningPack} from '../../src/server/sprint/LearningPack';
 import {sprintContext} from '../../src/server/sprint/sprintFacts';
-import {buildContext} from '../../src/server/coach/context';
+import type {CoachContext} from '../../src/server/coach/context';
 import type {SprintState} from '../../src/shared/sprint';
+import {nativeUsageFixture} from '../coach/native-usage-fixture';
 const pack=readLearningPack(),s:SprintState={sprintId:'s',packId:pack.id,packVersion:pack.version,topics:['http'],startLevel:1,budgetMinutes:45,elapsedMs:0,status:'ACTIVE',activeAttemptId:'a',
  attempts:[{attemptId:'a',taskId:'get-item',sessionId:'sess',startedAt:new Date().toISOString(),outcome:'IN_PROGRESS',runs:[],help:false,selfAssessment:null}],requests:[],recommendation:{taskId:null,reason:'START'}};
 const sprint=sprintContext(pack,s,1)!;
 async function until(predicate:()=>boolean) {const end=Date.now()+4000;while(!predicate()){assert.ok(Date.now()<end);await new Promise(r=>setTimeout(r,5));}}
 test('TEST201 exact admitted fragment and candidates actually reach CodexProvider stdin, no references/future fields',async t=>{
- const f=await workspaceFiles(t),record=path.join(f.base,'received.json'),exe=path.join(f.base,'fake-codex.cjs');t.after(f.cleanup);
+ const f=await workspaceFiles(t),record=path.join(f.base,'received.json'),exe=path.join(f.base,'fake-codex.cjs');
+ let project: DurableProjectStore | undefined;
+ t.after(async () => { try { project?.close(); } finally { await f.cleanup(); } });
+ project = DurableProjectStore.create(f.base, 'Sprint context');
+ project.recordExercise(f.rootPath);
+ const priorState = process.env.PAIRCOACH_CODEX_STATE;
+ process.env.PAIRCOACH_CODEX_STATE = path.join(f.base, 'codex-state');
+ t.after(() => { if (priorState === undefined) delete process.env.PAIRCOACH_CODEX_STATE; else process.env.PAIRCOACH_CODEX_STATE = priorState; });
  fs.writeFileSync(exe,`#!${process.execPath}
 const fs=require('node:fs');let input='';process.stdin.on('data',s=>input+=s);process.stdin.on('end',()=>{
+${nativeUsageFixture}
+const resume=process.argv.indexOf('resume');
+const threadId=resume<0?require('node:crypto').randomUUID():process.argv[resume+1];
 const instructionArg=process.argv.find(arg=>arg.startsWith('model_instructions_file='));
 const instructions=fs.readFileSync(JSON.parse(instructionArg.slice('model_instructions_file='.length)),'utf8');
-fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({input,instructions}));
-for(const e of [{type:'thread.started',thread_id:'synthetic'},{type:'turn.started'},{type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'Current material received.'}})}},{type:'turn.completed',usage:{input_tokens:1,output_tokens:1}}])process.stdout.write(JSON.stringify(e)+'\\n');
+const emit=e=>process.stdout.write(JSON.stringify(e)+'\\n');
+fs.writeFileSync(${JSON.stringify(record)},JSON.stringify({input,instructions,resumed:resume>=0}));
+emit({type:'thread.started',thread_id:threadId});emit({type:'turn.started'});
+emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'Current material received.'},memoryNote:''})}});
+recordUsage(threadId,{input_tokens:100,cached_input_tokens:resume>=0?80:0,output_tokens:5});
 });`,{mode:0o700});
- const ctx:any={workspaceVersion:1,controlEpoch:1,taskMode:'IMPLEMENTATION',taskFilePath:'challenge.md',reviewNotesPath:'review.md',activeFilePath:null,timer:{status:'RUNNING',elapsedMs:1,limitMs:null},documents:[],omittedPaths:[],messages:[],lastRun:null,previousInterventions:[],sprint:{...sprint,reference:'PRIVATE_REFERENCE',sources:sprint.sources.map(source=>({...source,path:'PRIVATE_PATH'}))}};
- const provider=new CodexCoachProvider(exe);await provider.decide(ctx,new AbortController().signal);
- const captured=JSON.parse(fs.readFileSync(record,'utf8')),received=JSON.parse(captured.input);
+ const augmentedSprint = { ...sprint, reference: 'PRIVATE_REFERENCE', sources: sprint.sources.map(source => ({ ...source, path: 'PRIVATE_PATH' })) };
+ const ctx:CoachContext={workspaceVersion:1,controlEpoch:1,taskMode:'IMPLEMENTATION',taskFilePath:'challenge.md',reviewNotesPath:'review.md',activeFilePath:null,timer:{status:'RUNNING',elapsedMs:1,limitMs:null},documents:[],omittedPaths:[],messages:[],lastRun:null,previousInterventions:[],allowedEvidenceIds:sprint.sources.map(source=>source.id),sprint:augmentedSprint};
+ const ask = async (value: CoachContext) => {
+   const owner = project;
+   assert.ok(owner);
+   await new CodexCoachProvider(exe, undefined, undefined, undefined, scope => owner.nativeSession(scope))
+     .decide(value, new AbortController().signal);
+   const captured = JSON.parse(fs.readFileSync(record, 'utf8'));
+   return { ...captured, wire: JSON.parse(captured.input) };
+ };
+ const captured = await ask(ctx), received = captured.wire;
  assert.match(captured.instructions,/attemptId/);
  assert.match(captured.instructions,/verbatim in the supplied fragment/);
  assert.deepEqual(received.sprint.sources,sprint.sources);assert.equal(received.sprint.attemptId,'a');
  assert.doesNotMatch(JSON.stringify(received),/PRIVATE_REFERENCE|PRIVATE_PATH|references|ApiApplication.java/);
+ const projectFile = project.projectFile;
+ project.close();
+ project = DurableProjectStore.open(projectFile);
+ const repeat = await ask({ ...ctx, sprint: structuredClone(augmentedSprint) });
+ assert.equal(repeat.resumed, true);
+ assert.equal(Object.hasOwn(repeat.wire, 'sprint'), false);
+ assert.deepEqual(repeat.wire.evidence, received.evidence);
+ const changed = await ask({ ...ctx, sprint: { ...augmentedSprint, help: true } });
+ assert.equal(changed.resumed, true);
+ assert.equal(changed.wire.sprint.help, true);
+ assert.deepEqual(changed.wire.sprint.sources, sprint.sources);
+ const cleared = await ask({ ...ctx, sprint: undefined, allowedEvidenceIds: [] });
+ assert.equal(cleared.resumed, true);
+ assert.equal(cleared.wire.sprint, null);
+ assert.deepEqual(cleared.wire.evidence, []);
+ t.diagnostic(`Unchanged sprint snapshot omitted from resumed stdin (${Buffer.byteLength(JSON.stringify(received.sprint))} B).`);
 });
 for(const unknown of [false,true])test('TEST201 admitted source IDs: '+(unknown?'unknown rejected':'real fragment citation selected by application'),async t=>{
  const f=await coreFixture(t,{'main.py':'value = 1\n'});f.workspace.updateSettings({...f.workspace.settings,aiConsent:true,contextPatterns:['*.py']});f.session.start(null,false);
