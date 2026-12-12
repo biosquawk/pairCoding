@@ -255,12 +255,17 @@ test('chat and editor share a managed Codex home and thread across tab switches,
   await fs.writeFile(path.join(userHome,'config.toml'),globalConfig);
   await fs.writeFile(path.join(userHome,'AGENTS.md'),'DO NOT INCLUDE GLOBAL FIXTURE');
   await fs.mkdir(path.join(userHome,'skills'));
-  const previous=process.env.CODEX_HOME;process.env.CODEX_HOME=userHome;
+  const previous={CODEX_HOME:process.env.CODEX_HOME,PAIRCOACH_CODEX_STATE:process.env.PAIRCOACH_CODEX_STATE};
+  process.env.CODEX_HOME=userHome;
+  process.env.PAIRCOACH_CODEX_STATE=path.join(f.base,'managed-codex');
   const budget=new ModelBudget();
   const provider=new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget);
   t.after(()=>{
     provider.resetExerciseThread();
-    if(previous===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=previous;
+    for (const [name,value] of Object.entries(previous)) {
+      if (value===undefined) delete process.env[name];
+      else process.env[name]=value;
+    }
   });
   const active='main.py', first='def preview_sum(a, b):\n    return a - b\n';
   const request=(content:string,file=active)=>({...context,locale:'en' as const,
