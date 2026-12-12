@@ -27,6 +27,8 @@ const localizedCoachOutput: ReadonlySet<ServerMessage['type']> = new Set([
 ]);
 const transientCoachErrors = new Set<string>([...coachFailureCodes, 'COACH_ANALYSIS_TIMEOUT']);
 const durableProjectOpenTimeoutMs = 20_000;
+const reconnectDelays = [500, 1000, 2000];
+const localReconnectDelays = [...reconnectDelays, 4000, 8000];
 
 function classifyServerSequence(message: ServerMessage, session: Pick<Wire.Session, 'sessionId'> | null, lastSeq: number) {
   if (message.protocolVersion !== '3.0' || !Number.isSafeInteger(message.seq) || message.seq < 1 ||
@@ -600,9 +602,11 @@ export class LiveBackend {
     // Another live tab owns the session. Retrying cannot authorize this tab;
     // retain drafts and unknown outcomes until the user explicitly reconnects.
     if(connectionProblem)return;
-    if (this.retries < 3) {
-      const delay = [500, 1000, 2000][this.retries++];
-      clearTimeout(this.reconnectTimer); this.reconnectTimer = setTimeout(() => void this.connect(), delay);
+    // A bootstrapped local server can take several seconds to return from a restart.
+    const retryDelay = (this.bootstrapsLocalAuth ? localReconnectDelays : reconnectDelays)[this.retries];
+    if (retryDelay !== undefined) {
+      this.retries++;
+      clearTimeout(this.reconnectTimer); this.reconnectTimer = setTimeout(() => void this.connect(), retryDelay);
     } else {
       this.state.connectionError = this.proposalDecision?.notice ?? this.finishAttempt?.notice ?? this.decisionResultError
         ?? 'Offline. Draft jest lokalny, nie na dysku. Wybierz „Połącz ponownie”.'; this.publish();

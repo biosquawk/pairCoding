@@ -9,9 +9,9 @@ import { createPairCoachServer } from '../../src/server/http';
 import type { RunProfileV2 } from '../../src/shared/runtime-v2';
 import { seedRuntimeSettings, settings as fixtureSettings } from '../qa/helpers';
 
-async function until(condition: () => boolean, label: string) {
-  const end = Date.now() + 6000;
-  while (!condition()) { if (Date.now() >= end) throw new Error(`Timeout: ${label}`); await new Promise(r => setTimeout(r, 20)); }
+async function until(condition: () => boolean, label: string, timeoutMs = 6000) {
+  const end = performance.now() + timeoutMs;
+  while (!condition()) { if (performance.now() >= end) throw new Error(`Timeout: ${label}`); await delay(20); }
 }
 test('REAL reconnect refreshes a bootstrap token after the local server restarts', {timeout: 15000}, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paircoach-local-token-'));
@@ -38,7 +38,7 @@ test('REAL reconnect refreshes a bootstrap token after the local server restarts
   assert.equal(fs.readFileSync(path.join(root, 'solution.ts'), 'utf8'),'const value = 1;\n');
 });
 
-test('REAL reconnect reopens a saved project after slow server recovery', { timeout: 20000 }, async t => {
+test('REAL reconnect reopens a saved project after slow server recovery', { timeout: 45000 }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paircoach-reopen-'));
   const root = path.join(dir, 'exercise');
   fs.mkdirSync(root);
@@ -58,21 +58,26 @@ test('REAL reconnect reopens a saved project after slow server recovery', { time
     return new Response(receipt, { status: response.status, headers: response.headers });
   } });
   t.after(async () => { client.close(); await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const exerciseConnected = () => !client.getState().isOffline &&
+    client.getState().files.some(file => file.path === 'solution.ts');
+  const synchronizationDeadline = 12000;
   await client.connect();
-  assert.equal(await client.createDurableProject(dir, 'Reopen fixture'), true);
-  assert.equal(await client.openProject(root), true);
-  await until(() => !client.getState().isOffline, 'initial saved exercise ready');
+  assert.equal(await client.createDurableProject(dir, 'Reopen fixture'), true, client.getState().projectError ?? undefined);
+  assert.equal(await client.openProject(root), true, client.getState().connectionError ?? undefined);
+  await until(exerciseConnected, 'initial saved exercise snapshot received', synchronizationDeadline);
   const selected = client.getState().durableProject!;
   const oldToken = client.getAuthToken();
+  assert.ok(oldToken);
 
   await app.close();
+  // An ordinary service restart can stay offline past the first three short retries.
+  await delay(4500);
   app = createPairCoachServer({ ...options, port });
   await app.listen();
-  await until(() => client.getAuthToken() !== oldToken && !client.getState().isOffline &&
-    client.getState().durableProject === null, 'authorized empty launcher after restart');
+  await until(() => !!client.getAuthToken() && client.getAuthToken() !== oldToken && !client.getState().isOffline &&
+    client.getState().durableProject === null, 'authorized empty launcher after restart', synchronizationDeadline);
   assert.equal(await client.openDurableProject(selected.projectFile), true, client.getState().projectError ?? undefined);
-  await until(() => !client.getState().isOffline && client.getState().files.some(file => file.path === 'solution.ts'),
-    'replacement socket has the saved exercise');
+  await until(exerciseConnected, 'replacement socket has the saved exercise', synchronizationDeadline);
   assert.equal(client.getState().durableProject?.id, selected.id);
   assert.equal(openPosts, 1, 'recovery does not replay the open mutation');
 });
