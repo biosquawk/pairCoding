@@ -27,7 +27,7 @@ import type { Settings } from '../shared/protocol';
 import {projectRunFacts, type RunFacts} from './coach/runFacts';
 import type { ChatEntry, CoachDecision, Document, Proposal, Report, Run } from '../shared/protocol';
 import { apiError, CommandLedger, TransportError, validateRequest, type CommandLedgerOptions, type ClientMessage } from './transport';
-import { validateTaskForProfile, validateReconcileMutationRequestV2, validateMutationOutcomeV2, validateV2WireShape, validateV2Request } from '../shared/validation-v2';
+import { validateReconcileMutationRequestV2, validateMutationOutcomeV2, validateV2WireShape, validateV2Request } from '../shared/validation-v2';
 import type { ProjectV2, RunRequestV2, SessionBundleV2, UpdateSettingsRequestV2 } from '../shared/runtime-v2';
 import type { LanguageView } from '../shared/language-v2';
 import { validateLanguageClientMessage } from '../shared/validation-v2';
@@ -40,8 +40,7 @@ import type { DockerTransport } from './execution/DockerTransport';
 import type { RuntimeEnvironment, RuntimeReadinessDependencies } from './runtime-config';
 import { createRuntimeStartup, requireRuntimeWorkspace, type RuntimeStartup } from './runtime-coordinator/RuntimeStartup';
 import { validateRuntimeOpenProjectRequest, validateRuntimeClientMessage, validateRuntimeNetworkPrepareRequest } from './runtime-coordinator/RuntimeHttpValidation';
-import { readRuntimeProject, applyRuntimeSettingsMetadata } from './runtime-coordinator/RuntimeProject';
-import { runtimeTaskFields } from './runtime-config';
+import { readRuntimeProject, applyRuntimeSettingsMetadata, describeUnavailableExecution, describeUnmeasuredExecution } from './runtime-coordinator/RuntimeProject';
 import { RuntimeSettingsMutation } from './runtime-coordinator/RuntimeSettingsMutation';
 import { DurableMutationJournal } from './runtime-coordinator/MutationJournal';
 import { RuntimeRunMutation } from './runtime-coordinator/RuntimeRunMutation';
@@ -305,8 +304,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(binding?.runtimeError && core.readSettings().settings !== null) {
       const problem = {code:'RUNTIME_STATE_UNAVAILABLE',message:'Execution state or owned Docker client configuration cannot be safely initialized.',
         recovery:'Place the runtime configuration outside original/prepared sources, retain prior ownership and repair the private canonical runtime state. Manual editing remains available.',retryable:true};
-      project.capabilities.execution.runtime.state='CONFIG_ERROR';project.capabilities.execution.runtime.problem=problem;
-      project.capabilities.execution.modes={RUN_MAIN:{canRun:false,problem},RUN_TESTS:{canRun:false,problem}};
+      project.capabilities.execution = describeUnavailableExecution(project.capabilities.execution, problem);
     }
     return project;
   }
@@ -354,26 +352,12 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       // confirmation behind engine/cache/tool probes. The immutable staged result is an
       // explicitly unmeasured, fail-closed projection; the ordinary post-response snapshot
       // performs current readiness. Run still has its independent real admission checks.
-      const selected=configuration.resolved??configuration.local;
-      const pending={code:'RUNTIME_READINESS_PENDING',message:'Execution readiness has not been measured for these saved settings.',
-        recovery:'Keep editing. The connected session will receive actual runtime readiness separately.',retryable:true};
-      const problem=configuration.problem??pending;
-      const execution:ProjectV2['capabilities']['execution']={runtime:{profileId:selected?.profile.id??null,label:selected?.profile.label??'',
-        configurationGeneration:configuration.configurationGeneration,taskFields:runtimeTaskFields(selected?.profile),
-        state:configuration.problem?'CONFIG_ERROR':'PREPARE_REQUIRED',problem},
-        modes:{RUN_MAIN:{canRun:false,problem},RUN_TESTS:{canRun:false,problem}}};
-      if(configuration.resolved)for(const mode of ['RUN_MAIN','RUN_TESTS'] as const) {
-        const run=request.settings.runProfiles.find(p=>p.kind===mode);
-        if(!run || !validateTaskForProfile(configuration.resolved.profile,run))execution.modes[mode]={canRun:false,
-          problem:{code:'TASK_CONFIG_INVALID',message:'Task selectors are absent or incompatible with the active runtime.',
-            recovery:'Review task selectors in project settings.',retryable:false}};
-      }
+      let execution = describeUnmeasuredExecution(configuration, request.settings, 'SAVE');
       const language=languageProjection(bound);
       if(owner.runtimeError) {
         const problem={code:'RUNTIME_STATE_UNAVAILABLE',message:'Execution state cannot be safely initialized.',
           recovery:'Repair canonical private runtime storage. Manual editing remains available.',retryable:true};
-        execution.runtime.state='CONFIG_ERROR';execution.runtime.problem=problem;
-        execution.modes={RUN_MAIN:{canRun:false,problem},RUN_TESTS:{canRun:false,problem}};
+        execution = describeUnavailableExecution(execution, problem);
       }
       capabilities={execution,language};
     });

@@ -2,10 +2,10 @@
 import type { SettingsV2Store, SettingsReadResult } from '../settings-v2';
 import type { WorkspaceService } from '../WorkspaceService';
 import type { RuntimeConfiguration, RuntimeReadinessDependencies } from '../runtime-config';
-import { aggregateRuntimeReadiness, runtimeTaskFields } from '../runtime-config';
-import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ExecutionView, type ProjectV2, type SettingsV2 } from '../../shared/runtime-v2';
+import { aggregateRuntimeReadiness, runtimeProblem, runtimeTaskFields } from '../runtime-config';
+import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ExecutionView, type ProjectV2, type RunKind, type RuntimeProblem, type SettingsV2 } from '../../shared/runtime-v2';
 import type { LanguageView } from '../../shared/language-v2';
-import { validateLanguageView, validateSettingsV2, validateV2WireShape } from '../../shared/validation-v2';
+import { validateLanguageView, validateSettingsV2, validateTaskForProfile, validateV2WireShape } from '../../shared/validation-v2';
 import { AppError } from '../errors';
 import { readRecord, sha256 } from './storage';
 
@@ -49,6 +49,37 @@ export function applyRuntimeSettingsMetadata(workspace: WorkspaceService, form: 
   const { schemaVersion: _version, runProfiles: _profiles, ...metadata } = form;
   workspace.settings = { ...structuredClone(metadata), runProfiles: [] };
 }
+
+/** Project known selector failures while actual execution readiness is still pending. */
+export function describeUnmeasuredExecution(configuration: RuntimeConfiguration, settings: SettingsV2,
+  source: 'SAVE' | 'EDITOR'): ExecutionView {
+  const { resolved } = configuration;
+  const selected = resolved ?? configuration.local;
+  const problem = configuration.problem ?? (source === 'SAVE'
+    ? runtimeProblem('RUNTIME_READINESS_PENDING', 'Execution readiness has not been measured for these saved settings.',
+      'Keep editing. The connected session will receive actual runtime readiness separately.', true)
+    : runtimeProblem('RUNTIME_READINESS_PENDING', 'Execution readiness has not been measured for this editor snapshot.',
+      'Keep editing. The connected session will receive the actual runtime readiness separately.', true));
+  const mode = (kind: RunKind) => {
+    const run = settings.runProfiles.find(profile => profile.kind === kind);
+    const taskInvalid = resolved && (!run || !validateTaskForProfile(resolved.profile, run));
+    return { canRun: false, problem: taskInvalid
+      ? runtimeProblem('TASK_CONFIG_INVALID', 'Task selectors are absent or incompatible with the active runtime.', 'Review task selectors in project settings.')
+      : problem };
+  };
+  return {
+    runtime: { profileId: selected?.profile.id ?? null, label: selected?.profile.label ?? '',
+      configurationGeneration: configuration.configurationGeneration, taskFields: runtimeTaskFields(selected?.profile),
+      state: configuration.problem ? 'CONFIG_ERROR' : 'PREPARE_REQUIRED', problem },
+    modes: { RUN_MAIN: mode('RUN_MAIN'), RUN_TESTS: mode('RUN_TESTS') },
+  };
+}
+
+export function describeUnavailableExecution(execution: ExecutionView, problem: RuntimeProblem): ExecutionView {
+  return { runtime: { ...execution.runtime, state: 'CONFIG_ERROR', problem },
+    modes: { RUN_MAIN: { canRun: false, problem }, RUN_TESTS: { canRun: false, problem } } };
+}
+
 /** Coherent read for the actual HTTP/WS coordinator. Readiness always consumes Store.settings,
  * NOT form/project.settings. Editor-only reads never call runtime ports or grant Run.
  * Caller supplies the actual language authority, never a READY stub.
@@ -82,13 +113,7 @@ export async function readRuntimeProject(options: {
     // Configuration/settings errors are synchronous in the existing aggregator (zero ports).
     execution = await aggregateRuntimeReadiness(configuration, before.source.settings, options.readiness);
   } else {
-    const selected = configuration.resolved;
-    const problem = { code: 'RUNTIME_READINESS_PENDING', message: 'Execution readiness has not been measured for this editor snapshot.',
-      recovery: 'Keep editing. The connected session will receive the actual runtime readiness separately.', retryable: true };
-    execution = { runtime: { profileId: selected?.profile.id ?? null, label: selected?.profile.label ?? '',
-      configurationGeneration: configuration.configurationGeneration, taskFields: runtimeTaskFields(selected?.profile),
-      state: 'PREPARE_REQUIRED', problem },
-      modes: { RUN_MAIN: { canRun: false, problem }, RUN_TESTS: { canRun: false, problem } } };
+    execution = describeUnmeasuredExecution(configuration, before.source.settings, 'EDITOR');
   }
   const finish = () => {
     // Retain the genuine readable/binding/version guards at final publication,

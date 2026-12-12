@@ -82,6 +82,16 @@ test('SAVE confirms the original HTTP while postcommit read-only readiness remai
   assert.equal(original.outcome.result.capabilities.execution.modes.RUN_TESTS.canRun,false);
   assert.equal(original.outcome.result.capabilities.execution.modes.RUN_TESTS.problem.code,'TASK_CONFIG_INVALID');
   assert.equal(f.live.getState().runtime.reconciliationRequired,false);
+  const beforeRead = f.counts();
+  const editor = await f.http('GET', '/api/project', undefined);
+  assert.equal(editor.status, 200);
+  assert.equal(editor.body.workspaceVersion, original.outcome.result.workspaceVersion);
+  const execution = editor.body.capabilities.execution;
+  assert.equal(execution.runtime.problem.code, 'RUNTIME_READINESS_PENDING');
+  assert.equal(execution.modes.RUN_MAIN.canRun, false);
+  assert.equal(execution.modes.RUN_MAIN.problem.code, 'RUNTIME_READINESS_PENDING');
+  assert.deepEqual(execution.modes.RUN_TESTS, original.outcome.result.capabilities.execution.modes.RUN_TESTS);
+  assert.deepEqual(f.counts(), beforeRead, 'editor read retains certain selector diagnostics without probing readiness');
   // This bound exercises the real unchanged client deadline, not a mocked timer or budget bump.
   await delay(5200);f.mark('READINESS_HELD_OVER_5S');
   assert.equal(f.events.some(x=>x.name==='CLIENT_HTTP_ABORT'),false);assert.equal(f.calls.length,1);
@@ -101,6 +111,30 @@ test('own genuine WS version publication before original fast HTTP200 confirms e
   assert.ok(f.events.find(x=>x.name==='CLIENT_HTTP_HEADERS'&&x.status===200));
   assert.ok(f.events.find(x=>x.name==='CLIENT_OBSERVED_WS1'));assert.equal(f.events.some(x=>x.name==='CLIENT_HTTP_ABORT'),false);
   record('own-publication.json',{result,events:f.events,counts:f.counts()});
+});
+test('a saved incompatible Main selector leaves a valid Tests selector independent in the editor projection', async t => {
+  const f = await fixture(t);
+  f.hold();
+  const settings = { ...f.settings, runProfiles: [
+    { ...f.settings.runProfiles[0], task: { ...f.settings.runProfiles[0].task,
+      entry: { kind: 'JAVA_MAIN', className: 'demo.Main' } } },
+    { kind: 'RUN_TESTS', timeoutMs: 1000, task: { workingDirectory: '.', entry: { kind: 'TESTS' },
+      tests: { paths: ['main.js'], names: [] } } },
+  ] };
+  const result = await f.live.saveRuntimeSettings(settings, 0);
+  assert.equal(result.ok, true);
+  await f.entered.promise;
+  const counts = f.counts();
+  const editor = await f.http('GET', '/api/project', undefined);
+  assert.equal(editor.status, 200);
+  assert.deepEqual(editor.body.settings, settings);
+  const { modes } = editor.body.capabilities.execution;
+  assert.deepEqual(modes.RUN_MAIN, f.journal()[0].outcome.result.capabilities.execution.modes.RUN_MAIN);
+  assert.equal(modes.RUN_MAIN.problem.code, 'TASK_CONFIG_INVALID');
+  assert.equal(modes.RUN_TESTS.canRun, false);
+  assert.equal(modes.RUN_TESTS.problem.code, 'RUNTIME_READINESS_PENDING');
+  assert.deepEqual(f.counts(), counts);
+  f.release.release();
 });
 test('genuine postcommit Veto epoch before original HTTP200 remains fail-closed even after student control returns',async t=>{
   const f=await fixture(t,true,true);
