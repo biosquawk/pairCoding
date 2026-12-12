@@ -2098,15 +2098,31 @@ export class LiveBackend {
       const report = await this.http<Wire.Report>('/api/session/finish', 'POST', body);
       if (this.finishAttempt !== attempt || this.stopped) return;
       if (attempt.replaced || !this.finishReportMatches(attempt, report)) { this.unknownFinish(attempt); return; }
-      this.state.report = mapReport(this.latestFinishReport(attempt, report)); this.finishAttempt = null; this.publish();
-      void this.refreshSnapshots();
+      this.state.report = mapReport(this.latestFinishReport(attempt, report));
+      this.publishFinishedSession();
     } catch (error) {
-      if ((attempt && this.finishAttempt !== attempt) || this.stopped) return;
-      if (attempt && (!(error instanceof HttpRejectedError) || error.ambiguous)) this.unknownFinish(attempt,
-        error instanceof HttpRejectedError ? error.message : error instanceof HttpDeadlineError ? 'Brak odpowiedzi serwera (5 s).' : 'Nie odebrano poprawnej odpowiedzi serwera.');
-      else { if (attempt) this.finishAttempt = null; this.fail(error); }
+      this.handleFinishError(attempt, error);
     } finally { this.finishStarting = false; }
   }
+
+  private publishFinishedSession() {
+    this.finishAttempt = null;
+    this.publish();
+    void this.refreshSnapshots();
+  }
+
+  private handleFinishError(attempt: FinishAttempt | null, error: unknown) {
+    if (this.stopped || (attempt && this.finishAttempt !== attempt)) return;
+    if (attempt && (!(error instanceof HttpRejectedError) || error.ambiguous)) {
+      const cause = error instanceof HttpRejectedError ? error.message
+        : error instanceof HttpDeadlineError ? 'Brak odpowiedzi serwera (5 s).' : 'Nie odebrano poprawnej odpowiedzi serwera.';
+      this.unknownFinish(attempt, cause);
+      return;
+    }
+    if (attempt) this.finishAttempt = null;
+    this.fail(error);
+  }
+
   private unknownFinish(attempt: FinishAttempt, cause = 'Nie potwierdzono odpowiedzi serwera.') {
     attempt.unknown = true;
     attempt.notice = attempt.replaced
@@ -2141,9 +2157,23 @@ export class LiveBackend {
     if (!attempt || attempt.replaced || !this.finishReportMatches(attempt, report)) return;
     attempt.observedReport = report; void this.reconcileFinish();
   }
+
+  private isCurrentFinishAttempt(attempt: FinishAttempt): boolean {
+    return this.finishAttempt === attempt && !this.stopped && this.synced && !attempt.replaced &&
+      this.session?.sessionId === attempt.sessionId;
+  }
+
+  private confirmsFinishedSession(attempt: FinishAttempt, report: Wire.Report, session: Wire.Session): boolean {
+    const observed = attempt.observedReport;
+    return this.isCurrentFinishAttempt(attempt) && session.sessionId === attempt.sessionId &&
+      session.lifecycle === 'FINISHED' && session.workspaceVersion === report.sourceWorkspaceVersion &&
+      observed !== null && this.finishReportMatches(attempt, report) &&
+      report.reportId === observed.reportId && report.snapshotId === observed.snapshotId;
+  }
+
   private async reconcileFinish() {
     const attempt = this.finishAttempt;
-    if (!attempt?.unknown || attempt.replaced || this.stopped || !this.synced || attempt.sessionId !== this.session?.sessionId) return;
+    if (!attempt?.unknown || !this.isCurrentFinishAttempt(attempt)) return;
     if (attempt.reading) { attempt.readAgain = true; return; }
     attempt.reading = true;
     try {
@@ -2151,17 +2181,12 @@ export class LiveBackend {
       // absence of evidence, NOT proof of failure and never permission to POST.
       const report = await this.http<Wire.Report>(`/api/session/report?sessionId=${encodeURIComponent(attempt.sessionId)}`);
       const session = await this.http<Wire.Session>('/api/session');
-      const observed = attempt.observedReport;
-      if (this.finishAttempt !== attempt || this.stopped || !this.synced || attempt.replaced
-        || this.session?.sessionId !== attempt.sessionId || session.sessionId !== attempt.sessionId
-        || session.lifecycle !== 'FINISHED' || session.workspaceVersion !== report.sourceWorkspaceVersion
-        || !observed || !this.finishReportMatches(attempt, report)
-        || report.reportId !== observed.reportId || report.snapshotId !== observed.snapshotId) return;
-      this.state.report = mapReport(this.latestFinishReport(attempt, report)); this.sessionState(session); this.finishAttempt = null;
+      if (!this.confirmsFinishedSession(attempt, report, session)) return;
+      this.state.report = mapReport(this.latestFinishReport(attempt, report));
+      this.sessionState(session);
       if (this.decisionResultError === attempt.notice) this.decisionResultError = null;
       if (this.state.connectionError === attempt.notice) this.state.connectionError = this.proposalDecision?.notice ?? this.decisionResultError ?? attempt.previousError;
-      this.publish();
-      void this.refreshSnapshots();
+      this.publishFinishedSession();
     } catch { /* Keep UNKNOWN; a later report/state/authorized snapshot may retry GET only. */ }
     finally {
       attempt.reading = false;
