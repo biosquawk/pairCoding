@@ -23,9 +23,14 @@ test('fresh and resumed turns carry their own locale even after switching files'
  const context:any={workspaceVersion:1,controlEpoch:1,taskMode:'IMPLEMENTATION',taskFilePath:'t',documents,omittedPaths:[],messages:[],lastRun:null};
  const provider=new CodexCoachProvider('',1000,config);
  const capture:any[]=[];
+ const resumed:boolean[]=[];
+ const threadId=randomUUID();
  (provider as any).invoke=async (...args:any[])=>{
   capture.push(args);
-  args[10]?.(100); // Successful measured turn may be resumed.
+  const thread=args[9] as {id?:string};
+  resumed.push(!!thread.id);
+  thread.id=threadId; // The native invocation sets the ID before settling usage.
+  args[10]?.({inputTokens:100,cachedInputTokens:60,outputTokens:5});
  };
  for(const [locale,activeFilePath] of [['pl','a'],['en','b'],['pl','a']] as const)
   await provider.decide({...context,locale,activeFilePath},new AbortController().signal);
@@ -34,6 +39,7 @@ test('fresh and resumed turns carry their own locale even after switching files'
  assert.match(requests[0].applicationTurnRules,/po polsku/);
  assert.match(requests[1].applicationTurnRules,/MUST be in English/);
  assert.match(requests[2].applicationTurnRules,/po polsku/);
+ assert.deepEqual(resumed,[false,true,true]);
  assert.ok(capture.every(args=>args[2]===capture[0][2]&&args[2].includes('applicationTurnRules')));
  assert.ok(requests.slice(1).every(request=>!Object.hasOwn(request,'documents')));
 });
