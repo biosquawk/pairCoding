@@ -344,7 +344,10 @@ test('TEST-025 consent off = zero provider invocations, fallback honestly OFF', 
   f.workspace.updateSettings({ ...f.workspace.settings, aiConsent: true });
   fallback.trigger('START');
   assert.equal(f.session.getSession().aiStatus, 'OFF');
-  assert.ok(f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.text.includes('nie udaje Gemini')));
+  const notice = f.events.find(event => event.type === 'CHAT_REPLY');
+  assert.match(notice?.payload.text, /Sprawdź konfigurację dostawcy/);
+  assert.doesNotMatch(notice?.payload.text, /Gemini|GEMINI_API_KEY/);
+  assert.equal(calls, 0);
   fallback.close();
 });
 

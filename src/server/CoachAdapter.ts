@@ -203,7 +203,9 @@ export class CoachAdapter {
       if (!this.fallbackAnnounced) {
         this.fallbackAnnounced = true;
         this.options.emit('CHAT_REPLY', { replyTo: message?.messageId ?? null,
-          text: this.options.contextExtras?.().locale === 'en' ? 'AI coach disabled: no provider configured. The editor remains available; the local fallback does not analyze your code.' : 'Trener AI wyłączony: brak GEMINI_API_KEY. Edytor działa; lokalny fallback nie analizuje kodu ani nie udaje Gemini.' });
+          text: this.options.contextExtras?.().locale === 'en'
+            ? 'The AI coach is off. Check the provider configuration in PairCoach. You can continue editing.'
+            : 'Trener AI jest wyłączony. Sprawdź konfigurację dostawcy w PairCoach. Możesz dalej edytować pliki.' });
       }
       return;
     }
