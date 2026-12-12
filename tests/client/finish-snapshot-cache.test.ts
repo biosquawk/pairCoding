@@ -125,6 +125,7 @@ async function fixture(t: TestContext, withTrainingProject = false) {
   };
   return { app, client, root, other, requests, frames, hold, posts, lists, ids, actual, finished, cached, finish, updateDurableOnServer,
     openOnServer, holdSaves: () => heldSaveSessions.add(app.session.state.sessionId),
+    releaseSaves: () => heldSaveSessions.delete(app.session.state.sessionId),
     suppressVetoFrame: () => { suppressVetoFrame = true; } };
 }
 
@@ -268,6 +269,49 @@ test('REAL reconnect to another exercise preserves unsent edits only for their o
   assert.equal(f.client.getState().files.find(item => item.path === file)?.content, draft);
   await f.client.flushAll();
   assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), draft);
+});
+
+for (const mode of ['edit', 'switch'] as const) test(`REAL late recreation of a deleted file preserves a newer ${mode === 'edit' ? 'draft' : 'exercise'}`, { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const file = 'main.py', diskPath = path.join(f.root, file);
+  const draft = 'print("restored draft")\n', newer = 'print("newer edit")\n';
+  await f.client.selectFile(file);
+  const reconnect = f.hold('/api/durable-project');
+  f.client.reconnect();
+  await reconnect.arrived.promise;
+  f.client.saveFileContent(file, draft);
+  fs.unlinkSync(diskPath);
+  f.app.workspace.scanExternal();
+  reconnect.release.resolve();
+  await until(() => f.client.getState().writeOwner === 'STUDENT' && !!f.client.getState().fileConflict?.diskDeleted, 'deleted draft conflict');
+
+  const held = f.hold('/api/file');
+  const restore = f.client.resolveConflict('KEEP_LOCAL');
+  await held.arrived.promise;
+  assert.equal(fs.readFileSync(diskPath, 'utf8'), draft);
+  await until(() => f.client.getState().pendingPaths.length === 0, 'WebSocket confirmed the recreated file');
+  if (mode === 'edit') {
+    f.holdSaves();
+    f.client.saveFileContent(file, newer);
+    assert.deepEqual(f.client.getState().pendingPaths, [file]);
+  } else {
+    await f.openOnServer(f.other);
+    await until(() => !f.client.getState().isOffline && f.client.getState().scenario.title === f.other, 'connected to second exercise');
+  }
+
+  held.release.resolve();
+  await restore;
+  if (mode === 'edit') {
+    assert.deepEqual(f.client.getState().pendingPaths, [file]);
+    assert.equal(f.client.getState().files.find(item => item.path === file)?.content, newer);
+    f.releaseSaves();
+    f.client.reconnect();
+    await until(() => !f.client.getState().isOffline && !f.client.getState().pendingPaths.length, 'new draft committed after reconnect');
+    assert.equal(fs.readFileSync(diskPath, 'utf8'), newer);
+  } else {
+    assert.equal(f.client.getState().scenario.title, f.other);
+    assert.equal(fs.readFileSync(path.join(f.other, file), 'utf8'), 'print("second")\n');
+  }
 });
 
 test('REAL delayed Open cannot publish an exercise replaced before its readback', { timeout: 15000 }, async t => {

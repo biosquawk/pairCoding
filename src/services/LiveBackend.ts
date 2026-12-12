@@ -2420,6 +2420,34 @@ export class LiveBackend {
     }
   }
   restoreSnapshotById(snapshotId: string) { this.safeSend('PROPOSAL_REQUEST', { kind: 'RESTORE_SNAPSHOT', snapshotId }); }
+
+  private async recreateDeletedDraft(path: string, save: Save) {
+    const scope = this.saveScope();
+    if (!scope) return;
+    const current = () => !this.stopped && sameJSON(scope, this.saveScope());
+    const content = save.draft.content;
+    try {
+      const project = await this.http<ProjectSnapshot>('/api/file', 'POST', this.commandBody({
+        operation: 'CREATE', path, newPath: null, content, baseVersion: null, controlEpoch: scope.controlEpoch,
+      }));
+      if (!current()) return;
+      if (project.projectId !== scope.projectId || project.sessionId !== scope.sessionId)
+        throw new Error('Odpowiedź operacji na pliku dotyczy innej sesji.');
+
+      // The create may already be visible through WebSocket and the student may have typed again.
+      if (this.saves.get(path) === save && save.draft.content === content) {
+        clearTimeout(save.timer);
+        this.saves.delete(path);
+      }
+      this.projectState(project.workspaceVersion >= this.state.workspaceVersion ? project : this.project!);
+      if (!this.documents.has(path)) await this.loadFile(path);
+      if (!current()) return;
+      if (this.state.fileConflict?.path === path && !this.saves.get(path)?.conflict) this.state.fileConflict = null;
+      this.persist();
+      this.publish();
+    } catch (error) { if (current()) this.fail(error); }
+  }
+
   async resolveConflict(choice: 'KEEP_LOCAL' | 'LOAD_DISK') {
     const conflict = this.state.fileConflict; if (!conflict) return;
     const save = this.saves.get(conflict.path), doc = this.documents.get(conflict.path); if (!save || (!doc && !conflict.diskDeleted)) return;
@@ -2435,12 +2463,8 @@ export class LiveBackend {
     try { this.storage?.setItem(`${this.key()}:conflict:${conflict.path}:${Date.now()}`, JSON.stringify(conflict)); }
     catch { this.state.storageError = 'Nie można zachować kopii konfliktu. Skopiuj obie wersje przed rozstrzygnięciem.'; this.publish(); return; }
     if (conflict.diskDeleted) {
-      if (choice === 'KEEP_LOCAL') {
-        try {
-          const project = await this.http<ProjectSnapshot>('/api/file', 'POST', this.commandBody({ operation: 'CREATE', path: conflict.path, newPath: null, content: save.draft.content, baseVersion: null, controlEpoch: this.session?.controlEpoch }));
-          clearTimeout(save.timer); this.saves.delete(conflict.path); this.projectState(project); await this.loadFile(conflict.path);
-        } catch (error) { this.fail(error); return; }
-      } else { clearTimeout(save.timer); this.saves.delete(conflict.path); this.state.activePath = ''; }
+      if (choice === 'KEEP_LOCAL') return this.recreateDeletedDraft(conflict.path, save);
+      clearTimeout(save.timer); this.saves.delete(conflict.path); this.state.activePath = '';
       this.state.fileConflict = null; this.projectState(this.project!); this.persist(); this.publish(); return;
     }
     if (choice === 'KEEP_LOCAL') { save.conflict = false; save.draft.baseVersion = doc!.version; this.schedule(conflict.path); }
