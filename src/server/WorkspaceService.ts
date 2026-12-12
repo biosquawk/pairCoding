@@ -261,7 +261,8 @@ export class WorkspaceService extends EventEmitter {
       }
       raw = buffer.subarray(0, read);
     } finally { fs.closeSync(fd); }
-    const fingerprint = stamp + ':' + hash(raw);
+    const rawHash = hash(raw);
+    const fingerprint = stamp + ':' + rawHash;
     const utf8Bom = raw.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
     let content: string;
     try {
@@ -272,11 +273,12 @@ export class WorkspaceService extends EventEmitter {
         error: new AppError(400, 'UNSUPPORTED_ENCODING', 'Only UTF-8 text is supported; original bytes remain untouched.') };
     }
     const eol = content.includes('\r\n') ? 'CRLF' : 'LF';
-    content = lf(content);
+    const normalized = lf(content);
+    const contentHash = !utf8Bom && normalized === content ? rawHash : hash(normalized);
     let readOnly = false;
     try { fs.accessSync(absolute, fs.constants.W_OK); } catch { readOnly = true; }
-    return { stamp: fingerprint, raw, error: null, document: { path: relative, version: 1, content,
-      contentHash: hash(content), languageId: this.language(relative), eol, utf8Bom, readOnly } };
+    return { stamp: fingerprint, raw, error: null, document: { path: relative, version: 1, content: normalized,
+      contentHash, languageId: this.language(relative), eol, utf8Bom, readOnly } };
   }
 
   private language(relative: string): Document['languageId'] {
@@ -663,7 +665,7 @@ export class WorkspaceService extends EventEmitter {
 
     // Read through the original descriptor. An editor may still write through a
     // handle that it opened before the rename, so validate again after reading.
-    const bytes = Buffer.alloc(MAX_BYTES + 1);
+    const bytes = Buffer.alloc(originalBytes.length + 1);
     let length = 0;
     while (length < bytes.length) {
       const count = fs.readSync(sourcePin, bytes, length, bytes.length - length, length);
