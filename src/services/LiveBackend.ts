@@ -1501,7 +1501,15 @@ export class LiveBackend {
     this.helloSnapshot=null;this.state={...emptyLiveState(),...metadata};
     this.publish();
   }
-  private durableBody(extra:object={}) {return {requestId:id(),clientId:this.clientId,projectId:this.state.durableProject?.id??null,sessionId:this.session?.sessionId??null,...extra};}
+  private durableBody(extra: object = {}) {
+    return {
+      ...extra,
+      requestId: id(),
+      clientId: this.clientId,
+      projectId: this.state.durableProject?.id ?? null,
+      sessionId: this.session?.sessionId ?? null,
+    };
+  }
   private installDurableSelection(metadata: DurableProjectState): void {
     this.acceptDurableState(metadata);
     this.installEmptyShell();
@@ -1667,7 +1675,9 @@ export class LiveBackend {
       if(!current())throw Error('PROJECT_STATE_CHANGED');
       const afterSave=this.folderOpenProblem();if(afterSave)throw Error(afterSave);
       const sprint=this.state.durableProject?.sprint;
-      const body=this.durableBody({expectedSprintId:sprint?.sprintId??null,expectedAttemptId:sprint?.activeAttemptId??null,action,...extra});
+      const body = this.durableBody({
+        ...extra, expectedSprintId: sprint?.sprintId ?? null, expectedAttemptId: sprint?.activeAttemptId ?? null, action,
+      });
       let result:import('../shared/sprint').SprintView;
       let error:unknown;
       try {result=await this.http('/api/durable-project/sprint','POST',body);}

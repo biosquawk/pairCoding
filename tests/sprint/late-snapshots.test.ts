@@ -97,6 +97,37 @@ async function fixture(t: TestContext) {
   return { app, client, directory, requests, frames, hold, stateWhen, ids, snapshotState, actual, started };
 }
 
+test('REAL sprint action uses the current session and selected action when options carry stale fields', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  const sprint = f.started.sprint!;
+  const original = currentAttempt(sprint);
+  const projectId = f.client.getState().durableProject!.id;
+
+  const result = await f.client.sprintAction('harder', {
+    action: 'example',
+    expectedSprintId: null,
+    expectedAttemptId: null,
+    clientId: 'stale-tab',
+    sessionId: 'old-session',
+    projectId: 'old-project',
+    requestId: 'old-request',
+  });
+
+  const requests = f.requests.filter(request => request.route === '/api/durable-project/sprint' && request.method === 'POST');
+  assert.equal(requests.length, 2, 'start and exactly one transition');
+  const { body, status } = requests[1];
+  assert.deepEqual({
+    action: body.action, expectedSprintId: body.expectedSprintId, expectedAttemptId: body.expectedAttemptId,
+    clientId: body.clientId, sessionId: body.sessionId, projectId: body.projectId,
+  }, {
+    action: 'harder', expectedSprintId: sprint.sprintId, expectedAttemptId: original.attemptId,
+    clientId: 'late-snapshots-tab', sessionId: original.sessionId, projectId,
+  });
+  assert.notEqual(body.requestId, 'old-request');
+  assert.equal(status, 200);
+  assert.equal(currentAttempt(result.sprint!).taskId, 'create-item');
+});
+
 for (const dropOld of [false, true]) {
   test(`REAL sprintAction(harder): delayed A snapshot ${dropOld ? 'error' : 'success'} cannot publish into B`, { timeout: 15000 }, async t => {
     const f = await fixture(t), a = currentAttempt(f.started.sprint!);
