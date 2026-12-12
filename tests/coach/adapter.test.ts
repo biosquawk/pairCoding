@@ -274,6 +274,33 @@ test('a single save with identical requests writes at the selected committed com
   assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), `a\n${question}\nb = 1\n# ${suggestion}\n`);
 });
 
+test('a later explicit repetition gets one bubble on its own line', async t => {
+  const calls: Readonly<CoachContext>[] = [];
+  const f = fixture(t, { name: 'repeated comment fixture', mode: 'CODEX', async decide(context) {
+    calls.push(context);
+    return { kind: 'REPLY', text: 'Follow the saved branch.' };
+  } });
+  f.session.state.activeFilePath = 'main.py';
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const question = '# AI: Why does this branch run?';
+  const before = `a\n${question}\nb = 1\n`;
+  f.studentWrite(before);
+  const repeat = `${question}\n${before}`;
+  const saved = f.studentWrite(repeat);
+  f.adapter.savedEdit(saved, before);
+  t.mock.timers.tick(350);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].editorRequest?.line, 1);
+  await Promise.resolve();
+  const hints = f.events.filter(event => event.type === 'COACH_HINT_BUBBLE');
+  assert.equal(hints.length, 1);
+  assert.equal(hints[0].payload.range.startLine, 1);
+
+  f.adapter.savedEdit(f.studentWrite(`\n${repeat}`), repeat);
+  t.mock.timers.tick(350);
+  assert.equal(calls.length, 1);
+});
+
 test('a completed explicit coach edit captures the workspace only once', async t => {
   let contextReads = 0;
   const f = fixture(t, { name: 'editor fixture', mode: 'CODEX', async decide() {

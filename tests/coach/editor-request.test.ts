@@ -42,6 +42,20 @@ test('commit delta follows unfinished request, not history, and drops deleted qu
   assert.equal(request(first+'\n'+second, first, secondText, false), undefined);
   assert.equal(request(first, '', firstText, false), undefined);
 });
+test('a repeated explicit comment targets its new line without reactivating a moved comment', () => {
+  const question = '// AI: Why does this branch run?';
+  const before = ['class First {}', question, 'class Second {}'].join('\n');
+  const cases: Array<[string, number]> = [
+    [question + '\n' + before, 1],
+    [before + '\n' + question, 4],
+  ];
+  for (const [source, line] of cases) {
+    assert.deepEqual(committedEditorRequest(before, source, undefined, false),
+      { text: 'AI: Why does this branch run?', line, intent: 'HINT' });
+    assert.equal(committedEditorRequest(source, '\n' + source, undefined, false), undefined);
+  }
+  assert.equal(committedEditorRequest(before, question + '\nclass First {}\nclass Second {}', undefined, false), undefined);
+});
 test('ordinary code and prose are not requests; delimiter handling and bounded input', () => {
   const ordinary = [
     'String label = "Could be null.";', 'int x = test ? 1 : 0;', '// TODO?', '// Odłóż na później',

@@ -101,13 +101,42 @@ function candidates(source: string, python: boolean): SourceRequest[] {
   return result;
 }
 
+function requestCounts(requests: readonly SourceRequest[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const request of requests) {
+    const key = normalizedComment(request.text);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function repeatedRequest(before: string, after: string, old: Map<string, number>, current: SourceRequest[]): SourceRequest | undefined {
+  const counts = requestCounts(current);
+  const repeated = current.filter(request => {
+    const key = normalizedComment(request.text);
+    return counts.get(key)! > (old.get(key) ?? 0);
+  });
+  if (!repeated.length) return;
+
+  const beforeLines = before.split('\n'), afterLines = after.split('\n');
+  let first = 0, beforeEnd = beforeLines.length, afterEnd = afterLines.length;
+  while (first < beforeEnd && first < afterEnd && beforeLines[first] === afterLines[first]) first++;
+  while (beforeEnd > first && afterEnd > first && beforeLines[beforeEnd - 1] === afterLines[afterEnd - 1]) {
+    beforeEnd--;
+    afterEnd--;
+  }
+  const changed = repeated.filter(request => request.line > first && request.line <= afterEnd);
+  if (changed.length === 1) return changed[0];
+}
+
 export function committedEditorRequest(before: string, after: string, previous: string | undefined,
   python: boolean): SourceRequest | undefined {
   const current = candidates(after, python);
   if (!current.length) return;
-  const old = new Set(candidates(before, python).map(request => normalizedComment(request.text)));
+  const old = requestCounts(candidates(before, python));
   const added = current.filter(request => !old.has(normalizedComment(request.text))).at(-1);
-  return added ?? (previous ? editorRequestMatches(after, previous, python).at(-1) : undefined);
+  return added ?? repeatedRequest(before, after, old, current) ??
+    (previous ? editorRequestMatches(after, previous, python).at(-1) : undefined);
 }
 
 export function editorRequestMatches(source: string, text: string, python: boolean): SourceRequest[] {
