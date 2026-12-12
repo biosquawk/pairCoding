@@ -490,9 +490,11 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         }
       }
     })().catch(error=>{if(current())emit('ERROR',apiError(error));}).finally(()=>{
-      peer.refreshing=false;
-      if(peers.get(ws)===peer && peer.authenticated && peer.handshakeGeneration!==generation)refreshReadiness(ws);
-      else if(peer.readinessDeferred && current() && !controlPreparing && session.state.writeOwner==='STUDENT')refreshReadiness(ws);
+      peer.refreshing = false;
+      if (peers.get(ws) !== peer || !peer.authenticated) return;
+      // Re-enter through the same admission check for a new HELLO or a missed
+      // refresh. It leaves the refresh deferred while the coach owns the editor.
+      if (peer.handshakeGeneration !== generation || (peer.readinessDeferred && current())) refreshReadiness(ws);
     });
   }
   function refreshConnectedReadiness() { for(const [ws,peer] of peers)if(peer.authenticated)refreshReadiness(ws); }
