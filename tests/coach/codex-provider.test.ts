@@ -78,6 +78,27 @@ test('a resumed turn that has already started is accounted for and is not automa
   assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
 });
 
+test('a started turn with an invalid decision retires the resumed thread before the next request', async t => {
+  const f = await fake(t, `
+    fs.appendFileSync(record+'.attempts',argv.includes('resume')?'resume\\n':'fresh\\n');
+    if(argv.includes('resume')){
+      emit({type:'thread.started',thread_id:'synthetic'});
+      emit({type:'turn.started'});
+      emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'UNSUPPORTED'}})}});
+      emit({type:'turn.completed',usage:{input_tokens:30000,output_tokens:5}});
+    }else{${success}}
+  `);
+  const budget = new ModelBudget();
+  const provider = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000, undefined, undefined, undefined, budget);
+  const signal = new AbortController().signal;
+  await provider.decide(context, signal);
+  await assert.rejects(provider.decide(context, signal), {message:'COACH_CODEX_INVALID_RESPONSE',requestStarted:true});
+  assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\n');
+  await provider.decide(context, signal);
+  assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
+  assert.equal(budget.snapshot().inputTokens, 30002);
+});
+
 test('a rollout first seen after resume cannot bill historical usage', async t => {
   const f = await fake(t, `
     const resume=argv.indexOf('resume');

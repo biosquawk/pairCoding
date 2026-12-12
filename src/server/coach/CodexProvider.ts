@@ -180,7 +180,13 @@ export class CodexCoachProvider implements CoachProvider {
               runId: turn.state.runId, sent: [...turn.state.sent.values()], observed: [...turn.state.observed.values()] });
           }, routeCodex(this.configuration,context));
         } catch (error) {
-          if (!(error instanceof CodexFailure) || signal.aborted || generation !== this.exerciseGeneration) throw error;
+          if (!(error instanceof CodexFailure) || generation !== this.exerciseGeneration) throw error;
+          if (error.requestStarted) {
+            // A failed or aborted turn can still append expensive native history.
+            if (thread.id) this.resetExerciseThread();
+            throw error;
+          }
+          if (signal.aborted) throw error;
           if (!retriedAuth && error.retryAuth) {
             retriedAuth = true;
             continue;
@@ -188,9 +194,6 @@ export class CodexCoachProvider implements CoachProvider {
           if (!retriedResume && thread.id &&
               ['COACH_CODEX_TOOL_EVENT', 'COACH_CODEX_UNEXPECTED_EVENT', 'COACH_CODEX_INCOMPLETE'].includes(error.diagnostic.code)) {
             this.resetExerciseThread();
-            // The first request may already have incurred usage. A new user
-            // request can use the fresh thread without silently paying twice.
-            if (error.requestStarted) throw error;
             retriedResume = true;
             generation = this.exerciseGeneration;
             thread = { turns: 0, inputTokens: 0 };
