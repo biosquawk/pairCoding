@@ -144,6 +144,27 @@ test('a resumed exercise sends edits to previously seen inactive files and keeps
   assert.equal(deleted.state.sent.has(testFile), false);
 });
 
+test('ordinary chat after external edits keeps unseen files and omitted test suffixes out of the resumed input', () => {
+  const helper = {path:'internal_helper.py',version:1,content:'print("old helper")\n'};
+  const testFile = 'tests/test_main.py';
+  const testSource = 'pass\n'.repeat(800);
+  const documents = [...context.documents.map(document => document.path === testFile
+    ? {...document,content:testSource} : document), helper];
+  const first = exerciseTurn({...context,documents,lastRun:failed});
+  assert.equal(first.state.sent.has(helper.path),false);
+  assert.equal(Buffer.byteLength(first.state.sent.get(testFile)!.content),3000);
+  const after = documents.map(document => document.path === helper.path
+    ? {...document,content:'print("new helper")\n',version:2}
+    : document.path === testFile ? {...document,content:testSource + 'print("new test suffix")\n',version:2} : document);
+  const second = exerciseTurn({...context,documents:after},first.state);
+  assert.ok('changes' in second.input);
+  assert.deepEqual(second.input.changes,[]);
+  assert.equal(second.state.sent.has(helper.path),false);
+  assert.equal(second.state.sent.get(testFile)?.content,first.state.sent.get(testFile)?.content);
+  const focused = exerciseTurn({...context,documents:after,activeFilePath:helper.path},second.state);
+  assert.match(JSON.stringify(focused.input),/new helper/);
+});
+
 test('resumed turns send project memory only when the projected snapshot changes', () => {
   const project = { projectId:'fixture', rules:['Keep examples short'], notes:['Arrays'], transitions:[], observations:[] };
   const fresh = exerciseTurn({ ...context, durableProject: project });

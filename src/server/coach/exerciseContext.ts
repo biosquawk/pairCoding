@@ -86,8 +86,12 @@ function selectDocuments(context: Readonly<CoachContext>, observed: Map<string, 
 function addChangedObservedDocuments(targets: Map<string, Document>, observed: Map<string, Document>,
   previous: ExerciseContext) {
   for (const [file, document] of observed) {
+    const sent = previous.sent.get(file);
     const prior = previous.observed.get(file);
-    if (prior && prior.content !== document.content && !targets.has(file)) targets.set(file, document);
+    if (!sent || !prior || prior.content === document.content || targets.has(file)) continue;
+    // A delta refreshes material already shared with the thread. Keep an
+    // inactive excerpt bounded until a turn explicitly selects that file.
+    targets.set(file, sent.content === prior.content ? document : excerpt(document, Buffer.byteLength(sent.content)));
   }
 }
 
