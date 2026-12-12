@@ -274,3 +274,21 @@ test('a long demo hint keeps the last whole character and publishes it once', t 
   assert.ok(state.chatEntries.at(-1)?.message.endsWith(retained + '...'));
   assert.equal(stateUpdates, 1);
 });
+
+test('a demo conflict compares the current draft until the user resolves it', () => {
+  const simulator = new MockBackendSimulator();
+  const path = simulator.getFullState().activePath;
+  simulator.updateFileContent(path, 'first draft');
+  simulator.toggleOffline(true);
+  simulator.simulateExternalFileSync();
+  const disk = simulator.getFullState().fileConflict?.diskContent;
+  assert.ok(disk);
+
+  simulator.updateFileContent(path, 'continued draft');
+  assert.deepEqual(simulator.getFullState().fileConflict, {path, localDraftContent: 'continued draft', diskContent: disk});
+  simulator.toggleOffline(false);
+  assert.match(simulator.getFullState().chatEntries.at(-1)?.message ?? '', /Rozstrzygnij konflikt/);
+  simulator.resolveConflict('KEEP_LOCAL');
+  assert.equal(simulator.getFullState().fileConflict, null);
+  assert.equal(simulator.getFile(path)?.content, 'continued draft');
+});

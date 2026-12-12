@@ -261,19 +261,20 @@ export class MockBackendSimulator {
     file.content = content;
     file.version += 1;
     this.workspaceVersion += 1;
-
-    // Invalidate pointer or hint bubble if document version changed
-    if (this.activePointer && this.activePointer.path === path) {
-      this.activePointer = null;
-    }
-    if (this.activeHintBubble && this.activeHintBubble.path === path) {
-      this.activeHintBubble = null;
+    this.invalidateFileAnnotations(path);
+    if (this.fileConflict?.path === path) {
+      this.fileConflict = { ...this.fileConflict, localDraftContent: content };
     }
 
     if (fromUser) this.scheduleCoachResumeAfterEdit(path, content);
 
     this.emit('FILE_UPDATED', { ...file, isExternalOrSnapshot });
     this.emit('STATE_CHANGED', this.getFullState());
+  }
+
+  private invalidateFileAnnotations(path: string) {
+    if (this.activePointer?.path === path) this.activePointer = null;
+    if (this.activeHintBubble?.path === path) this.activeHintBubble = null;
   }
 
   private clearVetoCooldownTimer() {
@@ -1000,24 +1001,24 @@ export class MockBackendSimulator {
   }
 
   public resolveConflict(choice: 'KEEP_LOCAL' | 'LOAD_DISK') {
-    if (!this.fileConflict) return;
-    const file = this.files.get(this.fileConflict.path);
-    if (file) {
-      if (choice === 'LOAD_DISK') {
-        file.content = this.fileConflict.diskContent;
-        file.version += 1;
-        this.workspaceVersion += 1;
-        this.addChatMessage('SYSTEM', `Rozwiązano konflikt: Załadowano wersję pliku ${file.path} z dysku.`);
-        this.emit('FILE_UPDATED', { ...file, isExternalOrSnapshot: true });
-      } else {
-        file.version += 1;
-        this.workspaceVersion += 1;
-        this.addChatMessage('SYSTEM', `Rozwiązano konflikt: Zachowano Twój lokalny draft pliku ${file.path}.`);
-        this.emit('FILE_UPDATED', { ...file, isExternalOrSnapshot: false });
-      }
-    }
+    const conflict = this.fileConflict;
+    if (!conflict) return;
     this.fileConflict = null;
-    this.emit('STATE_CHANGED', this.getFullState());
+    const file = this.files.get(conflict.path);
+    if (!file) {
+      this.emit('STATE_CHANGED', this.getFullState());
+      return;
+    }
+
+    const fromDisk = choice === 'LOAD_DISK';
+    if (fromDisk) file.content = conflict.diskContent;
+    file.version += 1;
+    this.workspaceVersion += 1;
+    this.invalidateFileAnnotations(file.path);
+    this.addChatMessage('SYSTEM', fromDisk
+      ? `Rozwiązano konflikt: Załadowano wersję pliku ${file.path} z dysku.`
+      : `Rozwiązano konflikt: Zachowano Twój lokalny draft pliku ${file.path}.`);
+    this.emit('FILE_UPDATED', { ...file, isExternalOrSnapshot: fromDisk });
   }
 
   public updateProjectSettings(settings: ProjectSettings) {
@@ -1080,10 +1081,11 @@ export class MockBackendSimulator {
     this.isOffline = force !== undefined ? force : !this.isOffline;
     if (this.isOffline) {
       this.addChatMessage('SYSTEM', '🔌 Utracono połączenie z serwerem. Zmiany niepotwierdzone (status szary).');
+    } else if (this.fileConflict) {
+      this.addChatMessage('SYSTEM', `🟢 Połączenie z serwerem przywrócone. Rozstrzygnij konflikt pliku ${this.fileConflict.path}.`);
     } else {
       this.addChatMessage('SYSTEM', '🟢 Połączenie z serwerem przywrócone. Wszystkie wersje zsynchronizowane.');
     }
-    this.emit('STATE_CHANGED', this.getFullState());
   }
 
   // Finish Exercise & Generate Report
