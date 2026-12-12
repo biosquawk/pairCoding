@@ -47,6 +47,7 @@ export const boundedFiles = [
   'tests/client/editor-view-p2.test.ts',
   'tests/client/editor-view-p2-chat.test.ts',
   'tests/client/finish-network-unknown.test.ts',
+  'tests/client/finish-snapshot-cache.test.ts',
   'tests/client/live.test.ts',
   'tests/client/live-receive-contract.test.ts',
   'tests/client/report-history-p2.test.ts',

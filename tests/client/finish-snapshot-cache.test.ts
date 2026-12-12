@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { LiveBackend } from '../../src/services/LiveBackend';
 import { createPairCoachServer } from '../../src/server/http';
 import type * as Wire from '../../src/shared/protocol';
+import { fixtureRuntimeArguments } from '../qa/helpers';
 
 async function until(read: () => boolean, label: string) {
   const end = Date.now() + 3000;
@@ -26,9 +27,12 @@ async function fixture(t: TestContext, withTrainingProject = false) {
     fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'challenge.md'), '# Exercise\n');
     fs.writeFileSync(path.join(dir, 'main.py'), `print(${JSON.stringify(path.basename(dir))})\n`);
   }
+  const runtimeRoot = path.join(base, 'runtime');
+  fs.mkdirSync(runtimeRoot);
   const token = 'fixture-' + crypto.randomUUID();
   const app = createPairCoachServer({ rootPath: withTrainingProject ? undefined : root, token,
-    port: 0, enableCoach: false, enableExecution: true });
+    port: 0, enableCoach: false, enableExecution: true,
+    runtimeArguments: await fixtureRuntimeArguments(runtimeRoot), runtimeEnvironment: {} });
   const port = await app.listen(), baseUrl = `http://127.0.0.1:${port}`;
   const gates: Gate[] = [], allGates: Gate[] = [], requests: { path: string; method: string; body: any; status?: number; value?: any; done?: boolean }[] = [];
   const frames: { direction: string; type: string; payload: any }[] = [];
@@ -98,6 +102,8 @@ async function fixture(t: TestContext, withTrainingProject = false) {
     assert.equal(await client.openProject(root), true, client.getState().connectionError ?? undefined);
   }
   await until(() => !client.getState().isOffline && lists().some(r => r.done), 'real HELLO snapshot and initial empty list');
+  const { layout } = JSON.parse(fs.readFileSync(path.join(app.workspace.dataDir, 'runtime-execution-layout.json'), 'utf8'));
+  assert.equal(path.dirname(layout.stateDirectory), path.join(runtimeRoot, '.paircoach-runtime', 'projects'));
   assert.deepEqual(ids(), []);
   assert.ok(frames.some(f => f.direction === 'out' && f.type === 'HELLO'));
   const openOnServer = async (rootPath: string) => {
