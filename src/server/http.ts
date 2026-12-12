@@ -212,6 +212,11 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if (lastRun.finishedAt) facts.push({ type: 'RUN', run: clone(lastRun) });
     }
     if (type === 'SESSION_REPORT') report = clone(payload as Report);
+    recordPublishedConversation(message);
+  }
+
+  function recordPublishedConversation(message: ReturnType<typeof envelope>) {
+    const { type, payload } = message;
     const isChatHint = type === 'COACH_HINT_BUBBLE' && (payload as { source?: string }).source !== 'EDITOR_REQUEST';
     if (type !== 'CHAT_REPLY' && type !== 'ACTION_PROPOSAL' && !isChatHint) return;
     chat.push({
@@ -224,6 +229,31 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if (!durable) chat = chat.slice(-100);
     persistProject();
   }
+
+  function sendPublishedMessage(message: ReturnType<typeof envelope>, encoded: string, usageSnapshot: string | null) {
+    for (const [ws, peer] of peers) {
+      if (!peer.authenticated || ws.readyState !== WebSocket.OPEN) continue;
+      if (ws.bufferedAmount > 8 * 1024 * 1024) {
+        ws.close(1013, 'Slow consumer');
+        continue;
+      }
+      if (ws.protocol === tokenUsageSocketProtocol) ws.send(usageSnapshot ?? encoded);
+      else if (message.type === 'TOKEN_USAGE_UPDATED')
+        ws.send(JSON.stringify({ ...message, type: 'SESSION_STATE', payload: session.getSession() }));
+      else ws.send(encoded);
+    }
+  }
+
+  function notifyCoachOfPublishedRun(run: Run) {
+    if (!run.finishedAt) return;
+    if (durable?.snapshot().sprint) respondState();
+    coach?.updateRun?.(clone(run));
+    if (!transitioning && !coach?.updateRun) {
+      session.noteNewFact('RUN');
+      coach?.trigger('RUN');
+    }
+  }
+
   // All authenticated peers see every seq, including targeted ACKs. Payloads contain no credentials.
   function emit(type:string,payload:unknown,messageId?:string) {
     if (closing) return;
@@ -239,23 +269,14 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     const usageSnapshot = type==='SESSION_SNAPSHOT' && usagePeers && binding
       ? JSON.stringify({...message,payload:{...(payload as SessionBundleV2),tokenUsage:binding.usage()}}) : null;
     recordPublishedMessage(message);
-    for (const [ws,p] of peers) if (p.authenticated && ws.readyState===WebSocket.OPEN) {
-      if (ws.bufferedAmount > 8*1024*1024) { ws.close(1013,'Slow consumer'); continue; }
-      if (ws.protocol===tokenUsageSocketProtocol) ws.send(usageSnapshot ?? encoded);
-      else if (usageUpdate) ws.send(JSON.stringify({...message,type:'SESSION_STATE',payload:session.getSession()}));
-      else ws.send(encoded);
-    }
+    sendPublishedMessage(message, encoded, usageSnapshot);
     // A full snapshot resets the existing client's PREPARE/step cache. Publish readiness
     // only after the actual control handoff has settled, never over an in-flight intervention.
     if(type==='CONTROL_STATE' && session.state.writeOwner==='STUDENT')queueMicrotask(()=>{
       for(const [ws,peer] of peers)if(peer.readinessDeferred)refreshReadiness(ws);
     });
     // Coach updates can publish more frames. Send this sequence before reentering emit.
-    if (type==='RUN_STATE' && (payload as Run).finishedAt) {
-      if (durable?.snapshot().sprint) respondState();
-      coach?.updateRun?.(clone(payload as Run));
-      if(!transitioning && !coach?.updateRun) {session.noteNewFact('RUN');coach?.trigger('RUN');}
-    }
+    if (type === 'RUN_STATE') notifyCoachOfPublishedRun(payload as Run);
   }
   async function getProject(measureReadiness=true,admitRead?:<T>(read:()=>T)=>Promise<T>):Promise<ProjectV2> {
     return readProject(measureReadiness,admitRead);
