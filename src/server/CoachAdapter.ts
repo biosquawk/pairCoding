@@ -145,33 +145,10 @@ export class CoachAdapter {
   savedEdit(document: Readonly<Document>, previousContent: string, editKind?: string): void {
     if (!canRequestCoachFromEdit(editKind)) return;
     const { workspace, session } = this.options;
-    const { path, version, content } = document;
     if (this.closed || this.options.canAnalyze?.() === false || !workspace.settings.aiConsent ||
         !session.canDiscuss(true, false, true)) return;
-    let keepEditorDeadline = false;
-    if (/\.(java|py|js|jsx|ts|tsx)$/i.test(path) && isContextPathAllowed(path) &&
-        workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) {
-      const safe = redactSecrets(content, this.sensitive);
-      const active = this.activeRequest?.editorRequest;
-      const python = /\.py$/i.test(path);
-      const previous = this.editorRequest?.path === path ? this.editorRequest.text : undefined;
-      const request = committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, python);
-      if (active?.path === path && !editorRequestMatches(safe, active.text, python).length &&
-          (request || active.intent !== 'EDIT')) this.abort();
-      if (request) {
-        const editorRequest = { ...request, path, documentVersion: version };
-        if (Buffer.byteLength(safe, 'utf8') > CONTEXT_DOCUMENT_BYTES) {
-          if (previous !== undefined) this.clearDeferredEditorRequest();
-          this.reportEditorContextLimit(document, editorRequest);
-          return;
-        }
-        // Re-anchor an unchanged question without restarting its debounce on every save.
-        keepEditorDeadline = !!this.editTimer && request.text === previous;
-        this.editorRequest = editorRequest;
-        session.noteNewFact('EDITOR');
-      }
-      else if (previous !== undefined) this.editorRequest = undefined;
-    }
+    const request = this.updateEditorRequestFromSave(document, previousContent);
+    if (request === 'CONTEXT_LIMIT') return;
     if (session.state.cooldownAfterVeto || !this.editorRequest && (session.state.aiStatus === 'FAILED' || this.activeRequest?.editorRequest)) return;
     if (!this.explicitOnly && !this.editorRequest && !this.isExplicit(this.activeRequest) && !this.isExplicit(this.pending) &&
         session.state.lifecycle === 'READY' && session.state.aiStatus === 'READY') {
@@ -181,7 +158,39 @@ export class CoachAdapter {
     // debounce. Its provider result may go stale and settle before that timer.
     if (!this.explicitOnly && this.activeRequest?.reason === 'CHAT' && this.pending?.reason !== 'CHAT')
       this.pending = this.activeRequest;
-    if (!keepEditorDeadline) this.trigger('EDIT');
+    if (request !== 'KEEP_DEADLINE') this.trigger('EDIT');
+  }
+
+  private updateEditorRequestFromSave(document: Readonly<Document>, previousContent: string):
+    'SCHEDULE' | 'KEEP_DEADLINE' | 'CONTEXT_LIMIT' {
+    const { workspace, session } = this.options;
+    const { path, version, content } = document;
+    if (!/\.(java|py|js|jsx|ts|tsx)$/i.test(path) || !isContextPathAllowed(path) ||
+        !workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) return 'SCHEDULE';
+
+    const safe = redactSecrets(content, this.sensitive);
+    const active = this.activeRequest?.editorRequest;
+    const python = /\.py$/i.test(path);
+    const previous = this.editorRequest?.path === path ? this.editorRequest.text : undefined;
+    const request = committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, python);
+    if (active?.path === path && !editorRequestMatches(safe, active.text, python).length &&
+        (request || active.intent !== 'EDIT')) this.abort();
+    if (!request) {
+      if (previous !== undefined) this.editorRequest = undefined;
+      return 'SCHEDULE';
+    }
+
+    const editorRequest = { ...request, path, documentVersion: version };
+    if (Buffer.byteLength(safe, 'utf8') > CONTEXT_DOCUMENT_BYTES) {
+      if (previous !== undefined) this.clearDeferredEditorRequest();
+      this.reportEditorContextLimit(document, editorRequest);
+      return 'CONTEXT_LIMIT';
+    }
+    // Re-anchor an unchanged question without restarting its debounce on every save.
+    const keepDeadline = this.editTimer && request.text === previous;
+    this.editorRequest = editorRequest;
+    session.noteNewFact('EDITOR');
+    return keepDeadline ? 'KEEP_DEADLINE' : 'SCHEDULE';
   }
 
   private reportEditorContextLimit(document: Readonly<Document>, editorRequest: EditorRequest): void {
