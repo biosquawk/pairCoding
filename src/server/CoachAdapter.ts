@@ -49,12 +49,16 @@ const historyMessages = {
   en: {
     missing: 'There is no matching edit in the active file’s history.',
     rejected: 'The history command was not applied. Check the active file and try again.',
+    viewChanged: 'The file view changed during the history lookup. Open the file and ask again.',
+    noPrevious: 'No previous version is available for comparison in the active file.',
     UNDO: { purpose: 'Undo edit', completed: 'Undid the last edit in ' },
     REDO: { purpose: 'Redo edit', completed: 'Redid the edit in ' },
   },
   pl: {
     missing: 'W historii aktywnego pliku nie ma zmiany do wykonania.',
     rejected: 'Nie wykonano polecenia historii. Sprawdź aktywny plik i spróbuj ponownie.',
+    viewChanged: 'Widok pliku zmienił się podczas odczytu historii. Otwórz plik i zapytaj ponownie.',
+    noPrevious: 'Brak poprzedniej wersji aktywnego pliku do porównania.',
     UNDO: { purpose: 'Cofnięcie zmiany', completed: 'Cofnięto ostatnią zmianę w ' },
     REDO: { purpose: 'Ponowienie zmiany', completed: 'Ponowiono zmianę w ' },
   },
@@ -331,9 +335,7 @@ export class CoachAdapter {
   private historyPreview(context: CoachContext, history: NonNullable<CoachContext['fileHistory']>,
       decision: Extract<CoachDecision, { kind: 'HISTORY_READ' }>) {
     const { session, workspace, gate } = this.options;
-    const changed = () => ({ kind: 'REPLY' as const, text: context.locale === 'en'
-      ? 'The file view changed during the history lookup. Open the file and ask again.'
-      : 'Widok pliku zmienił się podczas odczytu historii. Otwórz plik i zapytaj ponownie.' });
+    const changed = () => this.changedHistoryReply(context.locale);
     if (session.state.presence === 'HIDDEN' || session.state.activeFilePath !== history.path ||
         workspace.workspaceVersion !== context.workspaceVersion) return changed();
     const { action, steps } = decision;
@@ -358,23 +360,38 @@ export class CoachAdapter {
     context.fileHistory = { ...history, preview: { action, steps, content, truncated } };
   }
 
+  private changedHistoryReply(locale: CoachContext['locale']): CoachDecision {
+    return { kind: 'REPLY', text: historyMessages[locale ?? 'pl'].viewChanged };
+  }
+
   private async answerHistory(context: CoachContext, pending: Pending, decision: Extract<CoachDecision, { kind: 'HISTORY_READ' }>,
     signal: AbortSignal, renewDeadline: () => void, current: () => boolean): Promise<CoachDecision | undefined> {
-    if (!context.fileHistory || pending.reason !== 'CHAT' || !pending.message) return decision;
-    const unavailable = this.historyPreview(context, context.fileHistory, decision);
+    const history = context.fileHistory;
+    if (!history || pending.reason !== 'CHAT' || !pending.message) return decision;
+    const unavailable = this.historyPreview(context, history, decision);
     if (!current()) return;
     if (unavailable) return unavailable;
     renewDeadline();
-    const reply = parseCoachDecision(await this.invokeProvider(context, pending, signal));
+    const raw = await this.invokeProvider(context, pending, signal);
     if (!current()) return;
+    if (this.options.session.state.activeFilePath !== history.path ||
+        this.readDocumentIfAvailable(history.path)?.version !== history.documentVersion)
+      return this.changedHistoryReply(context.locale);
+    const reply = parseCoachDecision(raw);
     if (reply.kind !== 'REPLY') throw new CoachResponseRejected('EDITOR_SCOPE');
     return reply;
   }
 
-  private directHistoryComparison(context: CoachContext, pending: Pending): Extract<CoachDecision, { kind: 'HISTORY_READ' }> | undefined {
-    if (this.explicitOnly && context.fileHistory?.undo && pending.reason === 'CHAT' &&
-        pending.message?.author === 'STUDENT' && requestsPreviousVersionComparison(pending.message.text))
-      return { kind: 'HISTORY_READ', action: 'UNDO', steps: 1 };
+  private directHistoryComparison(context: CoachContext, pending: Pending): CoachDecision | undefined {
+    if (!this.explicitOnly || pending.reason !== 'CHAT' || pending.message?.author !== 'STUDENT' ||
+        !requestsPreviousVersionComparison(pending.message.text)) return;
+    return context.fileHistory?.undo ? { kind: 'HISTORY_READ', action: 'UNDO', steps: 1 }
+      : { kind: 'REPLY', text: historyMessages[context.locale ?? 'pl'].noPrevious };
+  }
+
+  private turnFingerprint(context: CoachContext, pending: Pending): string | undefined {
+    if (pending.editorRequest) return;
+    return pending.reason === 'CHAT' && pending.message ? 'CHAT:' + pending.message.messageId : contextFingerprint(context);
   }
 
   private rememberCompletedTurn(context: CoachContext, pending: Pending, fingerprint: string | undefined, signal: AbortSignal): void {
@@ -461,6 +478,7 @@ export class CoachAdapter {
     this.chatAnalysis = chatAnalysis;
     const currentForEffects = (context: CoachContext) =>
       !chatAnalysis?.lostFocus && this.fresh(context, generation, controller.signal);
+    const explicit = this.isExplicit(pending);
     let capturing = true;
     try {
       // Singleflight/controller are claimed BEFORE the admission hook's first await.
@@ -468,23 +486,19 @@ export class CoachAdapter {
       const read = this.contextReader(generation, controller.signal, pending);
       const context = this.options.readContext ? await this.options.readContext(read, controller.signal) : read();
       locale = context.locale ?? locale;
-      if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) :
-          !this.fresh(context, generation, controller.signal)) return;
+      const currentAnswer = () => explicit ? this.canDeliverChat(context, generation, controller.signal) : currentForEffects(context);
+      if (!currentAnswer()) return;
       if (!this.attachRequest(context, pending)) return;
-      let fingerprint: string | undefined;
-      if (!pending.editorRequest) {
-        fingerprint = pending.reason === 'CHAT' && pending.message
-          ? 'CHAT:' + pending.message.messageId : contextFingerprint(context);
-        if (this.fingerprints.has(fingerprint)) return;
-      }
+      const fingerprint = this.turnFingerprint(context, pending);
+      if (fingerprint !== undefined && this.fingerprints.has(fingerprint)) return;
       capturing = false;
       const local = this.localDecision(context, pending);
       const comparison = this.directHistoryComparison(context, pending);
       const raw = local ?? comparison ?? await this.invokeProvider(context, pending, controller.signal);
-      if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
+      if (!currentAnswer()) return;
       let decision = parseCoachDecision(raw);
       if (decision.kind === 'HISTORY_READ') {
-        const historyCurrent = () => chatAnalysis ? this.canDeliverChat(context, generation, controller.signal) : currentForEffects(context);
+        const historyCurrent = () => chatAnalysis ? currentAnswer() : currentForEffects(context);
         const reply = await this.answerHistory(context, pending, decision, controller.signal, renewDeadline, historyCurrent);
         if (!reply || !historyCurrent()) return;
         decision = reply;
@@ -500,7 +514,7 @@ export class CoachAdapter {
       else await this.applyDecision(decision, context, pending, generation, controller.signal);
       this.rememberCompletedTurn(context, pending, fingerprint, controller.signal);
     } catch (error) {
-      if (!controller.signal.aborted && generation === this.generation && !this.closed && this.options.canAnalyze?.() !== false)
+      if (this.isCurrentAnalysis(generation, controller.signal) && !this.closed && this.options.canAnalyze?.() !== false)
         this.reportAnalysisFailure(error, pending, capturing, locale);
     } finally {
       this.settleAnalysis(pending, controller, chatAnalysis, analysisTimeout);

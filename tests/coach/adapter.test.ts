@@ -619,6 +619,48 @@ test('a direct comparison with the previous file version needs one model call', 
   assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'),false);
 });
 
+test('a direct comparison reports missing history without asking the model', async t => {
+  let calls = 0;
+  const f = fixture(t, {name:'history fixture',mode:'CODEX',async decide() {
+    calls++;
+    return {kind:'REPLY',text:'An unverified comparison.'};
+  }});
+  f.session.noteCommittedEditorPath('main.py');
+  f.adapter.trigger('CHAT',chat('no-previous','Porównaj aktualną wersję pliku z poprzednią.'));
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY'));
+  assert.equal(calls,0);
+  const reply = f.events.find(event => event.type === 'CHAT_REPLY')!.payload;
+  assert.equal(reply.replyTo,'no-previous');
+  assert.match(reply.text,/Brak poprzedniej wersji/);
+  assert.equal(readFileSync(join(f.root,'main.py'),'utf8'),'a\n');
+});
+
+for (const change of ['save', 'disk', 'tab'] as const) test(`comparison does not call an old snapshot current after ${change}`, async t => {
+  const calls: { context: Readonly<CoachContext>; respond: (decision: CoachDecision) => void }[] = [];
+  const f = fixture(t, {name:'history fixture',mode:'CODEX',decide: context =>
+    new Promise(respond => calls.push({context,respond}))});
+  f.session.noteCommittedEditorPath('main.py');
+  f.studentWrite('version compared\n');
+  f.adapter.trigger('CHAT',chat('comparison-late','Porównaj aktualną wersję pliku z poprzednią.'));
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].context.fileHistory?.preview?.content,'a\n');
+
+  if (change === 'save') f.studentWrite('version after comparison\n');
+  if (change === 'disk') writeFileSync(join(f.root,'main.py'),'version after comparison\n');
+  if (change === 'tab') f.session.noteCommittedEditorPath('review.md');
+  calls[0].respond({kind:'REPLY',text:'The current version says version compared.'});
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY'));
+
+  const replies = f.events.filter(event => event.type === 'CHAT_REPLY');
+  assert.equal(calls.length,1);
+  assert.equal(replies.length,1);
+  assert.equal(replies[0].payload.replyTo,'comparison-late');
+  assert.match(replies[0].payload.text,/Widok pliku zmienił się/);
+  assert.equal(f.session.state.aiStatus,'READY');
+  assert.ok(!f.events.some(event => event.type === 'ERROR' || event.type === 'CONTROL_PREPARE'));
+  assert.equal(readFileSync(join(f.root,'main.py'),'utf8'),change === 'tab' ? 'version compared\n' : 'version after comparison\n');
+});
+
 test('history preview receives a fresh 30-second deadline on the same permitted chat turn', async t => {
   const calls: { context: Readonly<CoachContext>; signal: AbortSignal; respond: (decision: CoachDecision) => void }[] = [];
   const f = fixture(t, {name:'synthetic Codex',mode:'CODEX', decide: (context, signal) =>
