@@ -1717,8 +1717,10 @@ export class LiveBackend {
   private async confirmSprintTransition(view: SprintView, previous: {
     projectId: string | undefined; exercisePath: string | undefined; sessionId: string | undefined;
   }) {
+    const sameProject = () => !this.stopped && this.state.durableProject?.id === previous.projectId;
+    if (!sameProject()) throw Error('PROJECT_STATE_CHANGED');
     const metadata = await this.http<DurableProjectState>('/api/durable-project');
-    if (metadata.durableProject?.id !== previous.projectId) throw Error('PROJECT_STATE_CHANGED');
+    if (!sameProject() || metadata.durableProject?.id !== previous.projectId) throw Error('PROJECT_STATE_CHANGED');
     this.acceptDurableState(metadata);
     const sprint = view.sprint;
     const activeAttempt = sprint?.attempts.find(attempt => attempt.attemptId === sprint.activeAttemptId);
@@ -1736,7 +1738,7 @@ export class LiveBackend {
     const previous = {
       projectId: this.state.durableProject?.id, exercisePath: this.project?.rootPath, sessionId: this.session?.sessionId,
     };
-    const current = () => previous.projectId === this.state.durableProject?.id && previous.sessionId === this.session?.sessionId;
+    const current = () => !this.stopped && previous.projectId === this.state.durableProject?.id && previous.sessionId === this.session?.sessionId;
     try {
       const problem=this.folderOpenProblem();if(problem)throw Error(problem);
       if(this.finishAttempt||this.finishStarting||this.proposalDecision||this.chatSending)throw Error('SESSION_TRANSITION');
@@ -1752,6 +1754,7 @@ export class LiveBackend {
       try {result=await this.http('/api/durable-project/sprint','POST',body);}
       catch(e) {
         // Unknown response may have committed. Never send a new logical next.
+        if (this.stopped) throw e;
         error=e;result=await this.readSprint();
       }
       await this.confirmSprintTransition(result, previous);

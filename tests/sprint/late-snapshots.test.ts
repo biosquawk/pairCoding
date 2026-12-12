@@ -1,4 +1,4 @@
-/** Real HTTP/WS/FS + LiveBackend. Only actual snapshot responses are delayed/lost.
+/** Real HTTP/WS/FS + LiveBackend. Only actual HTTP responses are delayed/lost.
  * No Run, Docker, coach, injected client state, or modified learning material. */
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,7 +19,7 @@ function deferred() {
   return { promise, resolve };
 }
 type Request = { route: string; method: string; body: any; status?: number; value?: any };
-type Gate = { drop: boolean; arrived: ReturnType<typeof deferred>; release: ReturnType<typeof deferred>; request?: Request };
+type Gate = { route: string; drop: boolean; arrived: ReturnType<typeof deferred>; release: ReturnType<typeof deferred>; request?: Request };
 
 async function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sprint-late-snapshots-'));
@@ -38,7 +38,8 @@ async function fixture(t: TestContext) {
       const request: Request = { route: new URL(String(url)).pathname, method: options?.method ?? 'GET',
         body: options?.body ? JSON.parse(String(options.body)) : null };
       requests.push(request);
-      const gate = request.route === '/api/snapshots' && request.method === 'GET' ? gates.shift() : undefined;
+      const gateIndex = request.method === 'GET' ? gates.findIndex(gate => gate.route === request.route) : -1;
+      const gate = gateIndex >= 0 ? gates.splice(gateIndex, 1)[0] : undefined;
       const response = await fetch(url, options);
       request.status = response.status; request.value = await response.clone().json();
       if (gate) {
@@ -65,8 +66,8 @@ async function fixture(t: TestContext) {
     client.close(); allGates.forEach(g => g.release.resolve());
     await app.close(); fs.rmSync(root, { recursive: true, force: true });
   });
-  function hold(drop = false) {
-    const gate: Gate = { drop, arrived: deferred(), release: deferred() };
+  function hold(drop = false, route = '/api/snapshots') {
+    const gate: Gate = { route, drop, arrived: deferred(), release: deferred() };
     gates.push(gate); allGates.push(gate); return gate;
   }
   // Event-driven prerequisites: no sleep/polling or private state installation.
@@ -126,6 +127,28 @@ test('REAL sprint action uses the current session and selected action when optio
   assert.notEqual(body.requestId, 'old-request');
   assert.equal(status, 200);
   assert.equal(currentAttempt(result.sprint!).taskId, 'create-item');
+});
+
+test('REAL sprint confirmation cannot publish after its tab closes', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  const metadata = f.hold(false, '/api/durable-project');
+  const extension = f.client.sprintAction('extend', { budgetMinutes: 75 });
+  const settled = extension.then(view => ({ view }), error => ({ error }));
+  await Promise.race([metadata.arrived.promise, extension]);
+  assert.equal(metadata.request?.status, 200);
+  assert.equal(metadata.request?.value.durableProject.sprint.budgetMinutes, 75, 'the real server committed the extension');
+
+  f.client.close();
+  const before = structuredClone(f.client.getState());
+  let publications = 0;
+  const stop = f.client.subscribe('state', () => { publications++; });
+  t.after(stop);
+  metadata.release.resolve();
+  const result = await settled;
+  assert.equal(publications, 0);
+  assert.deepEqual(f.client.getState(), before);
+  assert.match('error' in result ? String(result.error) : '', /PROJECT_STATE_CHANGED/);
+  assert.equal(f.requests.filter(request => request.route === '/api/durable-project/sprint' && request.method === 'POST').length, 2);
 });
 
 for (const dropOld of [false, true]) {
