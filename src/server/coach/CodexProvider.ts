@@ -357,6 +357,24 @@ export class CodexCoachProvider implements CoachProvider {
         const abort=()=>stop('COACH_CODEX_ABORTED');
         const timer=setTimeout(()=>stop('COACH_CODEX_TIMEOUT'),Math.max(1,Math.min(28000,this.timeoutMs)));
         signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
+        const handleItem = (type: string, item: { type?: string; text?: unknown; message?: unknown } | undefined) => {
+          switch (item?.type) {
+            case 'error': diagnostic ??= classifyCodexFailure(item.message); return;
+            case 'todo_list': return;
+            case 'reasoning': dispatched(); return;
+            case 'agent_message':
+              dispatched();
+              if (type !== 'item.completed') return;
+              try {
+                if (++answers !== 1 || typeof item.text !== 'string') throw Error();
+                const wrapper = JSON.parse(item.text);
+                answer = parse(wrapper);
+                memoryNote = typeof wrapper.memoryNote === 'string' ? wrapper.memoryNote : '';
+              } catch { answerInvalid = true; } // Still read the independent usage receipt.
+              return;
+            default: stop('COACH_CODEX_TOOL_EVENT');
+          }
+        };
         const line=(raw:string)=>{
           if(!raw.trim()||failure)return;
           try {
@@ -377,24 +395,7 @@ export class CodexCoachProvider implements CoachProvider {
               stdoutUsage = nativeUsage(event.usage);
               return;
             }
-            if(['item.started','item.updated','item.completed'].includes(event.type)) {
-              if (event.item?.type === 'error') {
-                diagnostic ??= classifyCodexFailure(event.item.message);
-                return;
-              }
-              if (event.item?.type === 'todo_list') return;
-              if(!['agent_message','reasoning'].includes(event.item?.type))return stop('COACH_CODEX_TOOL_EVENT');
-              dispatched();
-              if(event.item.type==='agent_message'&&event.type==='item.completed') {
-                try {
-                  if(++answers!==1||typeof event.item.text!=='string')throw Error();
-                  const wrapper=JSON.parse(event.item.text);
-                  answer=parse(wrapper);
-                  memoryNote=typeof wrapper.memoryNote==='string' ? wrapper.memoryNote : '';
-                } catch { answerInvalid=true; } // Still read the model's independent usage receipt.
-              }
-              return;
-            }
+            if (['item.started','item.updated','item.completed'].includes(event.type)) return handleItem(event.type, event.item);
             // exec --json uses the same event type for terminal errors and stream retries.
             if (event.type === 'error' && !completed && typeof event.message === 'string' &&
                 /^Reconnecting\.\.\. [1-9]\d*\/[1-9]\d*(?: \([^\r\n]*\))?$/.test(event.message)) return;
