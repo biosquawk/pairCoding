@@ -7,6 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {CodexCoachProvider,CODEX_COACH_SCHEMA} from '../../src/server/coach/CodexProvider';
 import {defaultCoachProvider} from '../../src/server/coach/provider';
 import {ModelBudget} from '../../src/server/coach/ModelBudget';
+import {DurableProjectStore} from '../../src/server/DurableProjectStore';
 import {parseCoachDecision,COACH_DECISION_SCHEMA,coachResponseSchema} from '../../src/server/coach/schema';
 import type {CoachContext} from '../../src/server/coach/context';
 import type {ExerciseCheckpoint} from '../../src/server/coach/exerciseContext';
@@ -177,6 +178,39 @@ test('a successful unmeasured turn retires the exercise checkpoint without disca
   await provider().decide(context, signal);
   assert.equal((await f.read()).argv.includes('resume'), false);
   assert.equal(replies.length, 3);
+});
+
+test('a saved exercise resumes without resending project memory already received by its thread', async t => {
+  const f = await fake(t, `
+    const resume=argv.indexOf('resume');
+    const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];
+    emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
+      decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:''
+    })}});
+    emit({type:'turn.completed',usage:{input_tokens:100,output_tokens:5}});
+  `);
+  let project = DurableProjectStore.create(f.base, 'Exercise memory');
+  f.closeBeforeCleanup(async () => project.close());
+  project.recordExercise(f.rootPath);
+  project.remember('Use the paragraph already sent on the first turn.');
+  const provider = () => new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000,
+    undefined, undefined, scope => project.nativeSession(scope));
+  const ask = () => provider().decide({ ...context, durableProject: project.coachContext() }, new AbortController().signal);
+  await ask();
+  const initial = await f.read();
+  assert.equal(initial.argv.includes('resume'), false);
+  assert.deepEqual(JSON.parse(initial.input).durableProject.notes, project.coachContext().notes);
+  const file = project.projectFile;
+  project.close();
+  project = DurableProjectStore.open(file);
+  await ask();
+  const resumed = await f.read();
+  assert.ok(resumed.argv.includes('resume'));
+  assert.equal(Object.hasOwn(JSON.parse(resumed.input), 'durableProject'), false);
+  project.remember('A new note requires sending the changed project memory.');
+  await ask();
+  assert.deepEqual(JSON.parse((await f.read()).input).durableProject.notes, project.coachContext().notes);
 });
 
 test('a stale managed credential is refreshed regardless of mtime and one auth retry is allowed', async t => {

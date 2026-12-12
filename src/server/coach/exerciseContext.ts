@@ -20,6 +20,7 @@ export interface ExerciseCheckpoint {
   sent: Document[];
   observed: Document[];
   runId: string | null;
+  projectFingerprint?: string;
 }
 
 export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckpoint {
@@ -31,7 +32,8 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
       validNumber(doc.version) && typeof doc.content === 'string') &&
     entries.reduce((bytes, doc) => bytes + Buffer.byteLength(doc.content), 0) <= 262144;
   return typeof c.id === 'string' && /^[a-f0-9-]{36}$/i.test(c.id) && validNumber(c.turns) &&
-    validNumber(c.inputTokens) && (c.runId === null || typeof c.runId === 'string') && documents(c.sent) && documents(c.observed);
+    validNumber(c.inputTokens) && (c.runId === null || typeof c.runId === 'string') && documents(c.sent) && documents(c.observed) &&
+    (c.projectFingerprint === undefined || typeof c.projectFingerprint === 'string' && /^[a-f0-9]{64}$/.test(c.projectFingerprint));
 }
 
 function documentDiff(before: string, after: string) {

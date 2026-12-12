@@ -134,7 +134,8 @@ export class CodexCoachProvider implements CoachProvider {
     const native = this.nativeSessions?.(this.exerciseScope);
     const saved = this.exerciseThread ? undefined : native?.restoreExercise?.();
     const previous = this.exerciseThread ?? (saved && { id: saved.id, turns: saved.turns, inputTokens: saved.inputTokens,
-      context: { runId: saved.runId, sent: new Map(saved.sent.map(document => [document.path, document])),
+      context: { runId: saved.runId, projectFingerprint: saved.projectFingerprint,
+        sent: new Map(saved.sent.map(document => [document.path, document])),
         observed: new Map(saved.observed.map(document => [document.path, document])) } });
     let thread = previous && canResume(previous)
       ? previous : { turns: 0, inputTokens: 0 };
@@ -177,7 +178,8 @@ export class CodexCoachProvider implements CoachProvider {
             thread.turns++;
             this.exerciseThread = thread;
             if (thread.id) native?.checkpointExercise?.({ id: thread.id, turns: thread.turns, inputTokens: thread.inputTokens,
-              runId: turn.state.runId, sent: [...turn.state.sent.values()], observed: [...turn.state.observed.values()] });
+              runId: turn.state.runId, projectFingerprint: turn.state.projectFingerprint,
+              sent: [...turn.state.sent.values()], observed: [...turn.state.observed.values()] });
           }, routeCodex(this.configuration,context));
         } catch (error) {
           if (!(error instanceof CodexFailure) || generation !== this.exerciseGeneration) throw error;
