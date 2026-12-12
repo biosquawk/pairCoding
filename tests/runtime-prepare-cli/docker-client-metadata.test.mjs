@@ -187,6 +187,24 @@ test('actual nested helper shares owned client env through build and later comma
   assert.equal(r.clientState.buildxDirectory, state.buildxDirectory); assert.equal(fs.readdirSync(state.buildxDirectory).length, calls.length);
 });
 
+test('nested helper does not dispatch if Docker client setup consumes the remaining deadline', async t => {
+  const { mod, request, state } = await installedHelper(t);
+  const now = Date.now(), deadline = now + 1;
+  let samples = 0, calls = 0;
+  t.mock.method(Date, 'now', () => samples++ === 0 ? now : deadline);
+  const transport = {
+    endpoint: 'unix:///var/run/docker.sock', configDirectory: state.configDirectory, clientState: state,
+    spawnSync() { calls++; return {status:1,stdout:'',stderr:'UNIT unexpected dispatch'}; },
+  };
+  assert.throws(() => mod.prepare(request, true, deadline, engine, transport), /Preparation global budget reached/);
+  assert.equal(calls, 0);
+  const receipt = json(path.join(request.outputRoot, 'receipt.json'));
+  assert.equal(receipt.status, 'FAILED_RETAIN_AND_RECONCILE');
+  assert.deepEqual(receipt.commands, []);
+  const unused = mod.beginDockerCommand(state);
+  mod.finishDockerCommand(state, unused);
+});
+
 test('nested helper refuses external config/forged capability/nonempty config before output or child', async t => {
   for (const kind of ['external', 'alias', 'forged', 'nonempty']) {
     const { root, mod, request, state } = await installedHelper(t);

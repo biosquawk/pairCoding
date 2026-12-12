@@ -214,7 +214,12 @@ export function prepare(request,execute=false,deadline=Infinity,expectedEngine=n
     if(!cleanup && Date.now()>=deadline) throw new Error('Preparation global budget reached; retain/reconcile');
     const endpoint=transport?.endpoint??(process.platform==='win32'?'npipe:////./pipe/docker_engine':'unix:///var/run/docker.sock');
     const issued=beginDockerCommand(client),actualArgs=['--host',endpoint,'--config',issued.configDirectory,...args],env=issued.env;
-    const startedAt=new Date().toISOString(),res=(transport?.spawnSync??spawnSync)('docker',actualArgs,{env,shell:false,encoding:'utf8',timeout:cleanup?10000:Math.max(1,Math.min(480000,deadline-Date.now())),maxBuffer:4*1024*1024,...(cleanup?{prepareCleanup:true}:{})});
+    const timeout=cleanup?10000:Math.min(480000,Math.ceil(deadline-Date.now()));
+    if(timeout<=0) {
+      finishDockerCommand(client,issued); // This credential directory was never passed to a child.
+      throw new Error('Preparation global budget reached; retain/reconcile');
+    }
+    const startedAt=new Date().toISOString(),res=(transport?.spawnSync??spawnSync)('docker',actualArgs,{env,shell:false,encoding:'utf8',timeout,maxBuffer:4*1024*1024,...(cleanup?{prepareCleanup:true}:{})});
     receipt.commands.push({argv:['docker',...actualArgs],...(transport?{endpoint:transport.endpoint,configDirectory:transport.configDirectory}:{}),startedAt,finishedAt:new Date().toISOString(),exit:res.status,signal:res.signal,error:res.error?.message??null,stdout:res.stdout,stderr:res.stderr}); save();
     finishDockerCommand(client,issued); // including final/unknown operations, retain never reused config
     if(allowMissing) imageCommandOutput(args,res,true);
