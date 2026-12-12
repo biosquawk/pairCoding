@@ -113,6 +113,14 @@ test('Java text blocks and Python triple-quoted strings do not dispatch embedded
   }
 });
 
+test('multiline JavaScript templates do not dispatch when only sample text changes', () => {
+  const before = 'const example = `\n// example text\n`;\n';
+  const after = before.replace('example text', 'How do I insert an item?');
+  assert.equal(committedEditorRequest(before, after, undefined, false), undefined);
+  assert.deepEqual(committedEditorRequest(after, after + '// How do I insert an item?\n', undefined, false),
+    {text:'How do I insert an item?',line:4,intent:'HINT'});
+});
+
 test('Javadoc commands request an edit, including TODO and a leading presence question', () => {
   for (const text of [
     'dodaj javadoc w tej klasie',

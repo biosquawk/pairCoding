@@ -42,7 +42,7 @@ const singleTextBlock = /'''(?:\\(?:[\s\S]|$)|'(?!'')|[^'\\])*(?:'''|$)/;
 const commonLiterals = /"(?:[^"\\\n]|\\[^\n])*"?|'(?:[^'\\\n]|\\[^\n])*'?/;
 const pythonTokens = new RegExp([doubleTextBlock, singleTextBlock, /#[^\n]*/, commonLiterals].map(p => p.source).join('|'), 'g');
 const sourceTokens = new RegExp([doubleTextBlock, /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/,
-  commonLiterals, /`(?:[^`\\\n]|\\[^\n])*`?/].map(p => p.source).join('|'), 'g');
+  commonLiterals, /`(?:[^`\\]|\\[\s\S])*`?/].map(p => p.source).join('|'), 'g');
 
 function commandIntent(text: string, inComment: boolean): SourceRequest['intent'] | undefined {
   if (inComment && javadocAction.test(text)) return 'EDIT';
@@ -87,6 +87,7 @@ function candidates(source: string, python: boolean): SourceRequest[] {
     tokenLine += source.slice(previousOffset, index).split('\n').length - 1;
     previousOffset = index;
     if (token.startsWith('"""') || python && token.startsWith("'''")) continue;
+    if (token.startsWith('`') && token.includes('\n')) continue;
     const span = requestSpan(token);
     const lines = span.text.split('\n');
     for (const [offset, line] of lines.entries()) {
