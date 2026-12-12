@@ -95,27 +95,29 @@ export default function App() {
     setRecentProjects(entries=>rememberProject(entries,{name,projectFile}));
   },[state.transportMode,state.durableProject?.id,state.durableProject?.name,state.durableProject?.projectFile]);
   const projectActionLock=useRef(false);
+  const localeChange=useRef(0);
   const {openTabs, setOpenTabs, sidebarTab, setSidebarTab, bottomTab:activeBottomTab, setBottomTab:setActiveBottomTab,
     captureEditorView, flushWorkspaceView, observeWorkspaceConnection} = useProjectWorkspaceView(client, state, projectBusy, projectChanged => {
     setLastReadChat(0);
     if (!projectChanged) return;
+    localeChange.current++;
     setProjectActionError('');
     setIsSettingsModalOpen(false);
     setIsFinishModalOpen(false);
     setIsRuntimeSettingsOpen(false);
   });
   useEffect(()=>{if(sidebarTab==='chat')setLastReadChat(state.chatEntries.length);},[sidebarTab,state.chatEntries.length]);
-  const localeChange=useRef(0);
   const isLive=state.transportMode==='LIVE_BACKEND';
   const hasProject=!isLive||!!state.durableProject;
   const hasExercise=!isLive||!!state.durableProject?.exercisePath;
   const emptyWorkspaceLabel=!hasProject?'Brak otwartego projektu':!hasExercise?'Brak otwartego ćwiczenia':undefined;
   async function changeLocale() {
     const next=locale==='pl'?'en':'pl', request=++localeChange.current;
+    const projectId=client.getState().durableProject?.id;
     setProjectActionError('');
     if(!isLive){setUiLocale(next);return;}
     const accepted=await client.setLocale(next);
-    if(request!==localeChange.current)return;
+    if(request!==localeChange.current || client.getState().durableProject?.id !== projectId)return;
     if(accepted)setUiLocale(next);else setProjectActionError(t('Preferencja języka nie została potwierdzona przez serwer.'));
   }
   useEffect(()=>{if(state.locale)setUiLocale(state.locale);},[state.locale]);

@@ -16,6 +16,7 @@ async function fixture(t:TestContext){
   let posts=0,reads=0,readFault=false,ambiguous=false,conflict=false;
   let holdClose: ((response: Response) => Promise<Response>) | undefined;
   let holdRead: typeof holdClose;
+  let holdLocale: typeof holdClose;
   const base={baseUrl:`http://127.0.0.1:${port}`,token,socket:(url:string)=>new WebSocket(url) as any};
   const stale=new LiveBackend({...base,clientId:'old-empty-tab',fetch:async(url,options)=>{
     const route=new URL(String(url)).pathname;
@@ -28,6 +29,7 @@ async function fixture(t:TestContext){
     }
     const response = await fetch(url,options);
     if(route==='/api/durable-project'&&options?.method==='GET'&&holdRead) return holdRead(response);
+    if(route==='/api/durable-project/locale'&&options?.method==='POST'&&holdLocale) return holdLocale(response);
     return route === '/api/durable-project/close' && holdClose ? holdClose(response) : response;
   }});
   const other=new LiveBackend({...base,clientId:'other-tab'});
@@ -38,6 +40,7 @@ async function fixture(t:TestContext){
   const file=other.getState().durableProject!.projectFile;
   return {stale,other,file,Q,get posts(){return posts;},get reads(){return reads;},set readFault(v:boolean){readFault=v;},set ambiguous(v:boolean){ambiguous=v;},set conflict(v:boolean){conflict=v;},
     set holdClose(value: typeof holdClose) { holdClose = value; },
+    set holdLocale(value: typeof holdLocale) { holdLocale = value; },
     set holdRead(value: typeof holdRead) { holdRead = value; }};
 }
 
@@ -172,6 +175,35 @@ test('a late Close response cannot hide a new project opened after the close', a
     assert.ok(Date.now() < deadline, 'latest project is read back');
     await delay(10);
   }
+});
+
+test('a replaced project releases a pending locale change without publishing its old error', async t => {
+  const f = await fixture(t);
+  await f.stale.connect();
+  let announce!: () => void, release!: () => void;
+  const committed = new Promise<void>(resolve => { announce = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  f.holdLocale = async response => {
+    assert.equal(response.status,200);
+    announce();
+    await resume;
+    throw new TypeError('Controlled loss of the old locale response');
+  };
+  const changing = f.stale.setLocale('en');
+  await committed;
+  assert.equal(await f.other.closeDurableProject(),true);
+  assert.equal(await f.other.setLocale('pl'),true);
+  assert.equal(await f.other.createDurableProject(f.Q,'Replacement'),true);
+  await f.stale.connect();
+  const current = f.stale.getState().durableProject;
+  assert.equal(current?.id,f.other.getState().durableProject?.id);
+  assert.equal(f.stale.getState().locale,'pl');
+  assert.equal(f.stale.folderOpenProblem(),null);
+  release();
+  assert.equal(await changing,false);
+  assert.deepEqual(f.stale.getState().durableProject,current);
+  assert.equal(f.stale.getState().projectError,null);
 });
 
 test('a lost Close response cannot publish an error into a newly synchronized project', async t => {

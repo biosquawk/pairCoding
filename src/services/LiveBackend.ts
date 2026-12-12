@@ -1570,6 +1570,12 @@ export class LiveBackend {
   }
   private acceptDurableState(value:DurableProjectState) {
     if (!validateDurableProjectState(value)) throw Error('Invalid durable project state.');
+    if (this.localeSwitching && this.state.durableProject?.id !== value.durableProject?.id) {
+      // The new project's locale is authoritative even while the old request settles.
+      this.localeGeneration++;
+      this.localeRequestPending = false;
+      this.localeSwitching = false;
+    }
     this.state.durableProject=value.durableProject;this.state.projectError=value.projectError;
     this.state.coachModelTier=value.coachModelTier??value.durableProject?.coachModelTier;
     this.storeLocale(value.locale);
