@@ -58,7 +58,13 @@ function validPathComponent(component: string, lowercase: string): boolean {
     !lowercase.endsWith('.paircoding.json') && !lowercase.startsWith(TEMP_PREFIX);
 }
 
-type DiskFile = { stamp: string; raw: Buffer | null; document: Document | null; error: AppError | null };
+type DiskFile = {
+  stamp: string;
+  raw: Buffer | null;
+  rawHash: string | null;
+  document: Document | null;
+  error: AppError | null;
+};
 type Tracked = DiskFile & { version: number; signature: string };
 type RunInventoryFile = Pick<InputFile, 'path' | 'sha256' | 'bytes'>;
 
@@ -238,9 +244,9 @@ export class WorkspaceService extends EventEmitter {
     // including an own publication alias left by failed cleanup. This also
     // reconciles safely after restart without trusting/replaying a journal path.
     if (stat.nlink > 1n) return { stamp: stamp + ':hardlink:' + stat.nlink,
-      raw: null, document: null, error: new AppError(403, 'UNSAFE_PATH',
+      raw: null, rawHash: null, document: null, error: new AppError(403, 'UNSAFE_PATH',
         'Hard-linked file is unavailable; no bytes were opened. For an incomplete rename consult .paircoach/rename-recovery before removing any private alias.') };
-    if (stat.size > BigInt(MAX_BYTES)) return { stamp, raw: null, document: null,
+    if (stat.size > BigInt(MAX_BYTES)) return { stamp, raw: null, rawHash: null, document: null,
       error: new AppError(413, 'FILE_TOO_LARGE', 'File exceeds 1 MiB UTF-8; it was not truncated or rewritten.') };
     const expectedSize = Number(stat.size);
     const fd = fs.openSync(absolute, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
@@ -269,7 +275,7 @@ export class WorkspaceService extends EventEmitter {
       content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(utf8Bom ? raw.subarray(3) : raw);
       if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(content)) throw new Error('binary');
     } catch {
-      return { stamp: fingerprint, raw, document: null,
+      return { stamp: fingerprint, raw, rawHash, document: null,
         error: new AppError(400, 'UNSUPPORTED_ENCODING', 'Only UTF-8 text is supported; original bytes remain untouched.') };
     }
     const eol = content.includes('\r\n') ? 'CRLF' : 'LF';
@@ -277,7 +283,7 @@ export class WorkspaceService extends EventEmitter {
     const contentHash = !utf8Bom && normalized === content ? rawHash : hash(normalized);
     let readOnly = false;
     try { fs.accessSync(absolute, fs.constants.W_OK); } catch { readOnly = true; }
-    return { stamp: fingerprint, raw, error: null, document: { path: relative, version: 1, content: normalized,
+    return { stamp: fingerprint, raw, rawHash, error: null, document: { path: relative, version: 1, content: normalized,
       contentHash, languageId: this.language(relative), eol, utf8Bom, readOnly } };
   }
 
@@ -613,7 +619,7 @@ export class WorkspaceService extends EventEmitter {
     fs.chmodSync(directory, 0o700);
     this.recoveryFile(directory, 'original', before.raw!);
     this.recoveryFile(directory, 'intent.json', Buffer.from(JSON.stringify({
-      format: 1, path: relative, newPath, version: before.version, originalHash: hash(before.raw!),
+      format: 1, path: relative, newPath, version: before.version, originalHash: before.rawHash,
       temporary, captured: 'source', policy: 'Retain original and captured bytes; never overwrite either public path.'
     })));
     return directory;
@@ -923,7 +929,7 @@ export class WorkspaceService extends EventEmitter {
       const record = this.records.get(file.path);
       if (paths.has(file.path) || !record || !Number.isSafeInteger(record.version) || record.version < 1 ||
           !/^[a-f0-9]{64}$/.test(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes < 0 ||
-          (record.raw !== null && (hash(record.raw) !== file.sha256 || record.raw.length !== file.bytes))) {
+          (record.raw !== null && (record.rawHash !== file.sha256 || record.raw.length !== file.bytes))) {
         throw new AppError(409, 'RUN_INPUT_CHANGED', 'Inventory does not match current authoritative document records.');
       }
       paths.add(file.path);
