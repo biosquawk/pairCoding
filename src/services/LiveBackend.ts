@@ -873,6 +873,22 @@ export class LiveBackend {
     return { generation, hello };
   }
 
+  private settleSnapshotHello(bundle: BundleSnapshot, hello: HelloSnapshot | null): boolean {
+    if (!hello || hello !== this.helloSnapshot || hello.ws !== this.ws ||
+        hello.sessionId !== bundle.session.sessionId || hello.clientId !== this.clientId) return false;
+    this.helloSnapshot = null;
+    this.reconcileDecision(bundle);
+    return true;
+  }
+
+  private publishSnapshotSelection(generation: number, settledHello: boolean): void {
+    const path = this.state.activePath;
+    if (generation !== this.generation || this.stopped || this.session?.writeOwner !== 'STUDENT' ||
+        this.preparing || this.vetoPending || this.selectedView?.path !== path || !this.documents.has(path)) return;
+    // A new HELLO creates a fresh ACK scope even when the path is unchanged.
+    if (settledHello || this.session.activeFilePath !== path) this.observePathOnly(true);
+  }
+
   private completeSnapshot(bundle: BundleSnapshot, seq: number, generation: number,
     hello: HelloSnapshot | null, readError: string | null) {
     // Keep decision/finish recovery visible when a background task-file read fails.
@@ -892,20 +908,11 @@ export class LiveBackend {
     // Only the latest successfully installed generation consumes HELLO. An
     // overlapping broadcast can supersede an earlier async task-file read.
     if (generation !== this.generation || this.stopped) return;
-    const settledHello = hello !== null && hello === this.helloSnapshot && hello.ws === this.ws
-      && hello.sessionId === bundle.session.sessionId && hello.clientId === this.clientId;
-    if (settledHello) {
-      this.helloSnapshot = null;
-      this.reconcileDecision(bundle);
-    }
+    const settledHello = this.settleSnapshotHello(bundle, hello);
     if (bundle.report) this.observeFinishReport(bundle.report);
     else void this.reconcileFinish();
 
-    // Publish the settled local selection once when a new HELLO creates its ACK scope.
-    if (generation === this.generation && !this.stopped && this.session?.writeOwner === 'STUDENT'
-      && !this.preparing && !this.vetoPending && this.selectedView
-      && this.selectedView.path === this.state.activePath && this.documents.has(this.state.activePath)
-      && (settledHello || this.session.activeFilePath !== this.state.activePath)) this.observePathOnly(true);
+    this.publishSnapshotSelection(generation, settledHello);
     this.replayWindowPresence();
     this.saves.forEach((_, path) => this.schedule(path));
     this.publish();
