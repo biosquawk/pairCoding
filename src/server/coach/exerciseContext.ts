@@ -9,6 +9,7 @@ type Document = CoachContext['documents'][number];
 const recentChatTextBudget = 1024;
 const workspaceInventoryBudget = 4096;
 const partialNumberedViewBudget = 4096;
+const namedSourceBudget = 8192;
 export const freshTurnsAfterCacheMiss = 4;
 
 export interface ExerciseContext {
@@ -122,7 +123,7 @@ function numberedLines(content: string, anchor: number) {
 }
 
 function selectDocuments(context: Readonly<CoachContext>, observed: Map<string, Document>, active: Document | undefined,
-  needsTest: boolean) {
+  needsTest: boolean, requestText: string) {
   const task = observed.get(context.taskFilePath ?? '');
   const test = needsTest ? context.documents.find(document => document !== active &&
     /(?:^|\/)(?:tests?|__tests__)\/|(?:test|spec)\.[^.]+$|Test\.java$/i.test(document.path)) : undefined;
@@ -130,7 +131,32 @@ function selectDocuments(context: Readonly<CoachContext>, observed: Map<string, 
   if (task) targets.set(task.path, excerpt(task, 6000));
   if (test) targets.set(test.path, excerpt(test, 3000));
   if (active) targets.set(active.path, active);
+  addNamedDocuments(targets, observed, context.omittedPaths, requestText);
   return targets;
+}
+
+function addNamedDocuments(targets: Map<string, Document>, observed: Map<string, Document>, omittedPaths: string[],
+  requestText: string) {
+  const names = new Set(Array.from(requestText.matchAll(/`([^`\r\n]+)`|([\p{L}\p{N}_./-]+)/gu), ([, quoted, word]) =>
+    quoted ?? word.replace(/\.+$/, ''),
+  ).filter(name => name.includes('.')));
+  if (!names.size) return;
+
+  const uniqueNames = new Map<string, string | undefined>();
+  for (const path of [...observed.keys(), ...omittedPaths]) {
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    if (names.has(name)) uniqueNames.set(name, uniqueNames.has(name) ? undefined : path);
+  }
+  let remaining = namedSourceBudget;
+  for (const name of names) {
+    const path = name.includes('/') ? name.replace(/^\.\//, '') : uniqueNames.get(name);
+    const document = path && observed.get(path);
+    if (!document || targets.get(document.path)?.content === document.content) continue;
+    const bytes = Buffer.byteLength(JSON.stringify(document));
+    if (bytes > remaining) continue;
+    targets.set(document.path, document);
+    remaining -= bytes;
+  }
 }
 
 function addChangedObservedDocuments(targets: Map<string, Document>, observed: Map<string, Document>,
@@ -242,7 +268,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     /\b(?:run|output|error|fail\w*|log|uruchomi\w*)\b|błąd|wyjątek/iu.test(requestText);
   const run = includeRun ? context.lastRun : null;
   const failedRun = !!run && (run.status !== 'SUCCEEDED' || run.testOutcome === 'FAILED');
-  const targets = selectDocuments(context, observed, active, mentionsTests || failedRun);
+  const targets = selectDocuments(context, observed, active, mentionsTests || failedRun, requestText);
   const numbered = activeSourceView(context, active, previous);
   const representedPath = numbered?.complete ? active?.path : undefined;
   const memory = projectMemory(context.durableProject, previous);

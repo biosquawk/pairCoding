@@ -100,6 +100,40 @@ test('a large source is sent once with a compact numbered excerpt starting at th
   assert.deepEqual(changed.input.changes, [{ path, version: 2, startLine: 1, deleteLines: 1, insertLines: ['y = 0'] }]);
 });
 
+test('a chat question can name a different source file without sharing unrelated files', () => {
+  const implementation = { path: 'src/main/java/demo/ArrayProcessor.java', version: 1, content: 'class ArrayProcessor { int[] tree; }\n' };
+  const nearby = { path: 'src/main/java/demo/Other.java', version: 1, content: 'class Other {}\n' };
+  const documents = [...context.documents, implementation, nearby];
+  const question = (text: string, extra: Partial<CoachContext> = {}): CoachContext => ({
+    ...context, documents, activeFilePath: 'tests/test_main.py', trigger: { reason: 'CHAT', messageId: 'question' },
+    messages: [{ messageId: 'question', text, author: 'STUDENT', createdAt: '2026-01-01T10:00:00Z' }],
+    ...extra,
+  });
+  const fresh = exerciseTurn(question('Wyjaśnij strukturę w ArrayProcessor.java.'));
+  assert.ok('documents' in fresh.input);
+  assert.deepEqual(fresh.input.documents?.find(document => document.path === implementation.path), implementation);
+  assert.ok(!fresh.state.sent.has(nearby.path));
+
+  const ambiguous = question('Wyjaśnij ArrayProcessor.java.', { omittedPaths: ['other/ArrayProcessor.java'] });
+  assert.ok(!exerciseTurn(ambiguous).state.sent.has(implementation.path));
+  const pinned = { ...ambiguous, messages: [{ ...ambiguous.messages[0], text: 'Wyjaśnij `./' + implementation.path + '`.' }] };
+  assert.equal(exerciseTurn(pinned).state.sent.get(implementation.path)?.content, implementation.content);
+  assert.ok(!exerciseTurn({ ...pinned, documents: context.documents, omittedPaths: [implementation.path] }).state.sent.has(implementation.path));
+  const resumed = exerciseTurn(pinned, fresh.state);
+  assert.ok('changes' in resumed.input);
+  assert.deepEqual(resumed.input.changes, [], 'the unchanged source is already in the thread');
+
+  const revised = { ...implementation, version: 2, content: 'class ArrayProcessor { long[] tree; }\n' };
+  const changed = exerciseTurn({ ...pinned, documents: [...context.documents, revised, nearby] }, resumed.state);
+  assert.ok('changes' in changed.input);
+  assert.deepEqual(changed.input.changes, [{
+    path: revised.path, version: 2, startLine: 1, deleteLines: 1, insertLines: ['class ArrayProcessor { long[] tree; }'],
+  }]);
+
+  const tooLarge = { ...implementation, content: 'x'.repeat(10_000) };
+  assert.ok(!exerciseTurn({ ...pinned, documents: [...context.documents, tooLarge] }).state.sent.has(implementation.path));
+});
+
 test('distinct chat questions reuse identical numbered source only for the same file', () => {
   const path = 'main.py';
   const content = 'current_value = 1\n'.repeat(1600);
