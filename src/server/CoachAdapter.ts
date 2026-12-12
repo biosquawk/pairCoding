@@ -16,7 +16,7 @@ import { CoachResponseRejected, hasDirectMuteRequest } from './coach/authorizati
 import { parseCoachDecision } from './coach/schema';
 import { defaultCoachProvider } from './coach/provider';
 import type { CoachProvider } from './coach/provider';
-import { requestedHistoryAction } from './coach/historyIntent';
+import { requestedHistoryAction, requestsPreviousVersionComparison } from './coach/historyIntent';
 export type { CoachProvider } from './coach/provider';
 export const PASSIVE_EDIT_INTERVAL_MS=8000;
 export function passiveEditWaitMs(now:number,lastStart:number):number {
@@ -370,6 +370,12 @@ export class CoachAdapter {
     return reply;
   }
 
+  private directHistoryComparison(context: CoachContext, pending: Pending): Extract<CoachDecision, { kind: 'HISTORY_READ' }> | undefined {
+    if (this.explicitOnly && context.fileHistory?.undo && pending.reason === 'CHAT' &&
+        pending.message?.author === 'STUDENT' && requestsPreviousVersionComparison(pending.message.text))
+      return { kind: 'HISTORY_READ', action: 'UNDO', steps: 1 };
+  }
+
   private rememberCompletedTurn(context: CoachContext, pending: Pending, fingerprint: string | undefined, signal: AbortSignal): void {
     // Plain edits deduplicate on domain facts. Editor questions use commit deltas.
     if (fingerprint === undefined || signal.aborted) return;
@@ -472,7 +478,8 @@ export class CoachAdapter {
       }
       capturing = false;
       const local = this.localDecision(context, pending);
-      const raw = local ?? await this.invokeProvider(context, pending, controller.signal);
+      const comparison = this.directHistoryComparison(context, pending);
+      const raw = local ?? comparison ?? await this.invokeProvider(context, pending, controller.signal);
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
       let decision = parseCoachDecision(raw);
       if (decision.kind === 'HISTORY_READ') {
@@ -484,7 +491,7 @@ export class CoachAdapter {
       clearTimeout(analysisTimeout);
       this.chatAnalysis = null;
       this.activeRequest = null; // A decision in the effect phase must not be replayed after focus loss.
-      if (!local) {
+      if (!local && (!comparison || context.fileHistory?.preview)) {
         this.lastFailure = undefined;
         this.setStatus('READY');
       }

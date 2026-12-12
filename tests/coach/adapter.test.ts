@@ -562,6 +562,31 @@ test('new editor request retries a failed provider even on pause; plain edits an
   assert.equal(attempts, 2);
 });
 
+test('a direct comparison with the previous file version needs one model call', async t => {
+  const calls: Readonly<CoachContext>[] = [];
+  const f = fixture(t, {name:'history fixture',mode:'CODEX',async decide(context) {
+    calls.push(context);
+    if (!context.fileHistory?.preview) return {kind:'HISTORY_READ', action:'UNDO', steps:1};
+    assert.deepEqual(context.fileHistory.preview,{action:'UNDO',steps:1,content:'a\n',truncated:false});
+    return {kind:'REPLY',text:'The current version replaced a with b.'};
+  }});
+  f.session.state.activeFilePath = 'main.py';
+  f.studentWrite('b\n');
+
+  for (const [index,text] of [
+    'Porównaj aktualną wersję pliku z poprzednią.',
+    'Compare the current file with its previous version.',
+  ].entries()) {
+    const messageId = 'comparison-' + index;
+    f.adapter.trigger('CHAT',chat(messageId,text));
+    await until(() => f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === messageId));
+    assert.equal(calls.length,index+1);
+    assert.equal(calls.at(-1)?.trigger?.messageId,messageId);
+  }
+  assert.equal(readFileSync(join(f.root,'main.py'),'utf8'),'b\n');
+  assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'),false);
+});
+
 test('history preview receives a fresh 30-second deadline on the same permitted chat turn', async t => {
   const calls: { context: Readonly<CoachContext>; signal: AbortSignal; respond: (decision: CoachDecision) => void }[] = [];
   const f = fixture(t, {name:'synthetic Codex',mode:'CODEX', decide: (context, signal) =>
