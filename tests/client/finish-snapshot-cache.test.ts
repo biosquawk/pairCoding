@@ -359,6 +359,29 @@ for (const drop of [false, true]) test(`REAL late exercise confirmation ${drop ?
   assert.equal(result, false);
 });
 
+for (const drop of [false, true]) test(`REAL delayed task file ${drop ? 'error' : 'read'} cannot complete a settings form in a newer exercise`, { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const held = f.hold('/api/file', drop);
+  const saving = f.client.updateProjectSettings({ ...f.client.getState().projectSettings, taskFilePath: 'main.py' });
+  await Promise.race([held.arrived.promise, saving]);
+  assert.equal(held.arrived.settled, true, 'the current settings write is followed by a real task-file read');
+  assert.equal(f.app.workspace.settings.taskFilePath, 'main.py');
+
+  await f.openOnServer(f.other);
+  await until(() => !f.client.getState().isOffline && f.client.getState().scenario.title === f.other, 'newer exercise synchronized');
+  const before = f.client.getState().projectSettings.taskFilePath;
+  let published = 0;
+  const unsubscribe = f.client.subscribe('state', () => { published++; });
+  held.release.resolve();
+  const result = await saving;
+  unsubscribe();
+
+  assert.equal(f.client.getState().projectSettings.taskFilePath, before);
+  assert.equal(f.client.getState().connectionError, null);
+  assert.equal(published, 0);
+  assert.equal(result, false);
+});
+
 test('REAL delayed Start cannot restore the clock of the previous exercise', { timeout: 15000 }, async t => {
   const f = await fixture(t, true);
   const held = f.hold('/api/session/start');

@@ -2426,21 +2426,30 @@ export class LiveBackend {
     }
   }
   async updateProjectSettings(settings: ProjectSettings) {
-    if (!this.project) return false;
-    const projectId = this.project.projectId;
+    const scope = this.getReportHistoryScope();
+    if (!scope) return false;
+    const current = () => scope === this.getReportHistoryScope();
     try {
       // Explicit V2 only. No legacy/mixed executable fields ever reach settings persistence.
       const base=this.state.projectSettings.runtimeSettings;
       if(!base) throw new Error('LEGACY_RUN_PROFILE_REQUIRES_MIGRATION. Zachowano oryginalne ustawienia; przygotuj jawny plik V2.');
       const wireSettings:SettingsV2={...base,aiConsent:settings.aiConsent,taskMode:settings.taskMode,taskFilePath:settings.taskFilePath||null,reviewNotesPath:settings.reviewNotesPath,contextPatterns:settings.contextPatterns??base.contextPatterns};
       const result=await this.saveRuntimeSettings(wireSettings,this.state.workspaceVersion);
-      if(!result.ok)return false;
-      if (wireSettings.taskFilePath) { try { await this.loadFile(wireSettings.taskFilePath); } catch (error) {
-        const activePath=this.state.activePath,activeError=activePath!==wireSettings.taskFilePath ? this.loadErrors.get(activePath) : undefined;
-        this.fail(new Error(`${activeError ? `Nie można odczytać ${activePath}: ${activeError}\n` : ''}Ustawienia zapisano, ale plik zadania jest niedostępny: ${error instanceof Error ? error.message : String(error)}`));
-      } }
-      this.publish(); return true;
-    } catch (error) { if (this.project?.projectId === projectId) this.fail(error); return false; }
+      if (!result.ok || !current()) return false;
+      const saved = result.project.settings;
+      const stillSaved = () => current() && sameJSON(this.state.projectSettings.runtimeSettings, saved);
+      if (!stillSaved()) return false;
+      if (saved.taskFilePath) {
+        try { await this.loadFile(saved.taskFilePath); }
+        catch (error) {
+          if (!stillSaved()) return false;
+          const activePath = this.state.activePath;
+          const activeError = activePath !== saved.taskFilePath ? this.loadErrors.get(activePath) : undefined;
+          this.fail(new Error(`${activeError ? `Nie można odczytać ${activePath}: ${activeError}\n` : ''}Ustawienia zapisano, ale plik zadania jest niedostępny: ${error instanceof Error ? error.message : String(error)}`));
+        }
+      }
+      return stillSaved();
+    } catch (error) { if (current()) this.fail(error); return false; }
   }
   async refreshSnapshots() {
     if (!this.project || this.stopped) return;
