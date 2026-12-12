@@ -134,8 +134,12 @@ test('JUnit also records the real programmatic Node test stream in the instrumen
     import assert from 'node:assert/strict';
     test('works',()=>assert.equal(1,1));
     test('skipped', {skip:true},()=>{});
+    test('deferred requirement', {todo:'pending requirement'},()=>{ throw new Error('incomplete'); });
     test('fails',()=>assert.equal(1,2));
     test('errors',()=>{throw new Error('test failure');});
+    test('times out', {timeout:10}, async () => {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    });
   `);
   write(dir,'run.mjs',`
     import {run} from 'node:test';
@@ -150,7 +154,9 @@ test('JUnit also records the real programmatic Node test stream in the instrumen
   const result = spawnSync(process.execPath,['run.mjs'],{cwd:dir,env,encoding:'utf8',timeout:10_000});
   assert.equal(result.status,0,result.stdout+result.stderr);
   const xml = fs.readFileSync(output+'.fail','utf8');
-  assert.match(xml,/tests="4" failures="1" errors="1" skipped="1"/);
+  assert.match(xml,/tests="6" failures="1" errors="2" skipped="2"/);
+  assert.match(xml, /name="deferred requirement"[^\n]*<skipped message="TODO: pending requirement"\/>/);
+  assert.match(xml, /name="times out"[^\n]*<error[^\n]*test timed out/);
   for (const name of ['works','skipped','fails','errors']) assert.match(xml,new RegExp(`name="${name}"`));
   assert.equal(fs.existsSync(output+'.pass'),false);
 });
