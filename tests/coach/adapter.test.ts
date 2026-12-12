@@ -325,6 +325,29 @@ for (const timing of ['while the model replies', 'after control preparation'] as
   } finally { release(); await held; }
 });
 
+test('a chat edit request keeps its preview when workspace reads become busy', async t => {
+  let finish!: () => void;
+  const f = fixture(t, { name: 'chat plan while workspace is busy', mode: 'CODEX', decide(context) {
+    return new Promise(resolve => {
+      finish = () => resolve(plan(context, [{ ...insertion, textBlock: 'print("chat proposal")\n' }]));
+    });
+  } });
+  f.session.state.activeFilePath = 'main.py';
+  f.adapter.trigger('CHAT', chat('busy-chat', 'Popraw tę metodę.'));
+  await until(() => !!finish);
+  let release!: () => void;
+  const held = f.workspace._withMutationAsync(() => new Promise<void>(resolve => { release = resolve; }));
+  try {
+    assert.throws(() => f.workspace.getDocument('main.py'), { code: 'WORKSPACE_BUSY' });
+    finish();
+    await until(() => f.events.some(event => event.type === 'CHAT_REPLY' || event.type === 'ERROR'));
+    const preview = f.events.find(event => event.type === 'CHAT_REPLY' && event.payload.text.includes('print("chat proposal")'));
+    assert.equal(preview?.payload.replyTo, 'busy-chat');
+    assert.equal(f.events.some(event => ['CONTROL_PREPARE', 'COACH_STEP_EDIT', 'ERROR'].includes(event.type)), false);
+    assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'a\n');
+  } finally { release(); await held; }
+});
+
 test('a single save with identical requests writes at the selected committed comment', async t => {
   const lines: number[] = [];
   const suggestion = 'Zapisuje wynik ostatniego kroku.';

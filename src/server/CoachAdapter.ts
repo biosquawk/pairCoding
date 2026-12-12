@@ -818,7 +818,13 @@ export class CoachAdapter {
     request?: EditorRequest, offerInChat?: (rejected: boolean) => void): Promise<void> {
     const { workspace, session, gate, emit } = this.options;
     if (request && session.getSession().activeFilePath !== request.path) return;
-    let document = this.validateEditPlan(plan, context);
+    let document: Document;
+    try { document = this.validateEditPlan(plan, context); }
+    catch (error) {
+      if (!offerInChat || !(error instanceof AppError) || error.code !== 'WORKSPACE_BUSY') throw error;
+      if (!signal.aborted) offerInChat(true);
+      return;
+    }
     const requestId = randomUUID();
     const explicitEditor = request !== undefined;
     const ready = this.waitReady(requestId, plan.workspaceVersion, signal, explicitEditor ? 'editor' : offerInChat ? 'chat' : undefined);
