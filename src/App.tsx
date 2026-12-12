@@ -6,6 +6,7 @@ import { t, problemText, useLocale, setUiLocale } from './i18n';
  */
 
 import {useProjectWorkspaceView} from './ui/useProjectWorkspaceView';
+import {reconcileOpenTabs} from './ui/projectWorkspaceView';
 import {SprintPanel} from './components/SprintPanel';
 import {TrainingControls} from './components/TrainingControls';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -17,7 +18,6 @@ import {
   CoachPointer,
   EndReason,
   HintBubbleSeverity,
-  ProjectFile,
   ProjectSettings,
   ProposalType,
   TrainingScenario,
@@ -152,19 +152,7 @@ export default function App() {
       observeWorkspaceConnection(newState);
       setState(newState);
       // Clean up deleted/renamed tabs and ensure active path is valid
-      setOpenTabs((prev) => {
-        // Empty transport shell is not a deletion inventory. Keep restored tabs until the real snapshot arrives.
-        if(newState.transportMode==='LIVE_BACKEND'&&newState.durableProject?.exercisePath&&(newState.isOffline||newState.workspaceVersion===0))return prev;
-        const existingPaths = new Set(newState.files.filter(f => f.kind === 'FILE').map((f) => f.path));
-        let validTabs = prev.filter((p) => existingPaths.has(p));
-        if (newState.activePath && existingPaths.has(newState.activePath) && !validTabs.includes(newState.activePath)) {
-          validTabs = [...validTabs, newState.activePath];
-        }
-        if (validTabs.length === 0 && newState.files.length > 0) {
-          validTabs = [newState.activePath || newState.files[0].path];
-        }
-        return validTabs.length===prev.length&&validTabs.every((path,index)=>path===prev[index])?prev:validTabs;
-      });
+      setOpenTabs((previous) => reconcileOpenTabs(previous, newState));
     });
     const current = client.getState();
     observeWorkspaceConnection(current);
@@ -243,7 +231,7 @@ export default function App() {
     const nextTabs = openTabs.filter((t) => t !== path);
     setOpenTabs(nextTabs);
     if (state.activePath === path) {
-      const nextActive = nextTabs[nextTabs.length - 1] || state.files[0]?.path || '';
+      const nextActive = nextTabs.at(-1) ?? state.files.find(file => file.kind === 'FILE')?.path;
       if (nextActive) client.selectFile(nextActive);
     }
   };

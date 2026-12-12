@@ -100,6 +100,10 @@ test('App restores ordinary and sprint views and does not persist stale metadata
       hold:()=>{holdNext=true;},reject:()=>{rejectNext=true;},closeCalls:()=>closeCalls,release:()=>act(async()=>{finish(true);}),
       offline:()=>act(async()=>publish({isOffline:true,workspaceVersion:0,files:[]})),
       reconnectAndRelease:()=>act(async()=>{publish({isOffline:false,workspaceVersion:1,files:base.files});finish(true);}),
+      replaceInventory:hasFile=>act(async()=>publish({activePath:'',workspaceVersion:2,files:[
+        {path:'package',kind:'DIRECTORY',version:1,content:''},
+        ...(hasFile ? [{path:'package/main.java',kind:'FILE',version:1,content:'class Main {}'}] : [])
+      ]})),
       retainEditor:()=>{staleEditor=globalThis.workspaceEditor.onEditorViewChange;},
       lateEditor:scroll=>act(async()=>staleEditor(fileB,makeView(scroll))),
       editor:scroll=>act(async()=>globalThis.workspaceEditor.onEditorViewChange(fileB,makeView(scroll))),
@@ -181,5 +185,9 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await expect(page.getByRole('alert')).toContainText('Zapis projektu niepotwierdzony');
   assert.equal(await run('workspaceFixture.closeCalls()'),0,'no project transition on unconfirmed metadata save');
   assert.deepEqual(await run('workspaceEditor.openTabs'),[fileB]);
+  await run('workspaceFixture.replaceInventory(false)');
+  assert.deepEqual(await run('workspaceEditor.openTabs'),[],'directories do not become editor tabs');
+  await run('workspaceFixture.replaceInventory(true)');
+  assert.deepEqual(await run('workspaceEditor.openTabs'),['package/main.java']);
   assert.deepEqual(errors,[]);
 });

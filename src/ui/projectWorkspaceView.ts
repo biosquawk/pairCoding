@@ -1,4 +1,20 @@
 import type {DurableProject, ProjectEditorView, ProjectWorkspace} from '../shared/durable-project';
+import type {ClientState} from '../services/liveTypes';
+
+type TabInventory = Pick<ClientState, 'transportMode' | 'durableProject' | 'isOffline' | 'workspaceVersion' | 'files' | 'activePath'>;
+
+export function reconcileOpenTabs(previous: string[], state: TabInventory): string[] {
+  // Keep the restored tabs until an authoritative exercise inventory arrives.
+  if (state.transportMode === 'LIVE_BACKEND' && state.durableProject?.exercisePath &&
+      (state.isOffline || state.workspaceVersion === 0)) return previous;
+
+  const filePaths = new Set(state.files.filter(file => file.kind === 'FILE').map(file => file.path));
+  const tabs = previous.filter(path => filePaths.has(path));
+  if (filePaths.has(state.activePath) && !tabs.includes(state.activePath)) tabs.push(state.activePath);
+  const firstPath = filePaths.values().next().value;
+  if (tabs.length === 0 && firstPath !== undefined) tabs.push(firstPath);
+  return tabs.length === previous.length && tabs.every((path, index) => path === previous[index]) ? previous : tabs;
+}
 
 export function workspaceViewKey(project: DurableProject | null): string | null {
   return project ? JSON.stringify([project.id, project.exercisePath]) : null;
