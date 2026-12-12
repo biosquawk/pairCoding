@@ -43,6 +43,8 @@ export class ExecutionUncertainError extends Error {
     super(message,options);
   }
 }
+type UnstartedFile = { relative:string; bytes:number; sha256:string };
+
 interface Inspection {
   Id:string;
   Name:string;
@@ -570,7 +572,7 @@ export class DockerExecutor implements ExecutionPort {
     await fs.mkdir(directory,{mode:0o700});await canonicalDirectory(directory);
     await durableWrite(path.join(directory,'stdout.log'),logs.stdout);
     await durableWrite(path.join(directory,'stderr.log'),logs.stderr);
-    const files:{relative:string;sha256:string;bytes:number}[]=[];let total=0,seen=0;
+    const files:UnstartedFile[]=[];let total=0,seen=0;
     const walk=async(relative:string,depth:number):Promise<void>=>{
       requireThat(depth<=16,'No-process artifact depth limit');
       const source=path.join(r.plan.input.artifactsDirectory,relative);await canonicalDirectory(source);
@@ -628,6 +630,45 @@ export class DockerExecutor implements ExecutionPort {
     await durableWrite(evidencePath,bytes);await fsyncDirectory(directory);await fsyncDirectory(path.dirname(directory));
     return {kind:'ABSENT_INTENT' as const,evidencePath,evidenceSha256:sha256(bytes),confirmedAt:null};
   }
+
+  private matchesUnstartedBinding(r: JournalRecord, evidence: {
+    handle: unknown; ownership: unknown; planSha256: unknown; inputManifestSha256: unknown;
+  }): boolean {
+    return canonicalJson(evidence.handle) === canonicalJson(r.handle) &&
+      canonicalJson(evidence.ownership) === canonicalJson(r.ownership) &&
+      evidence.planSha256 === sha256(canonicalJson(r.plan)) &&
+      evidence.inputManifestSha256 === r.plan.input.identity.manifestSha256;
+  }
+
+  private async verifyUnstartedInventory(dir: string, files: readonly UnstartedFile[]): Promise<void> {
+    let total = 0;
+    const seen = new Set<string>();
+    for (const file of files) {
+      requireThat(safeRelative(file.relative) && !seen.has(file.relative) && Number.isSafeInteger(file.bytes) &&
+        file.bytes >= 0 && file.bytes <= EXECUTOR_LIMITS.artifactFileBytes, 'Invalid no-process inventory');
+      seen.add(file.relative);
+      const encoded = await readRegular(path.join(dir, 'files', file.relative), Math.ceil(EXECUTOR_LIMITS.artifactFileBytes / 3) * 4);
+      const bytes = Buffer.from(encoded.toString(), 'base64');
+      requireThat(bytes.toString('base64') === encoded.toString() && bytes.length === file.bytes && sha256(bytes) === file.sha256,
+        'No-process artifact changed');
+      total += bytes.length;
+      requireThat(total <= EXECUTOR_LIMITS.artifactTotalBytes, 'No-process inventory total limit');
+    }
+  }
+
+  private async verifyUnstartedCollection(r: JournalRecord, dir: string, evidence: {
+    container: Inspection; stdoutSha256: unknown; stderrSha256: unknown; files: UnstartedFile[];
+  }): Promise<void> {
+    this.requireUnstarted(r, evidence.container);
+    const labels = { installation:r.ownership.installationId, run:r.ownership.runId, profile:r.ownership.profileId,
+      engine:r.ownership.engineId, image:r.ownership.imageId, role:'execution' };
+    for (const [key, value] of Object.entries(labels))
+      requireThat(evidence.container.Config?.Labels?.['paircoach.' + key] === value, 'No-process evidence labels changed');
+    requireThat(sha256(await readRegular(path.join(dir, 'stdout.log'), EXECUTOR_LIMITS.logBytes)) === evidence.stdoutSha256 &&
+      sha256(await readRegular(path.join(dir, 'stderr.log'), EXECUTOR_LIMITS.logBytes)) === evidence.stderrSha256, 'No-process logs changed');
+    await this.verifyUnstartedInventory(dir, evidence.files);
+  }
+
   private async verifyUnstartedEvidence(r:JournalRecord) {
     const c=r.unstartedCancellation,runRoot=path.join(this.policy.runRoot,r.handle.runId);
     requireThat(r.ownership.engineId===this.policy.engineId && r.ownership.installationId===this.policy.installationId,'Recovery engine/installation differs from original owner');
@@ -639,26 +680,14 @@ export class DockerExecutor implements ExecutionPort {
       this.requireAbsentIntent(r);
       requireThat(sha256(bytes)===c.evidenceSha256 && e.version===1 && e.kind==='NO_PROCESS_ABSENT_INTENT' && e.startDispatch==='REVOKED' &&
         e.containerId===null && e.engineId===r.ownership.engineId && e.target===r.ownership.containerName &&
-        canonicalJson(e.handle)===canonicalJson(r.handle) && canonicalJson(e.ownership)===canonicalJson(r.ownership) &&
-        e.planSha256===sha256(canonicalJson(r.plan)) && e.inputManifestSha256===r.plan.input.identity.manifestSha256 &&
+        this.matchesUnstartedBinding(r,e) &&
         e.reply && namedAbsence(e.reply,e.target),'Absent intent evidence mismatch');
-      await this.unchanged(r);return;
-    }
-    requireThat(sha256(bytes)===c.evidenceSha256 && e.version===1 && e.kind==='NO_PROCESS_CANCELLATION' && e.startDispatch==='REVOKED' && e.artifactEncoding==='base64' &&
-      canonicalJson(e.handle)===canonicalJson(r.handle) && canonicalJson(e.ownership)===canonicalJson(r.ownership) && e.planSha256===sha256(canonicalJson(r.plan)) &&
-      e.inputManifestSha256===r.plan.input.identity.manifestSha256 && e.container?.Id===r.containerId && e.container.Name==='/'+r.ownership.containerName &&
-      e.container.Image===r.ownership.imageId && Array.isArray(e.files) && e.files.length<=EXECUTOR_LIMITS.artifactFiles,'No-process evidence mismatch');
-    this.requireUnstarted(r,e.container);
-    for(const [key,value] of Object.entries({installation:r.ownership.installationId,run:r.ownership.runId,profile:r.ownership.profileId,engine:r.ownership.engineId,image:r.ownership.imageId,role:'execution'}))
-      requireThat(e.container.Config?.Labels?.['paircoach.'+key]===value,'No-process evidence labels changed');
-    requireThat(sha256(await readRegular(path.join(dir,'stdout.log'),EXECUTOR_LIMITS.logBytes))===e.stdoutSha256 &&
-      sha256(await readRegular(path.join(dir,'stderr.log'),EXECUTOR_LIMITS.logBytes))===e.stderrSha256,'No-process logs changed');
-    let total=0;const seen=new Set<string>();
-    for(const f of e.files){
-      requireThat(safeRelative(f.relative) && !seen.has(f.relative) && Number.isSafeInteger(f.bytes) && f.bytes>=0 && f.bytes<=EXECUTOR_LIMITS.artifactFileBytes,'Invalid no-process inventory');seen.add(f.relative);
-      const encoded=await readRegular(path.join(dir,'files',f.relative),Math.ceil(EXECUTOR_LIMITS.artifactFileBytes/3)*4),b=Buffer.from(encoded.toString(),'base64');
-      requireThat(b.toString('base64')===encoded.toString() && b.length===f.bytes && sha256(b)===f.sha256,'No-process artifact changed');total+=b.length;
-      requireThat(total<=EXECUTOR_LIMITS.artifactTotalBytes,'No-process inventory total limit');
+    } else {
+      requireThat(sha256(bytes)===c.evidenceSha256 && e.version===1 && e.kind==='NO_PROCESS_CANCELLATION' &&
+        e.startDispatch==='REVOKED' && e.artifactEncoding==='base64' && this.matchesUnstartedBinding(r,e) &&
+        e.container?.Id===r.containerId && e.container.Name==='/'+r.ownership.containerName &&
+        e.container.Image===r.ownership.imageId && Array.isArray(e.files) && e.files.length<=EXECUTOR_LIMITS.artifactFiles,'No-process evidence mismatch');
+      await this.verifyUnstartedCollection(r,dir,e);
     }
     await this.unchanged(r);
   }
