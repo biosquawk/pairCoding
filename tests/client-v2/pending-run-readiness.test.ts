@@ -158,9 +158,16 @@ async function liveFixture(t: TestContext) {
   const b: Omit<ReturnType<typeof bundle>,'lastRun'> & {lastRun:RunV2|null}=bundle();b.project=ready();b.project.files=[{path:'main.txt',kind:'FILE',version:1}];
   let seq=0,resolve!:(value:unknown)=>void;const held=new Promise(r=>resolve=r);
   const calls:{body:unknown;signal:AbortSignal|null|undefined}[]=[];
-  const socket={readyState:1,onopen:null,onmessage:null,onclose:null,onerror:null,send(){},close(){this.readyState=3;}};
+  const sent: { type: string; clientId: string; sessionId: string }[] = [];
+  const socket = {
+    readyState: 1, onopen: null as (() => void) | null,
+    onmessage: null as ((event: { data: string }) => void) | null, onclose: null, onerror: null,
+    send(raw: string) { sent.push(JSON.parse(raw)); },
+    close() { this.readyState = 3; },
+  };
   const live=new LiveBackend({token:'synthetic-only',clientId:'c1',socket:()=>socket as unknown as WebSocket,fetch:async(input,init)=>{
     const url=new URL(String(input));
+    if(url.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
     if(url.pathname==='/api/run'){calls.push({body:JSON.parse(String(init!.body)),signal:init!.signal});return Response.json(await held,{status:202});}
     if(url.pathname==='/api/project')return Response.json(b.project);
     if(url.pathname==='/api/session')return Response.json(b.session);
@@ -168,14 +175,22 @@ async function liveFixture(t: TestContext) {
     return Response.json(doc(url.searchParams.get('path')??'main.txt'));
   }});
   t.after(()=>{resolve(main());live.close();});
-  const receive=(type:string,payload:unknown)=>live.receive({protocolVersion:'3.0',messageId:`m${seq+1}`,sessionId:b.session.sessionId,seq:++seq,type,payload} as Parameters<LiveBackend['receive']>[0]);
+  const receive = (type: string, payload: unknown) => socket.onmessage!({ data: JSON.stringify({
+    protocolVersion: '3.0', messageId: `m${seq+1}`, sessionId: b.session.sessionId, seq: ++seq, type, payload,
+  }) });
   const snapshot=async()=>{
     receive('SESSION_SNAPSHOT',copy(b));
     const deadline=Date.now()+5000;
     do { await setImmediate(); } while (live.getState().isOffline && Date.now()<deadline);
     assert.equal(live.getState().isOffline,false,live.getState().connectionError ?? undefined);
   };
-  await live.connect();await snapshot();return {live,b,calls,resolve,receive,snapshot};
+  await live.connect();
+  assert.ok(socket.onopen, live.getState().connectionError ?? 'expected authenticated socket setup');
+  socket.onopen();
+  assert.deepEqual(sent.map(({ type, clientId, sessionId }) => ({ type, clientId, sessionId })),
+    [{ type: 'HELLO', clientId: 'c1', sessionId: b.session.sessionId }]);
+  await snapshot();
+  return {live,b,calls,resolve,receive,snapshot};
 }
 for(const status of ['QUEUED','RUNNING','SUCCEEDED','FAILED'] as const) {
   test(`LiveBackend -> client: neutral TESTS snapshot and exact original 202 preserve own ${status}`,async t=>{
