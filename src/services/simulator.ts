@@ -233,7 +233,7 @@ export class MockBackendSimulator {
   }
 
   public setActivePath(path: string) {
-    if (this.writeOwner === 'COACH') {
+    if (path !== this.activePath && this.writeOwner === 'COACH') {
       // Switching tabs during coach demonstration acts as a VETO!
       this.triggerVeto('TAB_SWITCH');
     }

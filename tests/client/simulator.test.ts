@@ -193,3 +193,27 @@ test('only an automatic demo timer pause is released when the tab becomes visibl
   simulator.setWindowPresence('FOCUSED');
   assert.equal(simulator.getFullState().sessionStatus, 'PAUSED');
 });
+
+test('reselecting the demo file keeps coach control and switching to another file vetoes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const simulator = new MockBackendSimulator();
+  const otherPath = 'scratch.txt';
+  const original = simulator.getFullState().activePath;
+  simulator.createFile(otherPath);
+  simulator.setActivePath(original);
+  const demo = simulator.startCoachDemonstration();
+  const demoPath = simulator.getFullState().activePath;
+  assert.notEqual(demoPath, otherPath);
+  assert.equal(simulator.getFullState().writeOwner, 'COACH');
+
+  simulator.setActivePath(demoPath);
+  assert.equal(simulator.getFullState().writeOwner, 'COACH');
+  assert.equal(simulator.getFullState().stats.userVetoCount, 0);
+
+  simulator.setActivePath(otherPath);
+  assert.equal(simulator.getFullState().activePath, otherPath);
+  assert.equal(simulator.getFullState().writeOwner, 'STUDENT');
+  assert.equal(simulator.getFullState().stats.userVetoCount, 1);
+  t.mock.timers.tick(1500);
+  await demo;
+});
