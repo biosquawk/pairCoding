@@ -269,7 +269,7 @@ async function coverage() {
     status: failure ? 'MEASURED_WITH_TEST_FAILURE_NOT_PASS' : 'MEASURED_BOUNDED_SUBSET_NOT_FULL_SUITE', node: process.version,
     platform: process.platform, arch: process.arch, measuredAt: new Date().toISOString(),
     command: 'npm run coverage', selectedTestFiles: selection.active.length, unselectedActiveFiles: selection.notRun.length,
-    maps: 'V8 source-map-cache via tsx; c8 remaps to original TS/TSX. Unexecuted source retained by all:true.' }, null, 2) + '\n');
+    maps: 'Node via tsx and Chromium via Vite; c8 remaps V8 functions to the original source. Unexecuted source retained by all:true.' }, null, 2) + '\n');
   report(match);
   if (failure) throw failure;
 }

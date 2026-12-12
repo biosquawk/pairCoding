@@ -4,12 +4,40 @@ import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {build} from 'esbuild';
-import {chromium, expect} from '@playwright/test';
+import {createServer, type ViteDevServer} from 'vite';
+import {chromium, expect, type Browser, type Page} from '@playwright/test';
 import {MockBackendSimulator} from '../../src/services/simulator';
 import {readLearningPack} from '../../src/server/sprint/LearningPack';
 import {createWorkspaceViewQueue, workspaceViewKey} from '../../src/ui/projectWorkspaceView';
 import type {DurableProject, ProjectWorkspace} from '../../src/shared/durable-project';
+
+// Preserve Chromium execution counts against Vite's one-source module maps.
+// A many-source IIFE bundle can lose individual function ranges on remap.
+async function saveAppCoverage(page: Page, origin: string, fixture: string, directory: string) {
+  const result = [];
+  const sourceMaps: Record<string, {data: unknown; lineLengths: number[]}> = {};
+  for (const script of await page.coverage.stopJSCoverage()) {
+    const url = new URL(script.url);
+    if (url.origin !== origin || !url.pathname.startsWith('/src/')) continue;
+    const file = path.resolve('.' + decodeURIComponent(url.pathname));
+    const source = script.source;
+    const inline = source?.match(/\/\/# sourceMappingURL=data:application\/json;base64,([A-Za-z0-9+/=]+)\s*$/)?.[1];
+    if (!source || !inline) continue;
+    const data = JSON.parse(Buffer.from(inline, 'base64').toString('utf8'));
+    if (data.sources.length !== 1 || data.sourcesContent?.[0] !== await fs.readFile(file, 'utf8')) continue;
+    data.sources = [file];
+    // Chromium and Node offsets for the same source must be remapped separately.
+    const urlForC8 = pathToFileURL(path.join(fixture, path.relative(process.cwd(), file)) + '.js').href;
+    result.push({scriptId: script.scriptId, url: urlForC8, functions: script.functions});
+    sourceMaps[urlForC8] = {data, lineLengths: source.split('\n').map(line => line.length)};
+  }
+  const app = result.find(script => script.url.endsWith('/src/App.tsx.js'));
+  assert.ok(app, 'expected Vite source coverage for App.tsx');
+  assert.ok(app.functions.some(fn => fn.functionName === 'App' && fn.ranges[0].count > 0));
+  assert.ok(app.functions.some(fn => fn.functionName === 'handleOpenFinish' && fn.ranges[0].count === 0));
+  const witness = path.join(directory, `paircoach-chromium-${process.pid}-${path.basename(fixture)}.json`);
+  await fs.writeFile(witness, JSON.stringify({result, 'source-map-cache': sourceMaps}), {flag: 'wx'});
+}
 
 const project = (id: string, exercisePath: string): DurableProject => ({id, name: id, directory: '/fixture',
   projectFile: `/fixture/${id}.paircoding.json`, exercisePath, locale: 'pl', workspace: {openTabs:[], activePath:null}});
@@ -58,15 +86,23 @@ test('workspace metadata queue coalesces within a scope, drops changed ownership
 test('App restores ordinary and sprint views and does not persist stale metadata after exercise/project switch or offline', {timeout: 60_000}, async t => {
   await fs.mkdir('target',{recursive:true});
   const temp = await fs.mkdtemp(path.resolve('target/app-workspace-view-'));
-  t.after(() => fs.rm(temp,{recursive:true,force:true}));
+  let server: ViteDevServer | undefined;
+  let browser: Browser | undefined;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally {
+      try { await server?.close(); }
+      finally { await fs.rm(temp, {recursive: true, force: true}); }
+    }
+  });
   const pack = readLearningPack();
   const initial = new MockBackendSimulator().getFullState();
   const [fileA,fileB] = initial.files.filter(file => file.kind==='FILE').map(file=>file.path);
   assert.ok(fileA && fileB && fileA!==fileB);
-  await build({stdin:{contents:`
+  const fixture = `
     import React, {act} from 'react';
     import {createRoot} from 'react-dom/client';
-    import App from './src/App';
+    import App from '/src/App';
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const base = ${JSON.stringify(initial)}, pack = ${JSON.stringify(pack)};
     const [fileA,fileB] = ${JSON.stringify([fileA,fileB])};
@@ -109,24 +145,35 @@ test('App restores ordinary and sprint views and does not persist stale metadata
       editor:scroll=>act(async()=>globalThis.workspaceEditor.onEditorViewChange(fileB,makeView(scroll))),
       writes:()=>writes,
       click:selector=>act(async()=>{const node=document.querySelector(selector);if(!node)throw Error(selector);node.click();})};
-  `,resolveDir:process.cwd(),loader:'js'},outfile:path.join(temp,'App.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',
-    define:{'process.env.NODE_ENV':'"development"'},plugins:[{name:'app-ports',setup(builder){
-      builder.onResolve({filter:/\/services\/PairCoachClient$/},()=>({path:'client',namespace:'workspace-fixture'}));
-      builder.onResolve({filter:/\/components\/EditorPanel$/},()=>({path:'editor',namespace:'workspace-fixture'}));
-      builder.onLoad({filter:/.*/,namespace:'workspace-fixture'},args=>({loader:'js',contents:args.path==='client'
-        ? 'export const client=new Proxy({}, {get:(_,name)=>globalThis.workspaceClient[name]});'
-        : 'export function EditorPanel(props){globalThis.workspaceEditor=props;return null;}'}));
+  `;
+  await fs.writeFile(path.join(temp,'fixture.jsx'),fixture);
+  await fs.writeFile(path.join(temp,'index.html'),'<!doctype html><meta charset="utf-8"><div id="root"></div><script type="module" src="./fixture.jsx"></script>');
+  server = await createServer({configFile:false, cacheDir:path.join(temp,'vite'),
+    esbuild:{jsx:'automatic'}, server:{host:'127.0.0.1',port:0,watch:null,ws:false,hmr:false},
+    optimizeDeps:{noDiscovery:true,include:['react','react/jsx-runtime','react/jsx-dev-runtime','react-dom','react-dom/client','lucide-react','ajv/dist/2020.js','ajv-formats']},
+    plugins:[{name:'workspace-app-ports',enforce:'pre',resolveId(source) {
+      if (source.endsWith('/services/PairCoachClient')) return '\0workspace-fixture:client';
+      if (source.endsWith('/components/EditorPanel')) return '\0workspace-fixture:editor';
+    },load(id) {
+      if (id === '\0workspace-fixture:client') return 'export const client=new Proxy({}, {get:(_,name)=>globalThis.workspaceClient[name]});';
+      if (id === '\0workspace-fixture:editor') return 'export function EditorPanel(props){globalThis.workspaceEditor=props;return null;}';
     }}]});
-  await fs.writeFile(path.join(temp,'index.html'),'<!doctype html><meta charset="utf-8"><div id="root"></div><script src="App.js"></script>');
-  const browser = await chromium.launch({headless:true,env:{...process.env,TMPDIR:'target'},
+  await server.listen();
+  const address = server.httpServer?.address();
+  assert.ok(address && typeof address === 'object');
+  const origin = `http://127.0.0.1:${address.port}`;
+  const fixturePath = path.relative(process.cwd(),temp).split(path.sep).join('/');
+  browser = await chromium.launch({headless:true,env:{...process.env,TMPDIR:'target'},
     executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined});
-  t.after(() => browser.close());
   const browserContext = await browser.newContext();
-  await browserContext.route(/^https?:/,route => route.abort());
+  await browserContext.route(/^https?:/,route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   const page = await browserContext.newPage();
   const errors:string[]=[];
-  page.on('pageerror',error=>errors.push(error.message));
-  await page.goto(pathToFileURL(path.join(temp,'index.html')).href);
+  page.on('pageerror', error => errors.push(error.message));
+  const coverage = process.env.NODE_V8_COVERAGE;
+  if (coverage) await page.coverage.startJSCoverage();
+  await page.goto(`${origin}/${fixturePath}/index.html`);
+  await page.waitForFunction('typeof workspaceFixture === "object"', null, {timeout: 10_000});
   await page.evaluate('workspaceFixture.mount()');
   const run = (code: string) => page.evaluate(code);
   const writes = () => run('workspaceFixture.writes()') as Promise<{project:string;exercise:string;offline:boolean;metadata:ProjectWorkspace}[]>;
@@ -190,4 +237,5 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await run('workspaceFixture.replaceInventory(true)');
   assert.deepEqual(await run('workspaceEditor.openTabs'),['package/main.java']);
   assert.deepEqual(errors,[]);
+  if (coverage) await saveAppCoverage(page, origin, temp, coverage);
 });
