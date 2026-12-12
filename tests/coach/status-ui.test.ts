@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createElement, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { HeaderBar } from '../../src/components/HeaderBar';
-import { coachStatusDetails, type CoachStatusContext } from '../../src/components/CoachStatusBadge';
+import { coachFailureDetails, coachStatusDetails, type CoachStatusContext } from '../../src/components/CoachStatusBadge';
 import { ProjectSettingsModal } from '../../src/components/ProjectSettingsModal';
 import { setUiLocale } from '../../src/i18n';
 
@@ -71,6 +71,27 @@ test('coach failure badge shows the safe code, status and login action', () => {
   assert.match(markup,/COACH_CODEX_AUTH_REQUIRED/);
   assert.match(markup,/Kod wyjścia 9/);
   assert.match(markup,/codex login/);
+});
+
+test('session blockers take precedence over a previously failed provider turn', () => {
+  const failed = { ...context, reason: 'ANALYSIS_TIMEOUT' as const };
+  const storedError = { ...failed, offline: true, leaseConflict: true, exerciseOpen: false, consent: false };
+  assert.match(coachStatusDetails(storedError, 'FAILED', 'UNAVAILABLE', 'STOPPED').coach, /Inna karta/);
+  const closed = coachStatusDetails({ ...failed, exerciseOpen: false, consent: false }, 'FAILED', 'UNAVAILABLE', 'STOPPED');
+  assert.equal(closed.off, true);
+  assert.match(closed.engine, /Nie otwarto ćwiczenia/);
+  assert.equal(closed.coach, closed.engine);
+  const available = coachStatusDetails(failed, 'FAILED', 'UNAVAILABLE', 'STOPPED');
+  assert.equal(available.off, false);
+  assert.match(available.engine, /przekroczyła limit czasu/);
+  assert.equal(available.coach, available.engine);
+});
+
+test('provider diagnostics choose safe recovery copy in the requested language', () => {
+  assert.match(coachFailureDetails(undefined, { code: 'COACH_CODEX_MODEL_UNAVAILABLE' }, 'en'), /paircoach\.config\.json/);
+  assert.match(coachFailureDetails(undefined, { code: 'COACH_CODEX_START_FAILED', exitCode: 0 }, 'en'),
+    /COACH_CODEX_START_FAILED · Exit status 0\n.*PAIRCOACH_CODEX_EXE/);
+  assert.match(coachFailureDetails('CONTEXT_UNAVAILABLE', { code: 'COACH_CONTEXT_UNAVAILABLE' }, 'pl'), /bieżącego kontekstu/);
 });
 
 test('the meter preserves partial subtotals and labels recent reasoning and credits', () => {
