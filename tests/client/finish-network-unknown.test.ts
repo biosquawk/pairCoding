@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LiveBackend } from '../../src/services/LiveBackend';
 import { createPairCoachServer } from '../../src/server/http';
@@ -23,9 +24,14 @@ const readyReport = (): Wire.Report => ({ reportId: 'report', sessionId: 'sessio
   sourceWorkspaceVersion: 1, snapshotId: 'final', generatedAt: new Date().toISOString(), markdown: 'frozen', evidenceIds: [], error: null });
 async function fixture(post: () => Promise<Response>) {
   const bundle = initial(), requests: { method: string; path: string; body: any }[] = [], sockets: any[] = [];
+  const sent: { type: string; sessionId: string; payload: unknown }[] = [];
   let durable: Wire.Report | null = null, seq = 0;
   const client = new LiveBackend({ token: 'unit-token', clientId: 'tab',
-    socket: () => { const s: any = { readyState: 1, send() {}, close() { s.readyState = 3; s.onclose?.({}); } }; sockets.push(s); return s; },
+    socket: () => {
+      const s: any = { readyState: 1, send(raw: string) { sent.push(JSON.parse(raw)); }, close() { s.readyState = 3; s.onclose?.({}); } };
+      sockets.push(s);
+      return s;
+    },
     fetch: (async (url, options) => {
       const u = new URL(String(url)), method = options?.method ?? 'GET';
       assert.equal(new Headers(options?.headers).get('Authorization'), 'Bearer unit-token');
@@ -41,7 +47,7 @@ async function fixture(post: () => Promise<Response>) {
   }) });
   async function connect() { await client.connect(); sockets.at(-1).onopen?.({}); receive('SESSION_SNAPSHOT', structuredClone(bundle)); await turn(); }
   await connect();
-  return { client, bundle, requests, receive, connect, sockets, posts: () => requests.filter(r => r.method === 'POST'),
+  return { client, bundle, requests, receive, connect, sockets, sent, posts: () => requests.filter(r => r.method === 'POST'),
     report: (value: Wire.Report) => { durable = value; receive('SESSION_REPORT', value); } };
 }
 
@@ -92,6 +98,39 @@ test('a session replacement during save confirmation cannot retarget Finish', as
   await f.client.finishSession('COMPLETED');
   assert.equal(f.posts().length, 1);
   assert.equal(f.posts()[0].body.sessionId, 'replacement');
+});
+
+test('a reconnect to another exercise never carries over a draft for the same relative path', async t => {
+  const f = await fixture(async () => Response.json(readyReport()));
+  t.after(() => f.client.close());
+  const file = 'main.py';
+  const setExercise = (name: string, disk: string) => {
+    f.bundle.project.rootPath = name;
+    f.bundle.project.projectId = f.bundle.session.projectId = name;
+    f.bundle.project.sessionId = f.bundle.session.sessionId = `session-${name}`;
+    f.bundle.project.files = [{ kind: 'FILE', path: file, version: 1 }];
+    f.bundle.session.activeFilePath = file;
+    f.bundle.activeDocument = { path: file, version: 1, content: disk, contentHash: createHash('sha256').update(disk).digest('hex'),
+      languageId: 'python', eol: 'LF', utf8Bom: false, readOnly: false };
+  };
+  const reconnect = async (name: string, disk: string) => {
+    f.sockets.at(-1).close();
+    setExercise(name, disk);
+    await f.connect();
+    assert.equal(f.client.getState().isOffline, false);
+  };
+  const displayed = () => f.client.getState().files.find(item => item.path === file)?.content;
+  await reconnect('first', 'disk from first exercise');
+  f.client.saveFileContent(file, 'unsaved draft from first exercise');
+  assert.equal(displayed(), 'unsaved draft from first exercise');
+  await reconnect('second', 'disk from second exercise');
+  assert.equal(displayed(), 'disk from second exercise');
+  assert.deepEqual(f.client.getState().pendingPaths, []);
+  await f.client.flushAll();
+  assert.equal(f.sent.some(message => message.type === 'CODE_CHANGED' && message.sessionId === 'session-second'), false);
+  await reconnect('first', 'disk from first exercise');
+  assert.equal(displayed(), 'unsaved draft from first exercise');
+  assert.deepEqual(f.client.getState().pendingPaths, [file]);
 });
 
 test('network UNKNOWN never clears independent error or foreign-session history; no replay after reconnect', async t => {

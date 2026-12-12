@@ -135,6 +135,7 @@ export class LiveBackend {
   private documents = new Map<string, Wire.Document>();
   private loadErrors = new Map<string, string>();
   private saves = new Map<string, Save>();
+  private readonly inactiveDrafts = new Map<string, Map<string, Save>>();
   private pendingSteps = new Map<string, { step: ServerPayloads['COACH_STEP_EDIT']; content: string }>();
   private invalidInterventions = new Set<string>();
   private proposals = new Map<string, Wire.Proposal>();
@@ -426,9 +427,12 @@ export class LiveBackend {
     if (this.finishAttempt && message !== this.finishAttempt.notice && message !== this.proposalDecision?.notice) this.finishAttempt.previousError = message;
     this.state.connectionError = message; this.publish();
   }
-  private key() { return `paircoach:draft:v3:${this.baseUrl}:${this.state.durableProject?.id??'legacy'}:${this.project?.rootPath}`; }
+  private key(project?: ProjectSnapshot) {
+    if (!project && this.recoveryKey) return this.recoveryKey;
+    return `paircoach:draft:v3:${this.baseUrl}:${this.state.durableProject?.id??'legacy'}:${(project ?? this.project)?.rootPath}`;
+  }
   private persist() {
-    if (!this.project || !this.storage) return;
+    if (!this.recoveryKey || !this.storage) return;
     try {
       const drafts = Object.fromEntries([...this.saves].map(([path, save]) => [path, save.draft]));
       if (this.saves.size) this.storage.setItem(this.key(), JSON.stringify(drafts));
@@ -436,14 +440,28 @@ export class LiveBackend {
       this.state.storageError = null;
     } catch { this.state.storageError = 'Nie można zachować draftu w localStorage. Skopiuj niezapisany tekst przed zamknięciem strony.'; }
   }
-  private restoreDrafts() {
-    if (!this.project || !this.storage || this.recoveryKey === this.key()) return;
-    this.recoveryKey = this.key();
+  private bindDraftScope(project: ProjectSnapshot | null) {
+    const key = project ? this.key(project) : '';
+    if (key === this.recoveryKey) return;
+    if (this.recoveryKey && this.saves.size) {
+      for (const save of this.saves.values()) {
+        clearTimeout(save.timer); clearTimeout(save.flight?.timer);
+        save.timer = undefined; save.flight = undefined;
+      }
+      this.persist();
+      this.inactiveDrafts.set(this.recoveryKey, this.saves);
+    }
+    this.recoveryKey = key;
+    this.saves = this.inactiveDrafts.get(key) ?? new Map();
+    this.inactiveDrafts.delete(key);
+    this.state.fileConflict = null;
+    if (!key || !this.storage) return;
     try {
-      const stored = this.storage.getItem(this.key());
+      const stored = this.storage.getItem(key);
       if (!stored) return;
       for (const [path, value] of Object.entries(JSON.parse(stored) as Record<string, Draft>)) {
-        if (value && typeof value.content === 'string' && Number.isInteger(value.baseVersion) && value.baseVersion >= 1) this.saves.set(path, { draft: value, conflict: false });
+        if (!this.saves.has(path) && value && typeof value.content === 'string' && Number.isInteger(value.baseVersion) && value.baseVersion >= 1)
+          this.saves.set(path, { draft: value, conflict: false });
       }
     } catch { this.state.storageError = 'Nie można odczytać zapisanego draftu. Magazyn przeglądarki wymaga sprawdzenia.'; }
   }
@@ -598,6 +616,7 @@ export class LiveBackend {
     }
   }
   private projectState(project: ProjectSnapshot) {
+    this.bindDraftScope(project);
     this.maintenanceStamp();
     this.clearForeignSnapshots(project.projectId);
     const previous=this.project;
@@ -668,7 +687,7 @@ export class LiveBackend {
     this.documents.set(doc.path, doc);
     if (save) {
       if (!requireConflict && save.draft.content === doc.content && !save.flight) { clearTimeout(save.timer); this.saves.delete(doc.path); }
-      else if (requireConflict || save.draft.baseVersion !== doc.version || external) {
+      else if (save.conflict || requireConflict || save.draft.baseVersion !== doc.version || external) {
         save.conflict = true;
         this.state.fileConflict = { path: doc.path, localDraftContent: save.draft.content, diskContent: doc.content };
       }
@@ -808,7 +827,7 @@ export class LiveBackend {
     const hello = this.helloSnapshot;
     this.synced = false; this.lastSeq = seq;
     this.saves.forEach(save => { clearTimeout(save.timer); clearTimeout(save.flight?.timer); save.flight = undefined; save.timer = undefined; });
-    this.documents.clear(); this.loadErrors.clear(); this.projectState(bundle.project); this.restoreDrafts();
+    this.documents.clear(); this.loadErrors.clear(); this.projectState(bundle.project);
     this.sessionState(bundle.session);
     applyTokenUsage();
     this.installLanguageBootstrap(bundle);this.languagePresentation();
@@ -1342,9 +1361,10 @@ export class LiveBackend {
     const ws=this.ws;this.ws=null;ws?.close();
     clearTimeout(this.reconnectTimer);clearTimeout(this.connectionTimer);clearInterval(this.tick);
     this.wiring.invalidate('SCOPE');this.invalidateEditorView();this.languageScope=null;
+    this.bindDraftScope(null);
     this.project=null;this.session=null;this.synced=false;this.documents.clear();this.loadErrors.clear();this.selectedView=null;
     this.selectionRequest++;this.generation++;this.lastSeq=0;this.preparing=null;this.pendingSteps.clear();this.proposals.clear();
-    this.helloSnapshot=null;this.recoveryKey='';this.state={...emptyLiveState(),...metadata};
+    this.helloSnapshot=null;this.state={...emptyLiveState(),...metadata};
     this.publish();
   }
   private durableBody(extra:object={}) {return {requestId:id(),clientId:this.clientId,projectId:this.state.durableProject?.id??null,sessionId:this.session?.sessionId??null,...extra};}
