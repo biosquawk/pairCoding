@@ -147,6 +147,7 @@ export class CoachAdapter {
     const { path, version, content } = document;
     if (this.closed || this.options.canAnalyze?.() === false || !workspace.settings.aiConsent ||
         !session.canDiscuss(true, false, true)) return;
+    let keepEditorDeadline = false;
     if (/\.(java|py|js|jsx|ts|tsx)$/i.test(path) && isContextPathAllowed(path) &&
         workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) {
       const safe = redactSecrets(content, this.sensitive);
@@ -158,6 +159,8 @@ export class CoachAdapter {
       if (active?.path === path && !editorRequestMatches(safe, active.text, python).length &&
           (request || active.intent !== 'EDIT')) this.abort();
       if (request) {
+        // Re-anchor an unchanged question without restarting its debounce on every save.
+        keepEditorDeadline = !!this.editTimer && request.text === previous;
         this.editorRequest = { ...request, path, documentVersion: version };
         session.noteNewFact('EDITOR');
       }
@@ -172,7 +175,7 @@ export class CoachAdapter {
     // debounce. Its provider result may go stale and settle before that timer.
     if (!this.explicitOnly && this.activeRequest?.reason === 'CHAT' && this.pending?.reason !== 'CHAT')
       this.pending = this.activeRequest;
-    this.trigger('EDIT');
+    if (!keepEditorDeadline) this.trigger('EDIT');
   }
 
   trigger(reason: 'EDIT' | 'CHAT' | 'RUN' | 'START' | 'OVERTIME', message?: ChatEntry): void {

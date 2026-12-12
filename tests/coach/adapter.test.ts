@@ -61,6 +61,36 @@ function fixture(t: { after(fn: () => void): void }, provider: CoachProvider, fi
   return { root: task, workspace, session, gate, adapter, events, proposals, controls, studentWrite };
 }
 
+test('ordinary saves move a pending editor comment without extending its debounce', async t => {
+  const calls: Readonly<CoachContext>[] = [];
+  const f = fixture(t, { name: 'editor debounce fixture', mode: 'CODEX', async decide(context) {
+    calls.push(context);
+    return { kind: 'REPLY', text: 'Use the current value.' };
+  } });
+  f.session.state.activeFilePath = 'main.py';
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const initial = f.workspace.getDocument('main.py').content;
+  const question = '# Please give me a hint for this line';
+  const first = initial + question + '\n';
+  f.adapter.savedEdit(f.studentWrite(first), initial);
+  t.mock.timers.tick(250);
+  assert.equal(calls.length, 0);
+
+  const moved = 'value = 1\n\n' + first;
+  const saved = f.studentWrite(moved);
+  f.adapter.savedEdit(saved, first);
+  t.mock.timers.tick(100);
+  assert.equal(calls.length, 1, 'dispatch at the original 350 ms deadline');
+  assert.equal(calls[0].editorRequest?.line, 4);
+  assert.equal(calls[0].editorRequest?.documentVersion, saved.version);
+  await Promise.resolve();
+  const bubbles = f.events.filter(event => event.type === 'COACH_HINT_BUBBLE');
+  assert.equal(bubbles.length, 1);
+  assert.equal(bubbles[0].payload.range.startLine, 4);
+  t.mock.timers.tick(500);
+  assert.equal(calls.length, 1);
+});
+
 test('explicit Java edit replaces line 8 and deletes a full line through WriteGate and the wire edit', async t => {
   const file = 'ArrayProcessorTest.java';
   const trigger = '//dodaj javadoc w tej klasie 😀';
