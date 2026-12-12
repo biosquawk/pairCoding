@@ -145,6 +145,31 @@ test('bounded coverage starts both lanes with temporary fixtures outside the che
   }
 });
 
+test('bounded coverage reports the failed case alongside its preserved JUnit evidence', async t => {
+  const { runCoverageGroups } = await import('../../scripts/coverage.mjs');
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-failure-'));
+  t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
+  const groups = ['tsx', 'nativeMjs'].map(lane => {
+    const file = `tests/${lane}.test.mjs`;
+    const body = lane === 'tsx' ? '' : 'throw Error("internal failure detail");';
+    write(checkout, file, `import test from 'node:test'; test('coverage fixture ${lane}', () => { ${body} });`);
+    return { lane, args: ['--test', file] };
+  });
+  const oldContext = process.env.NODE_TEST_CONTEXT;
+  delete process.env.NODE_TEST_CONTEXT;
+  try {
+    await assert.rejects(runCoverageGroups(checkout, groups), error => {
+      assert.match(error.message, /tests\/nativeMjs\.test\.mjs: coverage fixture nativeMjs/);
+      assert.doesNotMatch(error.message, /internal failure detail/);
+      return true;
+    });
+    const witness = path.join(checkout, 'target/surefire-reports/paircoach-coverage/surefire-reports/TEST-paircoach-nativeMjs.xml');
+    assert.match(fs.readFileSync(witness, 'utf8'), /coverage fixture nativeMjs.*<error /);
+  } finally {
+    if (oldContext !== undefined) process.env.NODE_TEST_CONTEXT = oldContext;
+  }
+});
+
 test('timeout kills the owned SIGTERM-resistant child and grandchild; success also cleans orphan', { skip: process.platform === 'win32' }, async t => {
   const { runBounded } = await import('../../scripts/coverage.mjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-timeout-'));

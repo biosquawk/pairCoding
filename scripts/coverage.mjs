@@ -189,6 +189,15 @@ function createFixtureDirectory(root) {
   return fs.mkdtempSync(path.join(outside ? temporary : path.dirname(checkout), 'paircoach-fixtures-'));
 }
 
+function summarizeCoverageFailure(file, lane) {
+  // The witness emits one testcase per line with escaped attributes. Keep the
+  // case identity short enough to survive a later lane and c8's output summary.
+  const failed = /^  <testcase name="([^"]*)" classname="([^"]*)" time="[^"]*"><(?:failure|error)\b/gm;
+  const cases = Array.from(fs.readFileSync(file, 'utf8').matchAll(failed), ([, name, testFile]) =>
+    `${testFile}: ${name}`.slice(0, 240));
+  return [`Coverage test failure in ${lane}`, ...cases.slice(0, 6)].join('\n');
+}
+
 export async function runCoverageGroups(root, groups) {
   const target = path.join(root, 'target');
   const surefire = path.join(target, 'surefire-reports');
@@ -227,11 +236,12 @@ export async function runCoverageGroups(root, groups) {
       const completed = output + (status === 0 ? '.pass' : '.fail');
       if (![0, 1].includes(status) || !fs.existsSync(completed))
         throw Error('Incomplete native JUnit witness: ' + group.lane, { cause: failure });
+      const summary = failure ? summarizeCoverageFailure(completed, group.lane) : undefined;
       fs.renameSync(completed, path.join(reports, `TEST-paircoach-${group.lane}.xml`));
-      return failure;
+      return summary;
     }));
     const failures = results.flatMap(result => {
-      if (result.status === 'fulfilled') return result.value ? [result.value.message] : [];
+      if (result.status === 'fulfilled') return result.value ? [result.value] : [];
       return [result.reason.message, ...(result.reason.cause ? [result.reason.cause.message] : [])];
     });
     // Publish the pair in one rename. Existing Java reports in surefire stay untouched.
