@@ -622,6 +622,30 @@ test('a chat history lookup after blur reads no stale preview after another save
   assert.equal(f.workspace.getDocument('main.py').content, 'changed again\n');
 });
 
+test('switching files before a history lookup stops the preview without failing the coach', async t => {
+  const calls: { context: Readonly<CoachContext>; respond: (decision: CoachDecision) => void }[] = [];
+  const f = fixture(t, { name: 'synthetic Codex', mode: 'CODEX', decide: context =>
+    new Promise(respond => calls.push({ context, respond })) });
+  f.session.noteCommittedEditorPath('main.py');
+  f.studentWrite('new content\n');
+  f.adapter.trigger('CHAT', chat('history-switch', 'Pokaż poprzednią wersję.'));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].context.fileHistory?.path, 'main.py');
+
+  const next = f.workspace.getDocument('review.md');
+  f.session.setEditorView('test-client', f.session.getSession().sessionId, {
+    path: next.path, documentVersion: next.version, cursor: null, selection: null,
+  });
+  calls[0].respond({ kind: 'HISTORY_READ', action: 'UNDO', steps: 1 });
+  await new Promise<void>(resolve => setImmediate(resolve));
+
+  assert.equal(f.session.state.aiStatus, 'READY');
+  assert.equal(calls.length, 1);
+  assert.ok(f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'history-switch'));
+  assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE' || event.type === 'ERROR'), false);
+  assert.equal(f.workspace.getDocument('main.py').content, 'new content\n');
+});
+
 test('passive EDIT cadence keeps sent work alive and enforces the full 8s start interval', async t => {
   assert.equal(PASSIVE_EDIT_INTERVAL_MS,8000);
   assert.equal(passiveEditWaitMs(7999,0),1);

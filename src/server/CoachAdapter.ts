@@ -301,16 +301,22 @@ export class CoachAdapter {
     if (matches.length === 1) return matches[0];
   }
 
-  private historyPreview(context: CoachContext, pending: Pending, decision: Extract<CoachDecision, { kind: 'HISTORY_READ' }>) {
-    const history = context.fileHistory;
-    if (!history || pending.reason !== 'CHAT' || !pending.message) throw new CoachResponseRejected('EDITOR_SCOPE');
+  private historyPreview(context: CoachContext, history: NonNullable<CoachContext['fileHistory']>,
+      decision: Extract<CoachDecision, { kind: 'HISTORY_READ' }>) {
+    const { session, workspace, gate } = this.options;
+    if (session.state.presence === 'HIDDEN' || session.state.activeFilePath !== history.path ||
+        workspace.workspaceVersion !== context.workspaceVersion) {
+      return { kind: 'REPLY' as const, text: context.locale === 'en'
+        ? 'The file view changed during the history lookup. Open the file and ask again.'
+        : 'Widok pliku zmienił się podczas odczytu historii. Otwórz plik i zapytaj ponownie.' };
+    }
     const { action, steps } = decision;
     if (steps > (action === 'UNDO' ? history.undo : history.redo)) {
       return { kind: 'REPLY' as const, text: context.locale === 'en'
         ? 'That version is unavailable in the active file’s edit history.'
         : 'Tej wersji nie ma w historii edycji aktywnego pliku.' };
     }
-    const previous = redactSecrets(this.options.gate.readHistory(history.path, history.documentVersion, action, steps), this.sensitive);
+    const previous = redactSecrets(gate.readHistory(history.path, history.documentVersion, action, steps), this.sensitive);
     const truncated = Buffer.byteLength(previous, 'utf8') > CONTEXT_DOCUMENT_BYTES;
     const excerpt = truncated ? previous.slice(0, CONTEXT_DOCUMENT_BYTES / 4) : previous;
     // A bounded preview must not end on half of a Unicode character.
@@ -417,8 +423,8 @@ export class CoachAdapter {
       const raw = local ?? await this.invokeProvider(context, pending, controller.signal);
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
       let decision = parseCoachDecision(raw);
-      if (decision.kind === 'HISTORY_READ' && this.historyContextIsCurrent(context)) {
-        const unavailable = this.historyPreview(context, pending, decision);
+      if (decision.kind === 'HISTORY_READ' && context.fileHistory && pending.reason === 'CHAT' && pending.message) {
+        const unavailable = this.historyPreview(context, context.fileHistory, decision);
         if (unavailable) decision = unavailable;
         else {
           clearTimeout(analysisTimeout);
@@ -489,13 +495,6 @@ export class CoachAdapter {
   private canDeliverChat(context: CoachContext, generation: number, signal: AbortSignal): boolean {
     return !signal.aborted && generation === this.generation && this.canDiscuss(false, !!this.chatAnalysis) &&
       context.controlEpoch === this.options.session.getSession().controlEpoch;
-  }
-
-  private historyContextIsCurrent(context: CoachContext): boolean {
-    const { session, workspace } = this.options;
-    const history = context.fileHistory;
-    return !!history && session.state.presence !== 'HIDDEN' && session.state.activeFilePath === history.path &&
-      workspace.workspaceVersion === context.workspaceVersion;
   }
 
   private deliverChatOnly(decision: CoachDecision, context: CoachContext, pending: Pending): void {
