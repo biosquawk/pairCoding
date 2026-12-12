@@ -92,6 +92,19 @@ test('an explicit editor turn never opens the workspace snapshot history', () =>
   assert.equal(context.documents[0].path, 'main.py');
 });
 
+test('coach chat keeps the earliest and most recent copies when the snapshot list is full', () => {
+  const projectId = 'project';
+  const snapshots = Array.from({length:28}, (_, i) => ({snapshotId:`snapshot-${i}`,projectId,
+    label:i ? `Backup ${i}` : 'Initial state',workspaceVersion:i,paths:['main.py'],
+    createdAt:new Date(Date.UTC(2026,0,i+1)).toISOString()}));
+  const workspace = {projectId,workspaceVersion:28,settings,listFiles:()=>[],getDocument:()=>assert.fail('No files listed'),
+    listSnapshots:()=>snapshots};
+  const session = {projectId,controlEpoch:1,activeFilePath:null,timer:{status:'STOPPED',elapsedMs:0,limitMs:null}} as Session;
+  const context = buildContext(workspace,session,[],null,[]);
+  assert.deepEqual(context.availableSnapshots?.map(snapshot=>snapshot.snapshotId),
+    ['snapshot-0',...snapshots.slice(-19).map(snapshot=>snapshot.snapshotId)]);
+});
+
 test('TEST-021 source and test edits, protected task/config and CODE_REVIEW notes only', () => {
   for (const path of ['challenge.md', 'fixtures/expected.py', 'config.py', 'package.json', 'foo.config.ts', 'AGENTS.md', 'Dockerfile', '.env']) {
     assert.equal(isCoachWriteAllowed(path, settings), false, path);
