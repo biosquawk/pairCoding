@@ -1452,20 +1452,23 @@ export class LiveBackend {
     this.send('STEP_RENDERED', { stepId: p.stepId, interventionId: p.interventionId, documentVersion: p.version }); this.publish();
   }
   triggerVeto() {
+    if (this.stopped) return;
     this.wiring.invalidate('VETO');
     if (this.vetoPending || !this.session) return;
     if (this.session.interventionId) this.invalidInterventions.add(this.session.interventionId);
     this.pendingSteps.clear(); this.preparing = null;
     const messageId = id(), payload = { controlEpoch: this.session.controlEpoch, activeInterventionId: this.session.interventionId, lastAppliedSeq: this.lastSeq };
-    this.vetoCutoff = { sessionId: this.session.sessionId, epoch: this.session.controlEpoch };
+    const sessionId = this.session.sessionId;
+    this.vetoCutoff = { sessionId, epoch: this.session.controlEpoch };
     this.vetoPending = messageId; this.emit('veto', payload); this.publish();
+    const current = () => !this.stopped && this.vetoPending === messageId && this.session?.sessionId === sessionId;
     const fallback = async () => {
-      if (this.vetoPending !== messageId) return;
+      if (!current()) return;
       try {
         const session = await this.http<Wire.Session>('/api/session/veto', 'POST', this.commandBody(payload, messageId));
-        if (this.vetoPending !== messageId) return;
+        if (!current() || session.sessionId !== sessionId) return;
         this.sessionState(session); this.vetoPending = null; this.vetoCutoff = null; this.saves.forEach((_, path) => this.schedule(path)); this.publish();
-      } catch (error) { this.fail(error); }
+      } catch (error) { if (current()) this.fail(error); }
     };
     try { this.send('VETO_ESCAPE', payload, messageId); this.vetoTimer = setTimeout(() => void fallback(), 500); }
     catch { void fallback(); }

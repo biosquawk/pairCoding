@@ -1,4 +1,4 @@
-/** Real loopback HTTP/WS + filesystem. Faults only hold/drop actual fetched responses. */
+/** Real loopback HTTP/WS and filesystem with controlled transport loss and delay. */
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -37,6 +37,7 @@ async function fixture(t: TestContext, withTrainingProject = false) {
   const gates: Gate[] = [], allGates: Gate[] = [], requests: { path: string; method: string; body: any; status?: number; value?: any; done?: boolean }[] = [];
   const frames: { direction: string; type: string; payload: any }[] = [];
   const heldSaveSessions = new Set<string>();
+  let suppressVetoFrame = false;
   const client = new LiveBackend({ baseUrl, token, clientId: 'cache-tab',
     fetch: async (url, options) => {
       assert.equal(new Headers(options?.headers).get('Authorization'), `Bearer ${token}`);
@@ -65,6 +66,7 @@ async function fixture(t: TestContext, withTrainingProject = false) {
         send: (raw: string) => {
           const m = JSON.parse(raw);
           frames.push({ direction: 'out', type: m.type, payload: m.payload });
+          if (m.type === 'VETO_ESCAPE' && suppressVetoFrame) return;
           if (m.type !== 'CODE_CHANGED' || !heldSaveSessions.has(m.sessionId)) ws.send(raw);
         }, close: () => ws.close() };
       ws.addEventListener('open', e => proxy.onopen?.(e));
@@ -122,8 +124,31 @@ async function fixture(t: TestContext, withTrainingProject = false) {
     assert.equal(response.status, 200, await response.text());
   };
   return { app, client, root, other, requests, frames, hold, posts, lists, ids, actual, finished, cached, finish, setModelOnServer,
-    openOnServer, holdSaves: () => heldSaveSessions.add(app.session.state.sessionId) };
+    openOnServer, holdSaves: () => heldSaveSessions.add(app.session.state.sessionId),
+    suppressVetoFrame: () => { suppressVetoFrame = true; } };
 }
+
+test('REAL delayed HTTP Veto completion cannot publish after its tab closes', {timeout: 15000}, async t => {
+  const f = await fixture(t);
+  f.suppressVetoFrame();
+  const gate = f.hold('/api/session/veto');
+  f.client.triggerVeto();
+  await gate.arrived.promise;
+  const [submitted] = f.posts();
+  assert.equal(submitted.status, 200);
+  assert.equal(f.app.session.state.cooldownAfterVeto, true);
+
+  f.client.close();
+  const before = structuredClone(f.client.getState());
+  let publications = 0;
+  const unsubscribe = f.client.subscribe('state', () => { publications++; });
+  t.after(unsubscribe);
+  gate.release.resolve();
+  await until(() => !!submitted.done, 'held Veto response released');
+  assert.equal(publications, 0);
+  assert.deepEqual(f.client.getState(), before);
+  assert.equal(f.posts().length, 1);
+});
 
 for (const mode of ['normal', 'loss', 'timeout'] as const) {
   test(`REAL finish ${mode}: durable list refresh in same session, original request, no extra mutation`, { timeout: 15000 }, async t => {
