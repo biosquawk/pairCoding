@@ -19,6 +19,8 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
   const [loading,setLoading]=useState(true),[opening,setOpening]=useState(false),[error,setError]=useState('');
   const dialog=useRef<HTMLDivElement>(null),request=useRef<AbortController|null>(null),alive=useRef(true);
   const openingRef=useRef(false);
+  const canChoose=folder!==null&&pathInput===folder.path&&!loading&&!opening&&!blocked;
+  const projectFiles=folder?.projectFiles??[];
   async function browse(path?:string) {
     request.current?.abort();const controller=new AbortController();request.current=controller;
     setLoading(true);setError('');
@@ -33,11 +35,13 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
   },[]);
   function close() {if(!openingRef.current)onClose();}
   async function choose(projectFile?:string) {
-    if(!folder||loading||openingRef.current||blocked||pathInput!==folder.path)return;
+    if(!folder||!canChoose||openingRef.current)return;
     openingRef.current=true;setOpening(true);setError('');
     try {
-      if(await (mode==='create'&&create?create(folder.path,name):open(projectFile??folder.path))){if(alive.current)onClose();}
-      else if(alive.current)setError(t('Nie zmieniono bieżącego projektu. Sprawdź komunikat błędu.'));
+      const completed=await (mode==='create'&&create?create(folder.path,name):open(projectFile??folder.path));
+      if(!alive.current)return;
+      if(completed)onClose();
+      else setError(t('Nie zmieniono bieżącego projektu. Sprawdź komunikat błędu.'));
     } catch(e) {if(alive.current)setError(e instanceof Error?e.message:String(e));}
     finally {openingRef.current=false;if(alive.current)setOpening(false);}
   }
@@ -76,15 +80,15 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
       </div>
       {mode==='create' && <label className="text-sm">{t('Nazwa projektu')}<input className="block w-full bg-zinc-950 border border-zinc-700 rounded p-2" value={name} disabled={opening} maxLength={100} onChange={event=>setName(event.target.value)}/></label>}
       {mode==='project' && <div className="overflow-y-auto min-h-16 border border-zinc-700 rounded" aria-label={t('Plik projektu')}>
-        {(folder as (FolderListing&{projectFiles?:{name:string;path:string}[]})|null)?.projectFiles?.length
-          ? (folder as FolderListing&{projectFiles:{name:string;path:string}[]}).projectFiles.map(file=><button type="button" key={file.path} disabled={loading||opening||!!blocked||pathInput!==folder?.path}
+        {projectFiles.length
+          ? projectFiles.map(file=><button type="button" key={file.path} disabled={!canChoose}
             className="block w-full text-left px-3 py-2 hover:bg-zinc-800 break-all" onClick={()=>void choose(file.path)}>📄 {file.name}</button>)
           : <p className="p-2 text-zinc-400 text-xs">{t('Brak plików projektu w tym folderze.')}</p>}
       </div>}
       {(actionError||error||blocked)&&<p role="alert" className="text-amber-300 text-sm">{problemText(actionError||error||blocked)}</p>}
       <div className="flex justify-end gap-3">
         <button type="button" onClick={close} disabled={opening} className="border rounded px-3 py-2">{t("Anuluj")}</button>
-        {mode!=='project' && <button type="button" onClick={()=>void choose()} disabled={!folder||loading||opening||!!blocked||pathInput!==folder.path||(mode==='create'&&!name.trim())} className="bg-blue-700 rounded px-3 py-2 disabled:opacity-50">
+        {mode!=='project' && <button type="button" onClick={()=>void choose()} disabled={!canChoose||(mode==='create'&&!name.trim())} className="bg-blue-700 rounded px-3 py-2 disabled:opacity-50">
           {opening?t('Otwieranie…'):mode==='create'?t('Utwórz projekt'):t('Otwórz ten folder')}</button>}
       </div>
     </div>
