@@ -81,7 +81,7 @@ function canResume(thread: ExerciseThread): boolean {
   // Resume resends the native history. Leave room for another turn at the
   // observed average before choosing to carry that history forward.
   const nextTurn = Math.ceil(thread.inputTokens / Math.max(1, thread.turns));
-  return thread.turns < 15 && thread.inputTokens + nextTurn <= exerciseInputBudget;
+  return thread.inputTokens > 0 && thread.turns < 15 && thread.inputTokens + nextTurn <= exerciseInputBudget;
 }
 
 function configuredExecutable(): string {
@@ -164,14 +164,20 @@ export class CodexCoachProvider implements CoachProvider {
             const decision = contract.parse(wrapper.decision);
             if (context.trigger?.reason === 'CHAT' && decision.kind === 'SILENT') throw Error();
             return decision;
-          }, signal, native, editor ? 'EDITOR' : 'COACH', coachTokenReason(context), undefined, thread, () => {
+          }, signal, native, editor ? 'EDITOR' : 'COACH', coachTokenReason(context), undefined, thread, (inputTokens) => {
+            if (generation !== this.exerciseGeneration) return;
+            if (inputTokens === undefined) {
+              // An unmeasured turn cannot support an estimate of the next resume.
+              this.exerciseThread = undefined;
+              native?.resetExercise?.();
+              return;
+            }
+            thread.inputTokens += inputTokens;
             thread.context = turn.state;
             thread.turns++;
-            if (generation === this.exerciseGeneration) {
-              this.exerciseThread = thread;
-              if (thread.id) native?.checkpointExercise?.({ id: thread.id, turns: thread.turns, inputTokens: thread.inputTokens,
-                runId: turn.state.runId, sent: [...turn.state.sent.values()], observed: [...turn.state.observed.values()] });
-            }
+            this.exerciseThread = thread;
+            if (thread.id) native?.checkpointExercise?.({ id: thread.id, turns: thread.turns, inputTokens: thread.inputTokens,
+              runId: turn.state.runId, sent: [...turn.state.sent.values()], observed: [...turn.state.observed.values()] });
           }, routeCodex(this.configuration,context));
         } catch (error) {
           if (!(error instanceof CodexFailure) || signal.aborted || generation !== this.exerciseGeneration) throw error;
@@ -217,7 +223,7 @@ export class CodexCoachProvider implements CoachProvider {
   }
   private async invoke(input: string, schema: unknown, instruction: string, parse: (wrapper:any)=>unknown, signal: AbortSignal,
     native: NativeCoachSession | undefined, purpose: 'COACH' | 'EDITOR' | 'REPORT', reason: TokenUsageReason, measurementId?: string,
-    thread?: ExerciseThread, checkpoint?: () => void, route = this.configuration): Promise<unknown> {
+    thread?: ExerciseThread, checkpoint?: (inputTokens: number | undefined) => void, route = this.configuration): Promise<unknown> {
     signal.throwIfAborted();
     if(!this.validExecutablePath())
       throw new CodexFailure('COACH_CODEX_ABSOLUTE_EXE_REQUIRED');
@@ -388,8 +394,7 @@ export class CodexCoachProvider implements CoachProvider {
             } else if (completed) recordUsage?.complete();
             if (thread && threadId && completed && !failure && code === 0 && !exitSignal && answers === 1 && !answerInvalid && !signal.aborted) {
               thread.id = threadId;
-              thread.inputTokens += measured?.inputTokens ?? 0;
-              checkpoint?.();
+              checkpoint?.(measured?.inputTokens);
             }
           } catch {
             failure ??= 'COACH_CODEX_AUDIT_FAILED';

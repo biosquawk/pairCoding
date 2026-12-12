@@ -145,13 +145,21 @@ process.stdin.on('end',()=>{
   assert.equal(usage().session.unmeasured,1);
   await client.sendChatMessage('Measured after server restart');
   await until(()=>usage().session.totalTokens===692);
-  assert.equal(fs.readFileSync(path.join(root,'restart-mode'),'utf8'),'resumed');
+  assert.equal(fs.readFileSync(path.join(root,'restart-mode'),'utf8'),'fresh');
   assert.equal(usage().recent[0].reason,'CHAT');
+  tab!.close();await app!.close();
+  client=await start();
+  assert.equal(await client.openDurableProject(projectFile),true);
+  await until(()=>usage()?.session.totalTokens===692&&!client.getState().isOffline);
+  assert.equal(usage().measurementId,measurement);
+  await client.sendChatMessage('Measured after server restart');
+  await until(()=>usage().session.totalTokens===799);
+  assert.equal(fs.readFileSync(path.join(root,'restart-mode'),'utf8'),'resumed');
   assert.equal(await client.openProject(next),true);
   await until(()=>!!usage()&&!client.getState().isOffline);
   assert.notEqual(usage().measurementId,measurement);
   assert.equal(usage().session.totalTokens,0);
-  assert.equal(usage().project.totalTokens,692);
+  assert.equal(usage().project.totalTokens,799);
 });
 
 test('report receipts include a failed response with valid usage and a separately measured retry', {timeout:30000}, async t=>{

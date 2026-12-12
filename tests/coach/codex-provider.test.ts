@@ -9,6 +9,7 @@ import {defaultCoachProvider} from '../../src/server/coach/provider';
 import {ModelBudget} from '../../src/server/coach/ModelBudget';
 import {parseCoachDecision,COACH_DECISION_SCHEMA,coachResponseSchema} from '../../src/server/coach/schema';
 import type {CoachContext} from '../../src/server/coach/context';
+import type {ExerciseCheckpoint} from '../../src/server/coach/exerciseContext';
 import {fixtureRuntimeArguments, workspaceFiles} from '../qa/helpers';
 
 const context:CoachContext={workspaceVersion:4,controlEpoch:2,taskMode:'IMPLEMENTATION',taskFilePath:'task.md',reviewNotesPath:'review.md',activeFilePath:'main.py',timer:{status:'RUNNING',elapsedMs:100,limitMs:null},documents:[{path:'main.py',version:2,content:'def preview_sum(a,b):\n    return a-b\n'}],omittedPaths:[],messages:[{messageId:'student-1',author:'STUDENT',text:'Dlaczego suma jest błędna?',createdAt:'2026-11-10T00:00:00.000Z'}],lastRun:null,previousInterventions:[]};
@@ -122,6 +123,39 @@ test('a growing exercise thread rotates before another expensive resume', async 
     assert.equal(call.argv.includes('resume'), expectedResume);
     assert.equal(Object.hasOwn(JSON.parse(call.input), 'recentChat'), hasInitialContext);
   }
+});
+
+test('a successful unmeasured turn retires the exercise checkpoint without discarding the answer', async t => {
+  const f = await fake(t, `
+    const resume=argv.indexOf('resume');
+    const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];
+    emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
+      decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:'Remember this exercise.'
+    })}});
+    emit({type:'turn.completed',usage:resume===-1?{input_tokens:100,output_tokens:5}:undefined});
+  `);
+  const replies: string[] = [];
+  let checkpoint: ExerciseCheckpoint | undefined;
+  const budget = new ModelBudget();
+  const provider = () => new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000, undefined, undefined, () => ({
+    started: () => {},
+    remember: note => replies.push(note),
+    id: () => checkpoint?.id,
+    restoreExercise: () => checkpoint,
+    checkpointExercise: value => { checkpoint = value; },
+    resetExercise: () => { checkpoint = undefined; },
+  }), budget);
+  const signal = new AbortController().signal;
+  await provider().decide(context, signal);
+  assert.equal(checkpoint?.inputTokens, 100);
+  assert.deepEqual(await provider().decide(context, signal), {kind:'REPLY',text:'Exercise response.'});
+  assert.ok((await f.read()).argv.includes('resume'));
+  assert.equal(checkpoint, undefined);
+  assert.equal(budget.snapshot().inputTokens, 100);
+  await provider().decide(context, signal);
+  assert.equal((await f.read()).argv.includes('resume'), false);
+  assert.equal(replies.length, 3);
 });
 
 test('a stale managed credential is refreshed regardless of mtime and one auth retry is allowed', async t => {
@@ -655,7 +689,7 @@ test('plain saves skip Codex, an explicit editor question produces a bubble, and
       message:'This session was recorded with model \`gpt-6.1-terra\` but is resuming with \`gpt-6.1-sol\`. Consider switching back to \`gpt-6.1-terra\` as it may affect Codex performance.'}});
     const decision=isEditor?{kind:'REPLY',text:'Check the bounds before indexing.'}:{kind:'REPLY',text:'Distinct chat answer.'};
     emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision,memoryNote:''})}});
-    emit({type:'turn.completed'});`);
+    emit({type:'turn.completed',usage:{input_tokens:100,output_tokens:5}});`);
   const {createPairCoachServer}=await import('../../src/server/http');
   const {LiveBackend}=await import('../../src/services/LiveBackend');
   const {seedRuntimeSettings,settings}=await import('../qa/helpers');
