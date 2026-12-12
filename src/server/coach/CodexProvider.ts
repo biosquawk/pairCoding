@@ -109,6 +109,27 @@ function configuredExecutable(): string {
   return '';
 }
 
+function killCodexChild(child: ChildProcessWithoutNullStreams): Promise<void> {
+  const pid = child.pid;
+  if (!pid) return Promise.resolve();
+  if (process.platform !== 'win32') {
+    // The leader may have exited while descendants still hold this group's pipes.
+    try { process.kill(-pid, 'SIGKILL'); }
+    catch { child.kill('SIGKILL'); }
+    return Promise.resolve();
+  }
+  // An exited PID is no longer a safe taskkill tree root.
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise<void>(done => {
+    const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    const killer = spawn(executable, ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+    const timer = setTimeout(() => { killer.kill(); finish(); }, 1500);
+    const finish = () => { clearTimeout(timer); child.kill('SIGKILL'); done(); };
+    killer.once('error', finish);
+    killer.once('close', finish);
+  });
+}
+
 /** Local account CLI auth, not API-key auth. No shell and no access to app cwd.
  * Child event/output limits and the 28s budget leave cleanup room inside adapter's30s. */
 export interface NativeCoachSession {
@@ -325,21 +346,7 @@ export class CodexCoachProvider implements CoachProvider {
         const stop=(code:string)=>{
           failure??=code;
           if(kill||settled)return;
-          // exit is not close: POSIX descendants can retain this group's pipes.
-          // On Windows an exited PID is no longer a safe taskkill tree root.
-          if(!running.pid||(process.platform==='win32'&&(running.exitCode!==null||running.signalCode!==null)))kill=Promise.resolve();
-          else if(process.platform==='win32') {
-            kill=new Promise<void>(done=>{
-              const exe=path.join(process.env.SystemRoot||'C:\\Windows','System32','taskkill.exe');
-              const killer=spawn(exe,['/PID',String(running.pid),'/T','/F'],{shell:false,windowsHide:true,stdio:'ignore'});
-              const timer=setTimeout(()=>{killer.kill();running.kill('SIGKILL');done();},1500);
-              const finish=()=>{clearTimeout(timer);running.kill('SIGKILL');done();};
-              killer.once('error',finish);killer.once('close',finish);
-            });
-          } else {
-            try{process.kill(-running.pid,'SIGKILL');}catch{running.kill('SIGKILL');}
-            kill=Promise.resolve();
-          }
+          kill = killCodexChild(running);
           // A retained pipe must not keep decide pending after the kill budget.
           // Windows taskkill cannot guarantee descendants after their leader exits.
           void kill.then(()=>{
