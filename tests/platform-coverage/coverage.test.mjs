@@ -145,6 +145,34 @@ test('bounded coverage starts both lanes with temporary fixtures outside the che
   }
 });
 
+test('bounded coverage publishes an additional batch without dropping its lane or test filter', async t => {
+  const { runCoverageGroups } = await import('../../scripts/coverage.mjs');
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-batches-'));
+  t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
+  const files = ['tests/ordinary.test.mjs', 'tests/filtered.test.mjs', 'tests/native.test.mjs'];
+  for (const file of files) write(checkout, file, "import test from 'node:test'; test('active case', () => {});");
+  fs.appendFileSync(path.join(checkout, files[1]), "\ntest('retired case', () => { throw Error('unexpected execution'); });\n");
+  const context = process.env.NODE_TEST_CONTEXT;
+  delete process.env.NODE_TEST_CONTEXT;
+  try {
+    await runCoverageGroups(checkout, [
+      { lane: 'tsx', args: ['--test', files[0]] },
+      { lane: 'tsx', args: ['--test', '--test-skip-pattern', '^retired case$', files[1]] },
+      { lane: 'nativeMjs', args: ['--test', files[2]] },
+    ]);
+  } finally {
+    if (context !== undefined) process.env.NODE_TEST_CONTEXT = context;
+  }
+  const directory = path.join(checkout, 'target/surefire-reports/paircoach-coverage/surefire-reports');
+  assert.deepEqual(fs.readdirSync(directory).sort(), [
+    'TEST-paircoach-nativeMjs.xml', 'TEST-paircoach-tsx-2.xml', 'TEST-paircoach-tsx.xml',
+  ]);
+  const additional = fs.readFileSync(path.join(directory, 'TEST-paircoach-tsx-2.xml'), 'utf8');
+  assert.match(additional, /tests="1" failures="0" errors="0" skipped="0"/);
+  assert.match(additional, /name="active case" classname="tests\/filtered.test.mjs"/);
+  assert.doesNotMatch(additional, /retired case/);
+});
+
 test('bounded coverage reports the failed case alongside its preserved JUnit evidence', async t => {
   const { runCoverageGroups } = await import('../../scripts/coverage.mjs');
   const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-failure-'));

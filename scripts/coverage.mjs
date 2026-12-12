@@ -205,7 +205,7 @@ export async function runCoverageGroups(root, groups) {
   const published = path.join(surefire, 'paircoach-coverage');
   fs.mkdirSync(surefire, { recursive: true });
   fs.rmSync(published, { recursive: true, force: true });
-  if (groups.length !== 2 || new Set(groups.map(group => group.lane)).size !== 2 ||
+  if (new Set(groups.map(group => group.lane)).size !== 2 ||
       !groups.every(group => ['tsx', 'nativeMjs'].includes(group.lane))) throw Error('Expected both bounded coverage lanes');
   const stage = fs.mkdtempSync(path.join(target, 'coverage-witness-'));
   const reports = path.join(stage, 'paircoach-coverage', 'surefire-reports');
@@ -213,40 +213,54 @@ export async function runCoverageGroups(root, groups) {
   try {
     tmp = createFixtureDirectory(root);
     fs.mkdirSync(reports, { recursive: true });
-    // Both lanes use independent test processes and witness files. Start them
-    // together so a slow TS lane cannot consume the native lane's deadline.
+    // Run the two lanes together but keep batches within each lane sequential.
+    // Case filters and command-line length limits can split a lane into batches.
     const originalNodeOptions = process.env.NODE_OPTIONS;
     const nodeOptions = [originalNodeOptions, `--import=${import.meta.url} --test-reporter=tap --test-reporter=${import.meta.url}`,
       '--test-reporter-destination=stdout --test-reporter-destination=stderr'].filter(Boolean).join(' ');
-    const results = await Promise.allSettled(groups.map(async group => {
+    const deadline = performance.now() + boundedTestMs;
+    const runGroup = async (group, witness) => {
       const args = [...group.args];
       args.splice(args.indexOf('--test') + 1, 0, '--test-timeout=150000');
       const files = group.args.filter(arg => /^tests\/.*\.test\.(?:mjs|ts)$/.test(arg));
-      const output = path.join(stage, group.lane);
+      const output = path.join(stage, witness);
       let status = 0;
       let failure;
       try {
-        await runBounded(process.execPath, args, { cwd: root, timeout: boundedTestMs,
+        await runBounded(process.execPath, args, { cwd: root, timeout: deadline - performance.now(),
           inheritGroup: process.env.PAIRCOACH_COVERAGE_OWNED_GROUP === '1', env: { ...process.env,
             TMPDIR: tmp, TMP: tmp, TEMP: tmp, NODE_OPTIONS: nodeOptions,
-            [witnessOptions]: JSON.stringify({ lane: group.lane, files, output, originalNodeOptions }) } });
+            [witnessOptions]: JSON.stringify({ lane: witness, files, output, originalNodeOptions }) } });
       } catch (error) {
         status = error.testExitCode;
         failure = error;
       }
       const completed = output + (status === 0 ? '.pass' : '.fail');
       if (![0, 1].includes(status) || !fs.existsSync(completed))
-        throw Error('Incomplete native JUnit witness: ' + group.lane, { cause: failure });
-      const summary = failure ? summarizeCoverageFailure(completed, group.lane) : undefined;
-      fs.renameSync(completed, path.join(reports, `TEST-paircoach-${group.lane}.xml`));
+        throw Error('Incomplete native JUnit witness: ' + witness, { cause: failure });
+      const summary = failure ? summarizeCoverageFailure(completed, witness) : undefined;
+      fs.renameSync(completed, path.join(reports, `TEST-paircoach-${witness}.xml`));
       return summary;
+    };
+    const laneTails = new Map();
+    const batchCounts = new Map();
+    const results = await Promise.allSettled(groups.map(group => {
+      const { lane } = group;
+      const index = (batchCounts.get(lane) ?? 0) + 1;
+      batchCounts.set(lane, index);
+      const witness = index === 1 ? lane : `${lane}-${index}`;
+      const run = () => runGroup(group, witness);
+      const previous = laneTails.get(lane);
+      const result = previous ? previous.then(run, run) : run();
+      laneTails.set(lane, result);
+      return result;
     }));
     const failures = results.flatMap(result => {
       if (result.status === 'fulfilled') return result.value ? [result.value] : [];
       return [result.reason.message, ...(result.reason.cause ? [result.reason.cause.message] : [])];
     });
-    // Publish the pair in one rename. Existing Java reports in surefire stay untouched.
-    // The extra standard reports directory makes both files discoverable by Surefire readers.
+    // Publish all completed batches in one rename. Existing Java reports in
+    // surefire stay untouched, and Surefire readers can discover each witness.
     if (results.every(result => result.status === 'fulfilled')) fs.renameSync(path.dirname(reports), published);
     if (failures.length) throw Error(failures.join('\n'));
   } finally {
