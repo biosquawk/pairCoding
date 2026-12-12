@@ -291,16 +291,15 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if (type === 'RUN_STATE') notifyCoachOfPublishedRun(payload as Run);
   }
   async function getProject(measureReadiness=true,admitRead?:<T>(read:()=>T)=>Promise<T>):Promise<ProjectV2> {
-    return readProject(measureReadiness,admitRead);
-  }
-  async function readProject(measureReadiness:boolean,admitRead?:<T>(read:()=>T)=>Promise<T>): Promise<ProjectV2> {
-    const bound = startup, core = currentCore();
+    const bound = startup, core = currentCore(), sessionId = core.session.state.sessionId;
     const assertCurrent = () => {
-      if (startup !== bound || closing || transitioning) fail(409, 'PROJECT_STATE_CHANGED', 'Project binding changed during the read. Preserve drafts and synchronize.');
+      if (startup !== bound || core.session.state.sessionId !== sessionId || closing || transitioning)
+        fail(409, 'PROJECT_STATE_CHANGED', 'Project or session changed during the read. Preserve drafts and synchronize.');
     };
-    const project = await readRuntimeProject({ core, sessionId:core.session.state.sessionId, configuration:bound.configuration,
+    const project = await readRuntimeProject({ core, sessionId, configuration:bound.configuration,
       readiness:options.runtimeReadiness ?? runtimeExecution?.readiness ?? { execution:{ readiness:async()=> { throw binding?.runtimeError ?? Error('Execution composition unavailable'); } }, probe:bound.prepared },
       measureReadiness, admitRead, assertCurrent, readLanguage:()=>languageProjection(bound) });
+    assertCurrent();
     if(binding?.runtimeError && core.readSettings().settings !== null) {
       const problem = {code:'RUNTIME_STATE_UNAVAILABLE',message:'Execution state or owned Docker client configuration cannot be safely initialized.',
         recovery:'Place the runtime configuration outside original/prepared sources, retain prior ownership and repair the private canonical runtime state. Manual editing remains available.',retryable:true};
@@ -446,7 +445,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(startup!==bound) fail(409,'PROJECT_STATE_CHANGED','Project binding changed.');
     const state=core.session.getSession();
     if((state.activeFilePath || core.workspace.settings.taskFilePath)!==activePath)fail(409,'PROJECT_STATE_CHANGED','Selected document changed during readiness.');
-    if(core.workspace.workspaceVersion!==project.workspaceVersion || state.workspaceVersion!==project.workspaceVersion ||
+    if(state.sessionId!==project.sessionId || core.workspace.workspaceVersion!==project.workspaceVersion || state.workspaceVersion!==project.workspaceVersion ||
       core.readSettings().sourceSha256!==settingsHash) fail(409,'PROJECT_STATE_CHANGED','Snapshot changed while preparing the actual binding.');
     if(languageProjection(bound).providerGeneration!==project.capabilities.language.providerGeneration)fail(409,'PROJECT_STATE_CHANGED','Local provider configuration changed during snapshot.');
     return {session:state,project,activeDocument,proposals:clone(proposals),lastRun:clone(currentRuntimeRun()),report:clone(report),chat:clone(chat),languageBootstrap:binding?.bootstrap()??null};
@@ -1199,7 +1198,10 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     const actual = url.searchParams.get('readiness') === 'actual';
     if (url.search && (url.searchParams.size !== 1 || !actual))
       fail(400, 'VALIDATION_ERROR', 'Use no query for editor state or readiness=actual for a measured runtime read.');
-    respondProject(res, await getProject(actual));
+    const project = await getProject(actual);
+    if (project.sessionId !== session.state.sessionId)
+      fail(409, 'PROJECT_STATE_CHANGED', 'Session changed before publishing the project read.');
+    respondProject(res, project);
   }
   function readFolderListing(url: URL) {
     if (url.searchParams.size > 1 || (url.searchParams.size === 1 && !url.searchParams.has('path')))
