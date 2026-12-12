@@ -64,8 +64,8 @@ export async function fixture(provider: CoachProvider, consent = true, staticDir
   // Synthetic ephemeral token, never read from operator environment.
   const token = `g2-qa-${randomUUID()}`;
   fs.writeFileSync(path.join(dataDir,'settings.json'),JSON.stringify({...approved,schemaVersion:2,aiConsent:consent}),{mode:0o600});
-  const app = createPairCoachServer({ rootPath, dataDir, port: 0, token, devBootstrap: true,
-    enableCoach: true, coachProvider: provider, ...(staticDir ? { staticDir } : {}) });
+  const app = createPairCoachServer({ ...(staticDir ? { staticDir } : { rootPath, dataDir }),
+    port: 0, token, devBootstrap: true, enableCoach: true, coachProvider: provider });
   const port = await app.listen();
   const baseURL = `http://127.0.0.1:${port}`;
   const disk = () => fs.readFileSync(path.join(rootPath, 'main.py'), 'utf8').replace(/\r\n/g, '\n');

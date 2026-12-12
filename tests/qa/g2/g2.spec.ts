@@ -1,8 +1,9 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { append, chat, editorInput, editorText, focusEditor, Relay } from '../e2e/browser-helpers';
-import { fixture, Provider, deferred, edit, hint, silent, seed, canaries } from './fixture';
+import { approved, fixture, Provider, deferred, edit, hint, silent, seed, canaries } from './fixture';
 
 type F = Awaited<ReturnType<typeof fixture>>;
 const test = base.extend<{ make: (provider: Provider, consent?: boolean) => Promise<F> }>({
@@ -23,7 +24,19 @@ const test = base.extend<{ make: (provider: Provider, consent?: boolean) => Prom
   },
 });
 async function open(page: Page, f: F, relay: Relay) {
+  const clientId = randomUUID();
+  const headers = { Authorization: `Bearer ${f.token}` };
+  const created = await page.request.post(f.baseURL + '/api/durable-project/create', {
+    headers, data: { clientId, requestId: randomUUID(), sessionId: null, projectId: null, directory: f.base, name: 'G2 QA' },
+  });
+  expect(created.status()).toBe(200);
+  const selected = await page.request.post(f.baseURL + '/api/project/open', {
+    headers, data: { clientId, requestId: randomUUID(), rootPath: f.rootPath, settings: { ...approved, schemaVersion: 2 } },
+  });
+  expect(selected.status()).toBe(201);
+  await page.addInitScript(id => sessionStorage.setItem(`paircoach:client:v3:${location.origin}`, id), clientId);
   await relay.install(page); await page.goto(f.baseURL);
+  await page.locator('#sidebar-tab-files').click();
   await page.getByText('main.py', { exact: true }).first().click();
   await expect(editorInput(page)).toBeVisible();
   await expect.poll(() => editorText(page)).toContain('value = 0');
@@ -132,11 +145,12 @@ test('TEST-009: real anchored HINT steals neither focus nor ownership; typing ex
   await expect(page.getByTitle('Zamknij dymek')).toBeVisible();
   await expect(editorInput(page)).toBeFocused(); expect((await session(page, f)).writeOwner).toBe('STUDENT');
   expect(controls(relay)).toHaveLength(0);
-  await expect(page.locator('.monaco-editor [class~="border-blue-500"]').first()).toBeVisible();
+  const pointer = page.locator('.monaco-editor .coach-pointer-line');
+  await expect(pointer.first()).toBeVisible();
   await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.press('x'); await saved(f, relay, seed + '# g2_hint\nx');
   await expect(page.getByTitle('Zamknij dymek')).toHaveCount(0);
-  await expect(page.locator('.monaco-editor [class~="border-blue-500"]')).toHaveCount(0);
+  await expect(pointer).toHaveCount(0);
   expect(relay.received.some(m => m.type === 'COACH_POINTER' && m.payload.clear)).toBe(true);
   expect((await session(page, f)).writeOwner).toBe('STUDENT');
 });

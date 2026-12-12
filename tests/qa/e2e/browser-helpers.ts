@@ -44,7 +44,7 @@ export async function append(page: Page, text: string) {
   await page.keyboard.insertText(text);
 }
 export async function chat(page: Page, text: string) {
-  await page.getByRole('button', { name: /^Czat/ }).click();
+  await page.getByRole('tab', { name: 'Czat', exact: true }).click();
   const input = page.getByPlaceholder(/wiadomość|zapytaj|pytanie|trenera/i);
   await input.fill(text); await input.press('Enter');
 }
