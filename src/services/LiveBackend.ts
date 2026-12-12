@@ -1196,8 +1196,18 @@ export class LiveBackend {
 
     this.settleViewAck(p);
     this.state.workspaceVersion = Math.max(this.state.workspaceVersion, p.workspaceVersion);
+    if (verifiedEnvelope && p.status === 'REJECTED') this.markRejectedChat(p);
     this.settleProposalAck(p);
     this.settleVetoAck(p);
+  }
+
+  private markRejectedChat({ replyTo, error }: ServerPayloads['ACK']) {
+    const index = this.state.chatEntries.findIndex(entry => entry.id === replyTo && entry.sender === 'STUDENT');
+    const entry = this.state.chatEntries[index];
+    if (!entry || entry.deliveryError !== undefined) return;
+    const chat = [...this.state.chatEntries];
+    chat[index] = { ...entry, deliveryError: error ? `${error.code}: ${error.message}` : '' };
+    this.state.chatEntries = chat;
   }
 
   private settleViewAck(ack: ServerPayloads['ACK']) {

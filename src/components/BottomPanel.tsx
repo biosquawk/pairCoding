@@ -233,6 +233,11 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
                         <div className={`pc-message-content break-words [overflow-wrap:anywhere] ${isUser ? 'whitespace-pre-wrap' : ''}`}>
                           {isUser ? entry.message : <SafeMarkdown content={entry.message} />}
                         </div>
+                        {entry.deliveryError !== undefined && (
+                          <p role="status" className="mt-1 break-words text-amber-300">
+                            {t("Serwer odrzucił pytanie.")}{entry.deliveryError && <> {problemText(entry.deliveryError)}</>}
+                          </p>
+                        )}
 
                         {/* Proposal in Chat card */}
                         {entry.proposal && activeProposal && activeProposal.id === entry.proposal.id && (

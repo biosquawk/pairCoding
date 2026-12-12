@@ -142,6 +142,28 @@ test('old-scope unACK flight uses bounded queue, old ACK never acknowledges new 
   assert.equal(f.sent.at(-1).payload.path, 'b.ts');
 });
 
+test('a rejected chat receipt marks its own message and does not retry it', async t => {
+  const f = await fixture(t);
+  await f.live.selectFile('a.ts');
+  f.ack(f.views().at(-1));
+  assert.equal(await f.live.sendChatMessage('Check the current file.'), true);
+  const sent = f.sent.find(message => message.type === 'CHAT_MESSAGE');
+  assert.ok(sent);
+  const reject = (replyTo: string) => f.receive('ACK', {
+    replyTo, status: 'REJECTED', documentVersion: null, workspaceVersion: 1, controlEpoch: 0,
+    error: { code: 'SESSION_TRANSITION', message: 'Trwa utrwalanie sesji.', retryable: false, requestId: replyTo, currentVersion: null },
+  });
+  reject('other-request');
+  assert.equal(f.live.getState().chatEntries[0].deliveryError, undefined);
+  reject(sent.messageId);
+  reject(sent.messageId);
+  const [entry] = f.live.getState().chatEntries;
+  assert.equal(entry.message, 'Check the current file.');
+  assert.match(entry.deliveryError ?? '', /SESSION_TRANSITION/);
+  assert.equal(f.live.getState().chatEntries.length, 1);
+  assert.equal(f.sent.filter(message => message.type === 'CHAT_MESSAGE').length, 1);
+});
+
 test('reconnect settles latest selection over old server document; old flight ACK cannot authorize fresh scope', async t => {
   const f = await fixture(t);
   f.observe();

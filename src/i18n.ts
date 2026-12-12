@@ -200,6 +200,7 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "Rozwiązanie jest gotowe, testy przeszły lub notatki z przeglądu są kompletne.": "The solution is ready, tests have passed or review notes are complete.",
   "Rozwiń panel": "Expand panel",
   "Serwer nie potwierdził ustawień. Sprawdź błąd połączenia u góry; formularz pozostaje otwarty.": "Server did not confirm settings. Check the connection error above; the form remains open.",
+  "Serwer odrzucił pytanie.": "The server rejected the question.",
   "Sesja, uprawnienia lub wersja zmieniły się. Zachowano formularz.": "Session, permission or version changed. Form preserved.",
   "Sesja:": "Session:",
   "Sprawdzanie autoryzowanego wyniku…": "Reading authorized outcome…",
