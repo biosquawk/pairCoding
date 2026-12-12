@@ -62,26 +62,41 @@ export async function validateApprovedCaches(policy:ExecutorPolicy,runtime:Appro
     requireThat(!inside(policy.runRoot,cache.directory)&&cache.directory!==policy.runRoot&&!inside(cache.directory,policy.runRoot)&&cache.family===runtime.profile.adapterFamily&&/^[a-f0-9]{64}$/.test(cache.toolchainHash)&&/^[a-f0-9]{64}$/.test(cache.dependencyHash),'Unsafe cache');
   }
 }
-export async function validatePlan(policy:ExecutorPolicy,plan:ExecutionPlan) {
-  requireThat(Buffer.byteLength(canonicalJson(plan))<=2*1024*1024,'Plan byte limit');
-  const trusted=approvedRuntime(policy,plan.profile),o=plan.ownership,i=plan.input;
-  requireThat([policy.installationId,o.runId].every(safeId) && safeProfileId(o.profileId) && o.installationId===policy.installationId && o.profileId===plan.profile.id && o.engineId===policy.engineId,'Unapproved ownership');
-  requireThat(o.containerName===`paircoach-${o.installationId}-${o.profileId}-${o.runId}` && o.containerName.length<=240,'Invalid container name');
-  requireThat(o.imageId===trusted.image.imageId && /^sha256:[a-f0-9]{64}$/.test(o.imageId) && /^sha256:[a-f0-9]{64}$/.test(trusted.image.digest) && canonicalJson(plan.lockedImage)===canonicalJson(trusted.image),'Unapproved image');
-  requireThat(i.identity.runId===o.runId && i.identity.profileId===o.profileId && safeId(i.identity.configurationGeneration),'Input/run mismatch');
+function validateOwnership(policy:ExecutorPolicy,plan:ExecutionPlan,trusted:ApprovedRuntime,ownership:ExecutionPlan['ownership']) {
+  requireThat([policy.installationId,ownership.runId].every(safeId) && safeProfileId(ownership.profileId) &&
+    ownership.installationId===policy.installationId && ownership.profileId===plan.profile.id && ownership.engineId===policy.engineId,'Unapproved ownership');
+  requireThat(ownership.containerName===`paircoach-${ownership.installationId}-${ownership.profileId}-${ownership.runId}` &&
+    ownership.containerName.length<=240,'Invalid container name');
+  requireThat(ownership.imageId===trusted.image.imageId && /^sha256:[a-f0-9]{64}$/.test(ownership.imageId) &&
+    /^sha256:[a-f0-9]{64}$/.test(trusted.image.digest) && canonicalJson(plan.lockedImage)===canonicalJson(trusted.image),'Unapproved image');
+}
+
+async function validateRunDirectories(policy:ExecutorPolicy,ownership:ExecutionPlan['ownership'],input:ExecutionPlan['input']) {
+  requireThat(input.identity.runId===ownership.runId && input.identity.profileId===ownership.profileId &&
+    safeId(input.identity.configurationGeneration),'Input/run mismatch');
   await canonicalDirectory(policy.runRoot);
-  const run=path.join(policy.runRoot,o.runId);
+  const run=path.join(policy.runRoot,ownership.runId);
   await canonicalDirectory(run);
-  requireThat(i.immutableDirectory===path.join(run,'input') && i.buildDirectory===path.join(run,'build') && i.artifactsDirectory===path.join(run,'artifacts'),'Unapproved mounts');
-  await canonicalDirectory(i.buildDirectory);
-  await canonicalDirectory(i.artifactsDirectory);
-  requireThat((await fs.readdir(i.buildDirectory)).length===0 && (await fs.readdir(i.artifactsDirectory)).length===0,'Build/artifacts must be fresh');
-  requireThat((await verifyAcknowledgedInput(i)).length<=4096,'Input limit');
+  requireThat(input.immutableDirectory===path.join(run,'input') && input.buildDirectory===path.join(run,'build') &&
+    input.artifactsDirectory===path.join(run,'artifacts'),'Unapproved mounts');
+  await canonicalDirectory(input.buildDirectory);
+  await canonicalDirectory(input.artifactsDirectory);
+  requireThat((await fs.readdir(input.buildDirectory)).length===0 && (await fs.readdir(input.artifactsDirectory)).length===0,'Build/artifacts must be fresh');
+  requireThat((await verifyAcknowledgedInput(input)).length<=4096,'Input limit');
+}
+
+function validateExecutionBounds(plan:ExecutionPlan) {
   const r=plan.resources;
   requireThat(Number.isSafeInteger(r.memoryBytes)&&r.memoryBytes>=64*1024*1024&&r.memoryBytes<=2*1024*1024*1024 && Number.isFinite(r.cpus)&&r.cpus>=0.1&&r.cpus<=2 && Number.isInteger(r.pids)&&r.pids>=16&&r.pids<=256 && r.logBytes===10485760&&r.logFiles===1,'Resource bounds');
   requireThat(Number.isInteger(plan.timeoutMs)&&plan.timeoutMs>=1000&&plan.timeoutMs<=3600000 && ['RUN_MAIN','RUN_TESTS'].includes(plan.mode),'Execution bounds');
+}
+
+function validateIsolation(policy:ExecutorPolicy,plan:ExecutionPlan) {
   requireThat(/^[1-9][0-9]{0,5}:[1-9][0-9]{0,5}$/.test(policy.nonRootUser) && plan.isolation.nonRootUser===policy.nonRootUser && plan.isolation.capDropAll===true&&plan.isolation.noNewPrivileges===true&&plan.isolation.readOnlyRoot===true,'Isolation policy');
   requireThat(plan.isolation.network===(plan.service?'loopback':'none'),'Network policy');
+}
+
+function validateCommand(plan:ExecutionPlan,trusted:ApprovedRuntime) {
   const c=plan.command;
   requireThat(typeof c.executable==='string' && /^(?:\/[a-zA-Z0-9_.-]+)*\/?[a-zA-Z0-9_.-]+$/.test(c.executable) && !/(^|\/)(sh|bash|dash|zsh|cmd|powershell|docker|env|sudo|su)$/.test(c.executable),'Unsafe executable');
   requireThat(c.args.length<=256 && c.args.every(a=>typeof a==='string'&&a.length<=4096&&!/[\x00-\x1f\x7f]/.test(a))&&canonicalJson(c.args).length<=32768,'Argv bounds');
@@ -89,14 +104,28 @@ export async function validatePlan(policy:ExecutorPolicy,plan:ExecutionPlan) {
   requireThat(Object.entries(c.environment).every(([k,v])=>['LANG','LC_ALL','TZ','CI','PYTHONDONTWRITEBYTECODE'].includes(k)&&/^[a-zA-Z0-9_.@/-]{1,128}$/.test(v)),'Secret/unapproved environment');
   validateRuntimeCommand(plan);
   requireThat(trusted.commandAllowed(c,plan.mode),'Command denied by independent trusted policy');
+}
+
+function validateService(policy:ExecutorPolicy,plan:ExecutionPlan) {
+  const s=plan.service;
+  if (!s) return;
+  requireThat(plan.mode==='RUN_MAIN'&&s.bindHost==='127.0.0.1'&&Number.isInteger(s.containerPort)&&s.containerPort>=1024&&s.containerPort<=65535&&/^\/[a-zA-Z0-9/_-]*$/.test(s.healthPath)&&s.healthPath.length<=256&&Number.isInteger(s.readinessTimeoutMs)&&s.readinessTimeoutMs>=100&&s.readinessTimeoutMs<=3600000&&s.readinessTimeoutMs<=plan.timeoutMs&&policy.serviceNetwork&&/^[a-zA-Z0-9_-]{1,80}$/.test(policy.serviceNetwork),'Service policy');
+}
+
+export async function validatePlan(policy:ExecutorPolicy,plan:ExecutionPlan) {
+  requireThat(Buffer.byteLength(canonicalJson(plan))<=2*1024*1024,'Plan byte limit');
+  const trusted=approvedRuntime(policy,plan.profile);
+  const {ownership,input}=plan;
+  validateOwnership(policy,plan,trusted,ownership);
+  await validateRunDirectories(policy,ownership,input);
+  validateExecutionBounds(plan);
+  validateIsolation(policy,plan);
+  validateCommand(plan,trusted);
   requireThat(canonicalJson(plan.caches)===canonicalJson(trusted.caches) && plan.caches.length===1,'Unapproved caches');
   await validateApprovedCaches(policy,trusted);
-  for(const dir of [i.immutableDirectory,i.buildDirectory,i.artifactsDirectory,...plan.caches.map(c=>c.directory)])requireThat(!/[,\x00-\x1f]/.test(dir),'Invalid mount path');
+  for(const dir of [input.immutableDirectory,input.buildDirectory,input.artifactsDirectory,...plan.caches.map(c=>c.directory)])requireThat(!/[,\x00-\x1f]/.test(dir),'Invalid mount path');
   requireThat(plan.artifacts.length<=2&&new Set(plan.artifacts).size===plan.artifacts.length&&plan.artifacts.every(k=>['JUNIT_XML','COMPILER_DIAGNOSTICS'].includes(k)),'Unapproved artifact type');
-  if(plan.service){
-    const s=plan.service;
-    requireThat(plan.mode==='RUN_MAIN'&&s.bindHost==='127.0.0.1'&&Number.isInteger(s.containerPort)&&s.containerPort>=1024&&s.containerPort<=65535&&/^\/[a-zA-Z0-9/_-]*$/.test(s.healthPath)&&s.healthPath.length<=256&&Number.isInteger(s.readinessTimeoutMs)&&s.readinessTimeoutMs>=100&&s.readinessTimeoutMs<=3600000&&s.readinessTimeoutMs<=plan.timeoutMs&&policy.serviceNetwork&&/^[a-zA-Z0-9_-]{1,80}$/.test(policy.serviceNetwork),'Service policy');
-  }
+  validateService(policy,plan);
 }
 export function dockerCreateArgs(policy:ExecutorPolicy,p:ExecutionPlan):string[] {
   const o=p.ownership,args=['create','--pull=never','--name',o.containerName];
