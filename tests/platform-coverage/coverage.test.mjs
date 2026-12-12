@@ -179,8 +179,16 @@ test('bounded coverage reports the failed case alongside its preserved JUnit evi
   t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
   const groups = ['tsx', 'nativeMjs'].map(lane => {
     const file = `tests/${lane}.test.mjs`;
-    const body = lane === 'tsx' ? '' : 'throw Error("internal failure detail");';
-    write(checkout, file, `import test from 'node:test'; test('coverage fixture ${lane}', () => { ${body} });`);
+    const body = lane === 'tsx' ? '' : `
+      test('asserted & failed', () => assert.equal(1, 2));
+      test('internal error', () => { throw Error('internal failure detail'); });
+      test('skip', { skip: 'wait <1' }, () => {});
+      test('todo', { todo: 'later' }, () => {});
+    `;
+    write(checkout, file, `import { describe, test } from 'node:test';
+      import assert from 'node:assert/strict';
+      describe('coverage fixture ${lane}', () => { ${body} });`);
+    if (lane === 'tsx') fs.appendFileSync(path.join(checkout, file), '\ntest("passing control", () => {});');
     return { lane, args: ['--test', file] };
   });
   const oldContext = process.env.NODE_TEST_CONTEXT;
@@ -192,7 +200,12 @@ test('bounded coverage reports the failed case alongside its preserved JUnit evi
       return true;
     });
     const witness = path.join(checkout, 'target/surefire-reports/paircoach-coverage/surefire-reports/TEST-paircoach-nativeMjs.xml');
-    assert.match(fs.readFileSync(witness, 'utf8'), /coverage fixture nativeMjs.*<error /);
+    const xml = fs.readFileSync(witness, 'utf8');
+    assert.match(xml, /tests="4" failures="1" errors="1" skipped="2"/);
+    assert.match(xml, /coverage fixture nativeMjs &gt; asserted &amp; failed.*<failure /);
+    assert.match(xml, /coverage fixture nativeMjs &gt; internal error.*<error /);
+    assert.match(xml, /<skipped message="wait &lt;1"/);
+    assert.match(xml, /<skipped message="TODO: later"/);
   } finally {
     if (oldContext !== undefined) process.env.NODE_TEST_CONTEXT = oldContext;
   }

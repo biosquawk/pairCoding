@@ -108,17 +108,64 @@ function caseResult(type, data) {
 // Keep the display path readable without conflating a literal separator with
 // a parent/child boundary (including separators that touch a name's edge).
 const caseName = ancestry => ancestry.map(({ name }) => name.replace(/\\|(?<=^| )>(?= |$)/g, '\\$&')).join(' > ');
-function caseXml(data, result, name) {
+const failureTag = (result, error) =>
+  result === 'failed' && error?.cause?.code === 'ERR_ASSERTION' ? 'failure' : 'error';
+
+function caseXml(data, result, name, tag) {
   const error = data.details.error;
   const attrs = `name="${xmlEscape(name)}" classname="${xmlEscape(path.relative(process.cwd(), data.file))}" time="${seconds(data.details.duration_ms)}"`;
+  if (result === 'passed') return `  <testcase ${attrs}/>`;
   if (result === 'skipped' || result === 'todo') {
     const note = result === 'todo' ? `TODO: ${data.todo}` : data.skip;
     return `  <testcase ${attrs}><skipped message="${xmlEscape(note)}"/></testcase>`;
   }
-  if (result === 'passed') return `  <testcase ${attrs}/>`;
-  const tag = result !== 'cancelled' && error?.cause?.code === 'ERR_ASSERTION' ? 'failure' : 'error';
   const kind = error?.cause?.name ?? error?.failureType ?? error?.name ?? 'Error';
   return `  <testcase ${attrs}><${tag} type="${xmlEscape(kind)}" message="${xmlEscape(error?.message ?? result)}"/></testcase>`;
+}
+
+function recordSummary(state, data) {
+  if (state.summary) return false;
+  if (data.file !== undefined) return state.missing.delete(path.resolve(data.file));
+  state.summary = data;
+  return true;
+}
+
+function recordTestStart(ancestry, data) {
+  if (data.nesting !== ancestry.length || typeof data.name !== 'string') return false;
+  ancestry.push(data);
+  return true;
+}
+
+function matchingTestEnd(data, started, nesting) {
+  return !!data.details && data.nesting === nesting && !!started &&
+    ['name', 'file', 'line', 'column'].every(key => started[key] === data[key]);
+}
+
+function recordTestEnd({ ancestry, counts, cases, problems }, type, data) {
+  const started = ancestry.pop();
+  if (!matchingTestEnd(data, started, ancestry.length)) return false;
+  if (data.nesting === 0) counts.topLevel++;
+  if (data.details.type === 'suite') {
+    counts.suites++;
+    // A descendant failure has its own testcase. An independent suite-level
+    // fault cannot be counted without inventing a test.
+    return type !== 'test:fail' || !!data.skip || !!data.todo ||
+      data.details.error?.failureType === 'subtestsFailed';
+  }
+  if (data.details.type !== 'test' || typeof data.file !== 'string') return false;
+  const result = caseResult(type, data);
+  const tag = failureTag(result, data.details.error);
+  counts.tests++;
+  counts[result]++;
+  if (result === 'failed' || result === 'cancelled') problems[tag]++;
+  cases.push(caseXml(data, result, caseName([...ancestry, started]), tag));
+  return true;
+}
+
+function matchingSummary({ missing, ancestry, summary, counts, problems }) {
+  if (missing.size || ancestry.length || !summary || counts.tests === counts.skipped + counts.todo) return false;
+  return Object.keys(counts).every(key => counts[key] === summary.counts[key]) &&
+    summary.success === (problems.failure + problems.error === 0);
 }
 
 // The CLI loads this secondary native reporter alongside the built-in TAP.
@@ -127,53 +174,26 @@ export default async function* junitWitness(events) {
   try {
     const { lane, files = [], output } = witnessConfig ?? {};
     const missing = new Set(files.map(file => path.resolve(file)));
-    let invalid = !missing.size || missing.size !== files.length;
     const counts = { tests: 0, suites: 0, topLevel: 0, passed: 0, failed: 0, cancelled: 0, skipped: 0, todo: 0 };
-    const cases = [], ancestry = [];
-    let summary, failures = 0, errors = 0;
+    const state = { missing, counts, cases: [], ancestry: [], summary: undefined, problems: { failure: 0, error: 0 } };
+    let valid = missing.size > 0 && missing.size === files.length;
     for await (const { type, data } of events) {
       // Drain even an invalid stream: returning early would abort Node's shared TAP stream.
-      if (invalid) continue;
-      if (type === 'test:summary') {
-        if (data.file === undefined) {
-          if (summary) invalid = true;
-          summary = data;
-        } else if (summary || !missing.delete(path.resolve(data.file))) invalid = true;
-        continue;
-      }
+      if (!valid) continue;
       // Node's reporting order (test:start, descendants, test:pass/fail)
       // is depth-first even when tests execute concurrently. Execution-order
       // events such as test:enqueue/complete aren't suitable for this stack.
-      if (type === 'test:start') {
-        if (summary || data.nesting !== ancestry.length || typeof data.name !== 'string') invalid = true;
-        else ancestry.push(data);
-        continue;
+      switch (type) {
+        case 'test:summary': valid = recordSummary(state, data); break;
+        case 'test:start': valid = !state.summary && recordTestStart(state.ancestry, data); break;
+        case 'test:pass':
+        case 'test:fail': valid = !state.summary && recordTestEnd(state, type, data); break;
       }
-      if (type !== 'test:pass' && type !== 'test:fail') continue;
-      const started = ancestry.pop();
-      if (summary || !data.details || data.nesting !== ancestry.length || !started ||
-          ['name', 'file', 'line', 'column'].some(key => started[key] !== data[key])) { invalid = true; continue; }
-      if (data.nesting === 0) counts.topLevel++;
-      if (data.details.type === 'suite') {
-        counts.suites++;
-        // A descendant failure is already recorded. An independent suite-level
-        // fault cannot be counted as a test case without inventing one.
-        if (type === 'test:fail' && !data.skip && !data.todo && data.details.error?.failureType !== 'subtestsFailed') invalid = true;
-        continue;
-      }
-      if (data.details.type !== 'test' || typeof data.file !== 'string') { invalid = true; continue; }
-      const result = caseResult(type, data);
-      counts.tests++;
-      counts[result]++;
-      if (result === 'failed' && data.details.error?.cause?.code === 'ERR_ASSERTION') failures++;
-      else if (result === 'failed' || result === 'cancelled') errors++;
-      cases.push(caseXml(data, result, caseName([...ancestry, started])));
     }
-    if (invalid || missing.size || ancestry.length || !summary || counts.tests === counts.skipped + counts.todo ||
-        Object.keys(counts).some(key => counts[key] !== summary.counts[key]) ||
-        summary.success !== (failures + errors === 0)) return;
+    if (!valid || !matchingSummary(state)) return;
+    const { summary, cases, problems } = state;
     const xml = ['<?xml version="1.0" encoding="UTF-8"?>',
-      `<testsuite name="PairCoach coverage ${lane}" tests="${counts.tests}" failures="${failures}" errors="${errors}" skipped="${counts.skipped + counts.todo}" time="${seconds(summary.duration_ms)}">`,
+      `<testsuite name="PairCoach coverage ${lane}" tests="${counts.tests}" failures="${problems.failure}" errors="${problems.error}" skipped="${counts.skipped + counts.todo}" time="${seconds(summary.duration_ms)}">`,
       ...cases, '</testsuite>', ''].join('\n');
     fs.writeFileSync(output + '.writing', xml, { flag: 'wx' });
     fs.renameSync(output + '.writing', output + (summary.success ? '.pass' : '.fail'));
