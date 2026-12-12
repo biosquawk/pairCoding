@@ -311,14 +311,17 @@ async function tests() {
   report(selection);
   await runCoverageGroups(root, testArguments(selection), process.env.PAIRCOACH_COVERAGE_FIXTURES);
 }
-async function coverage() {
-  // Fail before measurement for an unclassified/missing source, never silently shrink scope.
-  const inventory = sourceInventory(root);
-  const selection = boundedSelection(root);
-  fs.mkdirSync(path.join(root, 'coverage'), { recursive: true });
-  for (const name of ['lcov.info', 'coverage-summary.json', 'coverage-final.json', 'measurement.json']) {
-    fs.rmSync(path.join(root, 'coverage', name), { force: true });
+function clearCoverageReports(directory) {
+  fs.mkdirSync(directory, { recursive: true });
+  for (const name of ['lcov.info', 'coverage-summary.json', 'coverage-final.json',
+    'inventory.json', 'selection.json', 'measurement.json']) {
+    fs.rmSync(path.join(directory, name), { force: true });
   }
+  // The c8 child may fail before its runner can clear the previous test witness.
+  fs.rmSync(path.join(root, 'target/surefire-reports/paircoach-coverage'), { recursive: true, force: true });
+}
+
+async function collectCoverage() {
   // The c8 owner terminates its full process group before removing fixtures.
   // Inner lanes may time out while their test children still hold immutable inputs.
   const fixtures = createFixtureDirectory(root);
@@ -335,16 +338,34 @@ async function coverage() {
       else failure = error;
     }
   }
-  const lcov = fs.readFileSync(path.join(root, 'coverage/lcov.info'), 'utf8');
+  return failure;
+}
+
+function publishCoverageReport(directory, inventory, selection, failure) {
+  const lcov = fs.readFileSync(path.join(directory, 'lcov.info'), 'utf8');
   const match = assertLcovInventory(lcov, inventory, root);
-  fs.writeFileSync(path.join(root, 'coverage/inventory.json'), JSON.stringify(inventory, null, 2) + '\n');
-  fs.writeFileSync(path.join(root, 'coverage/selection.json'), JSON.stringify(selection, null, 2) + '\n');
-  fs.writeFileSync(path.join(root, 'coverage/measurement.json'), JSON.stringify({ ...match,
+  fs.writeFileSync(path.join(directory, 'inventory.json'), JSON.stringify(inventory, null, 2) + '\n');
+  fs.writeFileSync(path.join(directory, 'selection.json'), JSON.stringify(selection, null, 2) + '\n');
+  fs.writeFileSync(path.join(directory, 'measurement.json'), JSON.stringify({ ...match,
     status: failure ? 'MEASURED_WITH_TEST_FAILURE_NOT_PASS' : 'MEASURED_BOUNDED_SUBSET_NOT_FULL_SUITE', node: process.version,
     platform: process.platform, arch: process.arch, measuredAt: new Date().toISOString(),
     command: 'npm run coverage', selectedTestFiles: selection.active.length, unselectedActiveFiles: selection.notRun.length,
     maps: 'Node via tsx and Chromium via Vite; c8 remaps V8 functions to the original source. Unexecuted source retained by all:true.' }, null, 2) + '\n');
   report(match);
+}
+
+async function coverage() {
+  const directory = path.join(root, 'coverage');
+  clearCoverageReports(directory);
+  // Fail before measurement for an unclassified/missing source, never silently shrink scope.
+  const inventory = sourceInventory(root);
+  const selection = boundedSelection(root);
+  const failure = await collectCoverage();
+  try { publishCoverageReport(directory, inventory, selection, failure); }
+  catch (error) {
+    if (!failure) throw error;
+    console.error('Coverage report unavailable after failed execution: ' + error.message);
+  }
   if (failure) throw failure;
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

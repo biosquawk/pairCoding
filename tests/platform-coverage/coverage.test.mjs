@@ -103,6 +103,27 @@ test('independent test runner removes inherited NODE_TEST_CONTEXT, failures are 
   await assert.rejects(runBounded(process.execPath, [], { timeout: 0 }), /Positive execution timeout/);
 });
 
+test('a failed c8 start preserves its cause and removes reports from the previous coverage run', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-failed-start-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const script of ['coverage.mjs', 'coverage-policy.mjs', 'runtime-test.mjs', 'runtime-test-policy.mjs']) {
+    write(dir, 'scripts/' + script, fs.readFileSync(path.join(root, 'scripts', script)));
+  }
+  write(dir, '.quality-policy.json', '{"test_timeout":5}');
+  for (const file of boundedFiles) write(dir, file, '');
+  const stale = ['coverage/lcov.info', 'coverage/inventory.json', 'coverage/selection.json', 'coverage/measurement.json',
+    'target/surefire-reports/paircoach-coverage/surefire-reports/TEST-paircoach-tsx.xml'];
+  for (const file of [...stale, 'target/surefire-reports/TEST-java.xml']) write(dir, file, 'previous report');
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const run = spawnSync(process.execPath, ['scripts/coverage.mjs'], { cwd: dir, encoding: 'utf8', env, timeout: 10_000 });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stderr, /Coverage\/baseline execution failed:.*"status":1/);
+  assert.match(run.stderr, /Cannot find module .*node_modules.*c8/);
+  for (const file of stale) assert.equal(fs.existsSync(path.join(dir, file)), false, file);
+  assert.equal(fs.readFileSync(path.join(dir, 'target/surefire-reports/TEST-java.xml'), 'utf8'), 'previous report');
+});
+
 test('bounded coverage starts both lanes with temporary fixtures outside the checkout', async t => {
   const { runCoverageGroups } = await import('../../scripts/coverage.mjs');
   const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-checkout-'));
