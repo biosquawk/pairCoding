@@ -287,10 +287,10 @@ export class CoachAdapter {
     context.fileHistory = { ...history, preview: { action, steps, content, truncated } };
   }
 
-  private rememberCompletedTurn(context: CoachContext, pending: Pending, fingerprint: string, signal: AbortSignal): void {
+  private rememberCompletedTurn(context: CoachContext, pending: Pending, fingerprint: string | undefined, signal: AbortSignal): void {
     // Plain edits deduplicate on domain facts. Editor questions use commit deltas.
-    if (pending.editorRequest || signal.aborted) return;
-    if (pending.reason === 'CHAT') this.fingerprints.add(contextFingerprint(context));
+    if (fingerprint === undefined || signal.aborted) return;
+    if (pending.reason === 'CHAT' && !this.explicitOnly) this.fingerprints.add(contextFingerprint(context));
     this.fingerprints.add(fingerprint);
     while (this.fingerprints.size > 200) this.fingerprints.delete(this.fingerprints.values().next().value!);
   }
@@ -349,9 +349,12 @@ export class CoachAdapter {
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) :
           !this.fresh(context, generation, controller.signal)) return;
       if (!this.attachRequest(context, pending)) return;
-      const fingerprint = pending.reason === 'CHAT' && pending.message
-        ? 'CHAT:' + pending.message.messageId : contextFingerprint(context);
-      if (!pending.editorRequest && this.fingerprints.has(fingerprint)) return;
+      let fingerprint: string | undefined;
+      if (!pending.editorRequest) {
+        fingerprint = pending.reason === 'CHAT' && pending.message
+          ? 'CHAT:' + pending.message.messageId : contextFingerprint(context);
+        if (this.fingerprints.has(fingerprint)) return;
+      }
       capturing = false;
       // Keep at most one actual provider invocation alive even if an injected provider ignores abort.
       const providerContext = structuredClone(context);
@@ -808,6 +811,7 @@ export class CoachAdapter {
   private async remember(kind: string, path: string | null, generation: number, signal: AbortSignal): Promise<void> {
     this.interventions.push({ kind, path, workspaceVersion: this.options.workspace.workspaceVersion });
     if (this.interventions.length > 20) this.interventions.shift();
+    if (this.explicitOnly) return;
     // Optional postdecision dedup uses the SAME admission, never an unguarded file read.
     // A failed/unavailable recomputation cannot undo an emitted decision or certify analysis.
     try {

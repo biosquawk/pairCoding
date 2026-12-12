@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { WorkspaceService } from '../../src/server/WorkspaceService';
 import { SessionController } from '../../src/server/SessionController';
 import { WriteGate } from '../../src/server/WriteGate';
-import { CoachAdapter, passiveEditWaitMs, PASSIVE_EDIT_INTERVAL_MS } from '../../src/server/CoachAdapter';
+import { CoachAdapter, passiveEditWaitMs, PASSIVE_EDIT_INTERVAL_MS, type CoachOptions } from '../../src/server/CoachAdapter';
 import { LocalFallbackProvider } from '../../src/server/coach/provider';
 import type { CoachProvider } from '../../src/server/CoachAdapter';
 import type { CoachContext } from '../../src/server/coach/context';
@@ -25,7 +25,7 @@ async function until(predicate: () => boolean, timeout = 1500): Promise<void> {
   const deadline = Date.now() + timeout;
   while (!predicate()) { if (Date.now() > deadline) assert.fail('condition did not become true'); await delay(5); }
 }
-function fixture(t: { after(fn: () => void): void }, provider: CoachProvider, file = 'main.py') {
+function fixture(t: { after(fn: () => void): void }, provider: CoachProvider, file = 'main.py', readContext?: CoachOptions['readContext']) {
   const root = mkdtempSync(join(tmpdir(), 'coach-real-gate-'));
   const task = join(root, 'task');
   const data = join(root, 'data');
@@ -45,7 +45,7 @@ function fixture(t: { after(fn: () => void): void }, provider: CoachProvider, fi
   const events: { type: string; payload: any }[] = [];
   const proposals: CoachDecision[] = [];
   const controls = { autoReady: true, autoRender: true };
-  const adapter = new CoachAdapter({ workspace, session, gate, provider, sensitiveValues: ['LOCAL-SESSION-TOKEN-FIXTURE'],
+  const adapter = new CoachAdapter({ workspace, session, gate, provider, readContext, sensitiveValues: ['LOCAL-SESSION-TOKEN-FIXTURE'],
     emit: (type, payload: any) => {
       events.push({ type, payload });
       if (type === 'CONTROL_PREPARE' && controls.autoReady) queueMicrotask(() => adapter.controlReady({ requestId: payload.requestId, workspaceVersion: workspace.workspaceVersion, ready: true }));
@@ -152,6 +152,20 @@ test('a single save with identical requests writes at the selected committed com
   await until(() => f.events.some(event => event.type === 'COACH_STEP_EDIT'));
   assert.deepEqual(lines, [4]);
   assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), `a\n${question}\nb = 1\n# ${suggestion}\n`);
+});
+
+test('a completed explicit coach edit captures the workspace only once', async t => {
+  let contextReads = 0;
+  const f = fixture(t, { name: 'editor fixture', mode: 'CODEX', async decide() {
+    return { kind: 'REPLY', text: 'Sprawdza granicę tablicy.' };
+  } }, 'main.py', async read => {
+    contextReads++;
+    return read();
+  });
+  f.session.state.activeFilePath = 'main.py';
+  f.adapter.savedEdit(f.studentWrite('a\n# dodaj krótki komentarz\n'), 'a\n');
+  await until(() => f.events.some(event => event.type === 'COACH_STEP_EDIT') && f.session.state.writeOwner === 'STUDENT');
+  assert.equal(contextReads, 1);
 });
 
 test('TEST-025 consent off = zero provider invocations, fallback honestly OFF', async t => {
