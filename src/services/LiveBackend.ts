@@ -589,7 +589,7 @@ export class LiveBackend {
     if (previous && previous.projectId!==project.projectId) {
       this.state.tokenUsage=undefined;this.state.tokenUsageReceivedAt=undefined;
     }
-    if(previous && (previous.projectId!==project.projectId || JSON.stringify(previous.files)!==JSON.stringify(project.files))) this.wiring.sourceChanged();
+    if(previous && previous!==project && (previous.projectId!==project.projectId || JSON.stringify(previous.files)!==JSON.stringify(project.files))) this.wiring.sourceChanged();
     this.project = project;
     this.maintenanceStamp();
     this.languagePresentation();
@@ -609,7 +609,10 @@ export class LiveBackend {
     const taskError = taskPath ? this.loadErrors.get(taskPath) : undefined;
     this.state.taskReadError = taskPath && taskError ? { path: taskPath, message: taskError } : null;
     const visible = [...project.files];
-    this.saves.forEach((save, path) => { if (!visible.some(f => f.path === path)) visible.push({ path, kind: 'FILE', version: save.draft.baseVersion }); });
+    const visiblePaths = new Set(visible.map(file => file.path));
+    this.saves.forEach((save, path) => {
+      if (!visiblePaths.has(path)) visible.push({ path, kind: 'FILE', version: save.draft.baseVersion });
+    });
     this.state.files = visible.map(f => ({ path: f.path, kind: f.kind, version: f.version ?? 0,
       content: this.saves.get(f.path)?.draft.content ?? this.documents.get(f.path)?.content ?? '', loaded: this.documents.has(f.path) || this.saves.has(f.path), loadError: this.loadErrors.get(f.path), readOnly: this.documents.get(f.path)?.readOnly }));
   }
@@ -682,31 +685,45 @@ export class LiveBackend {
     if (existing && existing.version > doc.version) return;
     this.installDocument(doc, external); this.publish();
   }
-  /** A broadcast of the same confirmed source is not a reconnect/cache replacement.
-   * Keep original save flights and local intent; only their own verified ACK may renew it.
-   * Any real scope/source/control drift still takes the full fail-closed snapshot path.
+  private sameSnapshotProject(current: ProjectSnapshot, next: ProjectSnapshot): boolean {
+    const currentCaps = current.capabilities, nextCaps = next.capabilities;
+    return current.projectId === next.projectId && current.sessionId === next.sessionId && current.rootPath === next.rootPath &&
+      current.workspaceVersion === next.workspaceVersion && sameJSON(current.settings, next.settings) &&
+      sameJSON(current.files, next.files) && 'language' in currentCaps && 'language' in nextCaps &&
+      sameJSON(currentCaps.language, nextCaps.language) && 'execution' in currentCaps && 'execution' in nextCaps &&
+      currentCaps.execution.runtime.profileId === nextCaps.execution.runtime.profileId &&
+      currentCaps.execution.runtime.configurationGeneration === nextCaps.execution.runtime.configurationGeneration;
+  }
+
+  private sameSnapshotAuthority(current: Wire.Session, next: Wire.Session): boolean {
+    return this.state.workspaceVersion === next.workspaceVersion && current.projectId === next.projectId &&
+      current.sessionId === next.sessionId && current.lifecycle === next.lifecycle && current.writeOwner === next.writeOwner &&
+      current.controlEpoch === next.controlEpoch && current.interventionId === next.interventionId &&
+      current.cooldownAfterVeto === next.cooldownAfterVeto && current.coachMode === next.coachMode &&
+      current.activeFilePath === next.activeFilePath;
+  }
+
+  private sameSnapshotDocument(next: Wire.Document | null): boolean {
+    if (!next || next.path !== this.state.activePath) return false;
+    const current = this.documents.get(next.path);
+    return !!current && current.version === next.version && current.content === next.content &&
+      current.readOnly === next.readOnly && current.languageId === next.languageId &&
+      current.eol === next.eol && current.utf8Bom === next.utf8Bom;
+  }
+
+  /** Keep original save flights and local intent only on a broadcast of the same
+   * confirmed source and authority. The corresponding ACK owns save renewal.
    */
   private neutralEditorSnapshot(bundle: BundleSnapshot): boolean {
-    const p=this.project,s=this.session,scope=this.currentLanguageScope(),d=bundle.activeDocument;
-    const prior=d&&this.documents.get(d.path);
-    return !!p&&!!s&&!!scope&&scope.provider==='builtin'&&this.synced&&!this.stopped&&this.ws?.readyState===1&&!this.helloSnapshot&&
-      !this.preparing&&!this.vetoPending&&!this.vetoCutoff&&!this.pendingSteps.size&&!this.savesHasConflict()&&
-      !this.state.fileConflict&&!this.proposalDecision&&!this.finishAttempt&&!this.finishStarting&&
-      p.projectId===bundle.project.projectId&&p.sessionId===bundle.project.sessionId&&p.rootPath===bundle.project.rootPath&&
-      p.workspaceVersion===bundle.project.workspaceVersion&&this.state.workspaceVersion===bundle.session.workspaceVersion&&
-      sameJSON(p.settings,bundle.project.settings)&&sameJSON(p.files,bundle.project.files)&&
-      'language' in p.capabilities&&'language' in bundle.project.capabilities&&
-      sameJSON(p.capabilities.language,bundle.project.capabilities.language)&&
-      'execution' in p.capabilities&&'execution' in bundle.project.capabilities&&
-      p.capabilities.execution.runtime.profileId===bundle.project.capabilities.execution.runtime.profileId&&
-      p.capabilities.execution.runtime.configurationGeneration===bundle.project.capabilities.execution.runtime.configurationGeneration&&
-      'languageBootstrap' in bundle&&sameJSON(bundle.languageBootstrap,{connectionGeneration:scope.connectionGeneration,shadowGeneration:scope.shadowGeneration,provider:scope.provider,features:scope.features})&&
-      s.projectId===bundle.session.projectId&&s.sessionId===bundle.session.sessionId&&
-      s.lifecycle===bundle.session.lifecycle&&s.writeOwner===bundle.session.writeOwner&&s.controlEpoch===bundle.session.controlEpoch&&
-      s.interventionId===bundle.session.interventionId&&s.cooldownAfterVeto===bundle.session.cooldownAfterVeto&&
-      s.coachMode===bundle.session.coachMode&&s.activeFilePath===bundle.session.activeFilePath&&
-      !!d&&!!prior&&d.path===this.state.activePath&&d.version===prior.version&&d.content===prior.content&&
-      d.readOnly===prior.readOnly&&d.languageId===prior.languageId&&d.eol===prior.eol&&d.utf8Bom===prior.utf8Bom;
+    const project = this.project, session = this.session, language = this.currentLanguageScope();
+    if (!project || !session || language?.provider !== 'builtin' || !this.synced ||
+      this.stopped || this.ws?.readyState !== 1 || this.helloSnapshot) return false;
+    if (this.preparing || this.vetoPending || this.vetoCutoff || this.pendingSteps.size || this.savesHasConflict() ||
+      this.state.fileConflict || this.proposalDecision || this.finishAttempt || this.finishStarting) return false;
+    const { connectionGeneration, shadowGeneration, provider, features } = language;
+    return this.sameSnapshotProject(project, bundle.project) && 'languageBootstrap' in bundle &&
+      sameJSON(bundle.languageBootstrap, { connectionGeneration, shadowGeneration, provider, features }) &&
+      this.sameSnapshotAuthority(session, bundle.session) && this.sameSnapshotDocument(bundle.activeDocument);
   }
 
   private showSnapshotPanels(bundle: BundleSnapshot) {

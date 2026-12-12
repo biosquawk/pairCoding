@@ -167,9 +167,14 @@ async function liveFixture(t: TestContext) {
     if(url.pathname==='/api/snapshots')return Response.json([]);
     return Response.json(doc(url.searchParams.get('path')??'main.txt'));
   }});
-  t.after(()=>live.close());
+  t.after(()=>{resolve(main());live.close();});
   const receive=(type:string,payload:unknown)=>live.receive({protocolVersion:'3.0',messageId:`m${seq+1}`,sessionId:b.session.sessionId,seq:++seq,type,payload} as Parameters<LiveBackend['receive']>[0]);
-  const snapshot=async()=>{receive('SESSION_SNAPSHOT',copy(b));await setImmediate();assert.equal(live.getState().isOffline,false);};
+  const snapshot=async()=>{
+    receive('SESSION_SNAPSHOT',copy(b));
+    const deadline=Date.now()+5000;
+    do { await setImmediate(); } while (live.getState().isOffline && Date.now()<deadline);
+    assert.equal(live.getState().isOffline,false,live.getState().connectionError ?? undefined);
+  };
   await live.connect();await snapshot();return {live,b,calls,resolve,receive,snapshot};
 }
 for(const status of ['QUEUED','RUNNING','SUCCEEDED','FAILED'] as const) {
