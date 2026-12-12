@@ -130,6 +130,19 @@ test('packager rejects wrong SHA and source policy script mismatch', t => {
   const f = fixture(t); pack({ ...f, revision: '0'.repeat(40) }, ['--dry-run'], 1);
   fs.appendFileSync(path.join(f.root, 'scripts/package-windows.mjs'), '\n// dirty policy\n'); pack(f, ['--dry-run'], 1);
 });
+test('dry-run keeps byte hashes for binary members and an individually large blob', t => {
+  const f = fixture(t);
+  const binary = Buffer.from([0, 10, 255, 13, 10, 0, 17]);
+  const large = Buffer.alloc(8 * 1024 * 1024 + 1, 0x78);
+  write(f.root, 'src/binary.dat', binary);
+  write(f.root, 'src/large.ts', large);
+  const revision = f.commit();
+  const { files } = JSON.parse(runPackageWindows(['--commit', revision, '--dry-run'], f.root));
+  for (const [member, content] of [['src/binary.dat', binary], ['src/large.ts', large]]) {
+    assert.deepEqual(files.find(file => file.path === member),
+      {path:member, bytes:content.length, sha256:hash(content)});
+  }
+});
 test('current docs agree on Codex trainer/report, model/effort, ephemeral, ComputerUse and pending QA', () => {
   for (const name of ['README.md', 'docs/windows-start.md', 'docs/windows-coach-report-solarized.md']) {
     const body = fs.readFileSync(path.join(repo, name), 'utf8');

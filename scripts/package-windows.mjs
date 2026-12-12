@@ -47,10 +47,50 @@ function verifyArchive(zip, prefix, files) {
   }
   if (seen.size !== files.length) throw new Error('ZIP pomija wymagane pliki (sprawdź atrybuty Git).');
 }
-function git(cwd, args) {
-  const r = spawnSync('git', ['--no-pager', ...args], { cwd, shell: false, maxBuffer: 128 * 1024 * 1024 });
+function git(cwd, args, input) {
+  const r = spawnSync('git', ['--no-pager', ...args], { cwd, input, shell: false, maxBuffer: 128 * 1024 * 1024 });
   if (r.error || r.status !== 0) throw new Error(`Git nie wykonał ${args[0]}; sprawdź repo/rewizję i uprawnienia.`);
   return r.stdout;
+}
+const manifestFile = (entry, bytes) => ({path:entry.path, bytes:bytes.length, sha256:sha256(bytes)});
+function readBlobBatch(root, entries) {
+  const request = entries.map(entry => entry.oid).join('\n') + '\n';
+  const response = git(root, ['cat-file', '--batch'], request);
+  let cursor = 0;
+  const files = entries.map(entry => {
+    const header = Buffer.from(`${entry.oid} blob ${entry.bytes}\n`);
+    const start = cursor + header.length, end = start + entry.bytes;
+    if (!response.subarray(cursor, start).equals(header) || response[end] !== 10)
+      throw new Error('Zawartość obiektów Git nie odpowiada odczytanej liście plików.');
+    cursor = end + 1;
+    return manifestFile(entry, response.subarray(start, end));
+  });
+  if (cursor !== response.length) throw new Error('Nadmiarowe dane w odczycie obiektów Git.');
+  return files;
+}
+
+function readManifestFiles(root, selected) {
+  const batchBudget = 8 * 1024 * 1024;
+  const batchEntryLimit = 2048;
+  const files = [];
+  let entries = [], bytes = 0;
+  const flush = () => {
+    if (entries.length) files.push(...readBlobBatch(root, entries));
+    entries = [];
+    bytes = 0;
+  };
+  for (const entry of selected) {
+    if (entries.length === batchEntryLimit || bytes + entry.bytes > batchBudget) flush();
+    if (entry.bytes > batchBudget) {
+      // Retain the single-blob limit for unusually large individual files.
+      files.push(manifestFile(entry, git(root, ['cat-file', 'blob', entry.oid])));
+    } else {
+      entries.push(entry);
+      bytes += entry.bytes;
+    }
+  }
+  flush();
+  return files;
 }
 const text = b => b.toString('utf8').trim();
 const top = new Set(['.gitignore', 'README.md', 'paircoach.config.json', 'paircoach.runtime.json', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'index.html', 'metadata.json', 'playwright.config.ts', '.c8rc.json', '.quality-policy.json', '.quality-runner.json']);
@@ -187,16 +227,17 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
   if (!checkoutEol(fs.readFileSync(scriptPath)).equals(checkoutEol(git(root, ['show', `${commit}:scripts/package-windows.mjs`])))) {
     throw new Error('Skrypt musi być zgodny ze wskazanym commitem (dopuszczalne wyłącznie LF/CRLF).');
   }
-  const entries = git(root, ['ls-tree', '-r', '-z', commit]).toString('utf8').split('\0').filter(Boolean).map(row => {
-    const match = /^(\d+) (\w+) ([a-f0-9]+)\t([\s\S]+)$/.exec(row);
+  const entries = git(root, ['ls-tree', '-r', '-l', '-z', commit]).toString('utf8').split('\0').filter(Boolean).map(row => {
+    const match = /^(\d+) (\w+) ([a-f0-9]+) +(-|\d+)\t([\s\S]+)$/.exec(row);
     if (!match) throw new Error('Nierozpoznany wpis git tree.');
-    return { mode: match[1], type: match[2], oid: match[3], path: match[4] };
+    return { mode:match[1], type:match[2], oid:match[3], bytes:Number(match[4]), path:match[5] };
   });
   const selected = entries.filter(e => allowed(e.path)).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   const portablePaths = new Set();
   for (const e of selected) {
     const folded = e.path.toLowerCase();
-    if (!['100644', '100755'].includes(e.mode) || e.type !== 'blob' || !/^[A-Za-z0-9._/-]+$/.test(e.path) ||
+    if (!['100644', '100755'].includes(e.mode) || e.type !== 'blob' || !Number.isSafeInteger(e.bytes) ||
+        !/^[A-Za-z0-9._/-]+$/.test(e.path) ||
         e.path.length > 240 || portablePaths.has(folded) ||
         e.path.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(p))) {
       throw new Error('Niedozwolony typ/ścieżka w allowlist (np. symlink/submodule/alias Windows).');
@@ -214,10 +255,7 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
   const commands = commandClosure(pkg, paths);
   const packageId = `paircoach-v3-mvp2-${commit}`;
   if (mode === 'list') return selected.map(e => e.path).join('\n') + '\n';
-  const files = selected.map(e => {
-    const bytes = git(root, ['cat-file', 'blob', e.oid]);
-    return { path: e.path, bytes: bytes.length, sha256: sha256(bytes) };
-  });
+  const files = readManifestFiles(root, selected);
   const plan = { status: 'MVP2_SOURCE_RUNTIME_ACCEPTANCE_SEPARATE', packageId, sourceCommit: commit,
     releaseScope: 'MVP2/polyglot source candidate: snapshot/recovery/run/report and runtime inputs; no image/cache readiness implied; packaging does not establish Windows, GUI, recovery or final acceptance',
     sourceVerification: {
