@@ -1405,6 +1405,25 @@ export class LiveBackend {
     if (metadata.durableProject?.exercisePath) { this.retries = 0; void this.connect(); }
     this.publish();
   }
+  private async confirmProjectCommand(receipt: DurableProjectState): Promise<boolean> {
+    if (this.stopped) return false;
+    if (!validateDurableProjectState(receipt)) throw Error('Invalid durable project state.');
+    const latest = await this.http<DurableProjectState>('/api/durable-project');
+    if (this.stopped) return false;
+    if (latest.durableProject?.id !== receipt.durableProject?.id) {
+      this.reconnect();
+      throw Error('PROJECT_STATE_CHANGED: Projekt zmienił się przed potwierdzeniem operacji.');
+    }
+    this.installDurableSelection(latest);
+    return true;
+  }
+  private async adoptAlreadyOpenProject(projectFile: string | undefined, stillEmpty: () => boolean): Promise<boolean> {
+    const latest = await this.http<DurableProjectState>('/api/durable-project');
+    const selected = latest.durableProject;
+    if (!stillEmpty() || !isLocale(latest.locale) || !selected || selected.projectFile !== projectFile) return false;
+    this.installDurableSelection(latest);
+    return true;
+  }
   private async projectCommand(action:'create'|'open'|'close',extra:object={}):Promise<boolean> {
     if(this.projectCommandPending || this.openingProject)return false;
     this.projectCommandPending=true;
@@ -1420,16 +1439,7 @@ export class LiveBackend {
       // Reopening an exercise can recover retained runtime runs before returning its receipt.
       const receipt = await this.http<DurableProjectState>('/api/durable-project/'+action,'POST',this.durableBody(extra),
         true,undefined,action==='open'?durableProjectOpenTimeoutMs:undefined);
-      if (this.stopped) return false;
-      if (!validateDurableProjectState(receipt)) throw Error('Invalid durable project state.');
-      const latest = await this.http<DurableProjectState>('/api/durable-project');
-      if (this.stopped) return false;
-      if (latest.durableProject?.id !== receipt.durableProject?.id) {
-        this.reconnect();
-        throw Error('PROJECT_STATE_CHANGED: Projekt zmienił się przed potwierdzeniem operacji.');
-      }
-      this.installDurableSelection(latest);
-      return true;
+      return await this.confirmProjectCommand(receipt);
     } catch(error) {
       if (this.stopped) return false;
       // Another tab can open the selected project while this tab still shows the
@@ -1438,13 +1448,7 @@ export class LiveBackend {
       if(action==='open' && error instanceof HttpRejectedError && error.status===409 &&
         error.code==='PROJECT_STATE_CHANGED' && emptySelection()) {
         try {
-          const latest=await this.http<DurableProjectState>('/api/durable-project');
-          const selected=latest.durableProject;
-          if(emptySelection() &&
-            isLocale(latest.locale) && selected && selected.projectFile===(extra as {projectFile?:string}).projectFile) {
-            this.installDurableSelection(latest);
-            return true;
-          }
+          if (await this.adoptAlreadyOpenProject((extra as {projectFile?: string}).projectFile, emptySelection)) return true;
         } catch { /* Keep the original rejection when authoritative readback fails. */ }
         if (!emptySelection()) return false;
       }
