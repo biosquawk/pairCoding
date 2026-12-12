@@ -12,6 +12,31 @@ async function until(condition: () => boolean, label: string) {
   const end = Date.now() + 6000;
   while (!condition()) { if (Date.now() >= end) throw new Error(`Timeout: ${label}`); await new Promise(r => setTimeout(r, 20)); }
 }
+test('REAL reconnect refreshes a bootstrap token after the local server restarts', {timeout: 15000}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paircoach-local-token-'));
+  fs.writeFileSync(path.join(root, 'challenge.md'), '# Local token recovery\n');
+  fs.writeFileSync(path.join(root, 'solution.ts'), 'const value = 0;\n');
+  const options = {rootPath:root,devBootstrap:true,enableCoach:false,enableExecution:false};
+  let app = createPairCoachServer({...options,port:0});
+  const port = await app.listen();
+  const client = new LiveBackend({baseUrl:`http://127.0.0.1:${port}`});
+  t.after(async () => { client.close(); await app.close(); fs.rmSync(root,{recursive:true,force:true}); });
+  await client.connect();
+  await until(() => !client.getState().isOffline, 'initial authorized session');
+  const initialToken = client.getAuthToken();
+  assert.ok(initialToken);
+
+  await app.close();
+  app = createPairCoachServer({...options,port});
+  await app.listen();
+  await until(() => !client.getState().isOffline && client.getAuthToken() !== initialToken,
+    'automatic reconnect uses replacement bootstrap token');
+  await client.selectFile('solution.ts');
+  client.saveFileContent('solution.ts', 'const value = 1;\n');
+  await until(() => client.getState().pendingPaths.length === 0, 'save acknowledged by restarted server');
+  assert.equal(fs.readFileSync(path.join(root, 'solution.ts'), 'utf8'),'const value = 1;\n');
+});
+
 test('REAL HTTP/WS GATE001 client bootstrap, HELLO, CODE_CHANGED, disk/ACK, external conflict, veto and reconnect', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2-client-real-'));
   const root = path.join(dir, 'workspace'); fs.mkdirSync(root);

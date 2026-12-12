@@ -58,6 +58,19 @@ test('REST auth, HELLO auth and mapper/task cache follow wire contract', async t
   assert.equal(f.client.getState().chatEntries[0].message, 'Real shape');
   assert.equal(f.client.getState().projectSettings.aiConsent, false);
 });
+test('a rejected launcher token does not request new credentials through development bootstrap', async t => {
+  const paths: string[] = [];
+  const client = new LiveBackend({token:'launcher-fixture-token',baseUrl:'http://127.0.0.1:54321',
+    fetch: async url => {
+      paths.push(new URL(String(url)).pathname);
+      return Response.json({code:'UNAUTHORIZED',message:'Rejected token'},{status:401});
+    }});
+  t.after(() => client.close());
+  await client.connect();
+  assert.deepEqual(paths,['/api/durable-project']);
+  assert.equal(client.getAuthToken(),'launcher-fixture-token');
+  assert.equal(client.getState().isOffline,true);
+});
 test('TEST004 throttle sends within 150ms during continuous typing; one flight until ACK then current base', async t => {
   const f = await fixture(); t.after(() => f.client.close());
   const draftKey = 'paircoach:draft:v3:http://127.0.0.1:54321:legacy:fixture-root';

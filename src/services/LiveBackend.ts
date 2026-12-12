@@ -146,6 +146,7 @@ export class LiveBackend {
   private session: Wire.Session | null = null;
   private ws: Socket | null = null;
   private token: string | null;
+  private readonly bootstrapsLocalAuth: boolean;
   private baseUrl: string;
   private fetcher: typeof fetch;
   private socketFactory: (url: string) => Socket;
@@ -397,6 +398,7 @@ export class LiveBackend {
   constructor(options: LiveOptions = {}) {
     this.baseUrl = (options.baseUrl ?? 'http://127.0.0.1:8080').replace(/\/$/, '');
     this.token = options.token ?? null;
+    this.bootstrapsLocalAuth = !this.token;
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.socketFactory = options.socket ?? (url => new WebSocket(url, tokenUsageSocketProtocol));
     this.storage = options.storage;
@@ -504,13 +506,30 @@ export class LiveBackend {
     this.ws.send(JSON.stringify({ protocolVersion: '3.0', messageId, sessionId: this.session.sessionId, clientId: this.clientId, type, payload }));
     return messageId;
   }
+  private async bootstrapLocalToken(): Promise<void> {
+    this.token = null;
+    const { token } = await this.http<{ token: string }>('/dev/bootstrap', 'GET', undefined, false);
+    if (!token) throw new Error('Brak tokenu lokalnego serwera. Otwórz URL launchera lub uruchom backend.');
+    this.token = token;
+  }
+
+  private async readConnectionMetadata(): Promise<DurableProjectState> {
+    const hadToken = this.token !== null;
+    if (!this.token) await this.bootstrapLocalToken();
+    try { return await this.http<DurableProjectState>('/api/durable-project'); }
+    catch (error) {
+      if (!hadToken || !this.bootstrapsLocalAuth || !(error instanceof HttpRejectedError) || error.status !== 401) throw error;
+      // Only a token obtained from this server's bootstrap may be replaced automatically.
+      await this.bootstrapLocalToken();
+      return this.http<DurableProjectState>('/api/durable-project');
+    }
+  }
+
   async connect() {
     if (this.connecting || this.stopped) return;
     this.connecting = true;
     try {
-      if (!this.token) this.token = (await this.http<{ token: string }>('/dev/bootstrap', 'GET', undefined, false)).token;
-      if (!this.token) throw new Error('Brak tokenu lokalnego serwera. Otwórz URL launchera lub uruchom backend.');
-      const metadata=await this.http<DurableProjectState>('/api/durable-project');
+      const metadata = await this.readConnectionMetadata();
       if(!isLocale(metadata.locale))throw Error('INVALID_LOCALE');
       this.shellAuthenticated=true;
       if(this.localeSwitching && !this.localeRequestPending) {this.acceptDurableState(metadata);this.localeSwitching=false;}

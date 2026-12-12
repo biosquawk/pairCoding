@@ -55,6 +55,7 @@ export const boundedFiles = [
   'tests/client/live-receive-contract.test.ts',
   'tests/client/open-folder.test.ts',
   'tests/client/proposal-sync-reconciliation.test.ts',
+  'tests/client/real.test.ts',
   'tests/client/report-history-p2.test.ts',
   'tests/client/selection-publication-p2-2.test.ts',
   'tests/client/simulator.test.ts',
