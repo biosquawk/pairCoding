@@ -74,6 +74,26 @@ test('explicit 409/400/401 rejection, including unreadable rejection body, is no
   }
 });
 
+test('a session replacement during save confirmation cannot retarget Finish', async t => {
+  const f = await fixture(async () => Response.json({ ...readyReport(), sessionId: 'replacement' }));
+  t.after(() => f.client.close());
+  let release!: () => void;
+  const flush = t.mock.method(f.client, 'flushAll', () => new Promise<void>(resolve => { release = resolve; }));
+  const finishing = f.client.finishSession('COMPLETED');
+  f.sockets.at(-1).close();
+  f.bundle.project.sessionId = f.bundle.session.sessionId = 'replacement';
+  await f.connect();
+  assert.equal(f.client.getState().isOffline, false);
+  release();
+  await finishing;
+  assert.deepEqual(f.posts(), []);
+  assert.match(f.client.getState().connectionError!, /Sesja zmieniła się/);
+  flush.mock.restore();
+  await f.client.finishSession('COMPLETED');
+  assert.equal(f.posts().length, 1);
+  assert.equal(f.posts()[0].body.sessionId, 'replacement');
+});
+
 test('network UNKNOWN never clears independent error or foreign-session history; no replay after reconnect', async t => {
   const post = async () => { throw new TypeError('socket lost'); };
   const f = await fixture(post); t.after(() => f.client.close()); await f.client.finishSession('COMPLETED');

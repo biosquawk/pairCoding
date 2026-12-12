@@ -1289,7 +1289,7 @@ export class LiveBackend {
     this.saves.forEach((_, path) => this.flushFile(path));
     const end = Date.now() + 5000;
     while (this.saves.size) {
-      if (!stillCurrent()) throw new Error('Projekt, sesja lub plik uległy zmianie. Pytanie nie zostało wysłane.');
+      if (!stillCurrent()) throw new Error('Projekt, sesja lub plik uległy zmianie. Operacja nie została wysłana.');
       if (!this.synced || this.savesHasConflict()) throw new Error('Nie można zakończyć: niezapisany draft lub konflikt. Zachowaj pracę i rozstrzygnij konflikt.');
       if (Date.now() >= end) throw new Error('Brak ACK zapisu. Nie zakończono sesji; draft zachowany.');
       await new Promise(resolve => setTimeout(resolve, 20));
@@ -1793,12 +1793,18 @@ export class LiveBackend {
   }
   async finishSession(reason: EndReason) {
     // A second click is NOT permission to repeat an unresolved HTTP mutation.
-    if (this.finishStarting || this.finishAttempt || this.stopped || this.session?.lifecycle === 'FINISHED') return;
+    const finished = () => this.session?.lifecycle === 'FINISHED';
+    if (this.finishStarting || this.finishAttempt || this.stopped || finished()) return;
+    const scope = this.getReportHistoryScope();
+    const current = () => scope !== null && scope === this.getReportHistoryScope();
     this.finishStarting = true;
     let attempt: FinishAttempt | null = null;
     try {
-      await this.flushAll();
+      if (!scope) throw new Error('Połącz z sesją przed zakończeniem ćwiczenia.');
+      await this.flushAll(current);
       if (this.stopped) return;
+      if (!current()) throw new Error('Sesja zmieniła się przed zakończeniem ćwiczenia.');
+      if (finished()) return;
       const body = this.commandBody({ reason, expectedWorkspaceVersion: this.state.workspaceVersion });
       attempt = { ...body, reason, expectedWorkspaceVersion: this.state.workspaceVersion,
         unknown: false, replaced: false, notice: null,
