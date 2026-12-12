@@ -134,6 +134,9 @@ test('Codex receives locale, project memory, history and the current chat or edi
   assert.match(commentInput.applicationTurnRules, /jawnie wybrał POLSKI/);
   assert.match(commentInput.applicationTurnRules, /memoryNote/);
   assert.match(commentInput.applicationTurnRules, /samą treścią jednego krótkiego/);
+  assert.match(commentInput.applicationTurnRules, /prośbę z pola request\.text/);
+  assert.match(commentInput.applicationTurnRules, /Zachowaj dokładną treść/);
+  assert.equal(commentInput.request.text,'Dodaj komentarz');
   assert.doesNotMatch(commentInput.applicationTurnRules, /Jawna prośba o edycję/);
   assert.deepEqual(commentInput.durableProject, project);
   await fakeProcess.provider.decide({ ...context, locale:'en', editorRequest:{
