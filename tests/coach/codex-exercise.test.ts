@@ -226,6 +226,28 @@ test('Maven failure context retains the test diagnostic and task frame ahead of 
   assert.equal(projectCoachRunFacts({...failed, outputTail: otherRunner}, redactSecrets).outputTail, otherRunner);
 });
 
+test('a Maven assertion failure leaves unrelated pre-test build output out of the model context', () => {
+  const taskFailure = '[ERROR] ArrayProcessorTest.qaOneBasedRemoval:21 expected: <[-1, -2]> but was: <[-1, -3]>';
+  const outputTail = [
+    '[INFO] Scanning for projects...',
+    'java.lang.UnsatisfiedLinkError: Jansi failed to load; plain output available',
+    '[INFO] Compiling 1 source file with javac [debug release 11] to target/classes',
+    '[INFO]  T E S T S',
+    '[INFO] Running demo.ArrayProcessorTest',
+    taskFailure,
+    '[INFO] BUILD FAILURE',
+    '[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.',
+  ].join('\n');
+  const facts = projectCoachRunFacts({...failed, outputTail}, redactSecrets);
+  assert.ok(facts.outputTail?.includes(taskFailure));
+  assert.doesNotMatch(facts.outputTail!, /Jansi|Compiling|Scanning/);
+  assert.match(facts.outputTail!, /Running demo\.ArrayProcessorTest/);
+
+  const compiler = {...failed, mode:'RUN_MAIN' as const,
+    outputTail:'[ERROR] /workspace/src/demo/Main.java:[5,9] cannot find symbol\n[INFO] BUILD FAILURE'};
+  assert.match(projectCoachRunFacts(compiler, redactSecrets).outputTail!, /Main\.java:\[5,9\] cannot find symbol/);
+});
+
 test('a resumed exercise sends edits to previously seen inactive files and keeps omitted files in its checkpoint', () => {
   const first = exerciseTurn({ ...context, lastRun: failed });
   const testFile = 'tests/test_main.py';
