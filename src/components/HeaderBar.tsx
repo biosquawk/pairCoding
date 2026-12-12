@@ -39,6 +39,23 @@ import {
   Moon,
 } from 'lucide-react';
 
+const watchingColor = 'bg-emerald-950 text-emerald-400 border-emerald-800';
+const mutedColor = 'bg-zinc-800 text-zinc-400 border-zinc-700';
+const coachModeBadges = {
+  ACTIVE_WATCHING: { label: 'Obserwuje', color: watchingColor },
+  INTERVENING: { label: 'Pokazuje w kodzie', color: 'bg-blue-950 text-blue-300 border-blue-600 animate-pulse' },
+  COOLDOWN_AFTER_VETO: { label: 'Wstrzymany po wecie', color: 'bg-amber-950 text-amber-300 border-amber-800' },
+  MUTED_WINDOW_HIDDEN: { label: 'Wyciszony (okno ukryte)', color: mutedColor },
+  MUTED_MANUAL: { label: 'Wyciszony ręcznie', color: mutedColor },
+  UNAVAILABLE: { label: 'Niedostępny', color: 'bg-zinc-900 text-zinc-500 border-zinc-800' },
+} satisfies Record<CoachMode, {label: string; color: string}>;
+
+function getCoachModeBadge(mode: CoachMode, status: AiStatus, timer: SessionStatus, context?: CoachStatusContext) {
+  const ready = mode === 'UNAVAILABLE' && status === 'READY' && timer === 'STOPPED' && context?.lifecycle !== 'FINISHED';
+  const badge = ready ? { label: 'Gotowy', color: watchingColor } : coachModeBadges[mode];
+  return { label: t(badge.label), color: badge.color };
+}
+
 interface HeaderBarProps {
   /** Presentation only: an empty durable workspace has no source save to confirm. */
   emptyWorkspaceLabel?: string;
@@ -117,29 +134,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const isProcessRunning = ['RUNNING','QUEUED','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(executionStatus);
   const isOvertime = sessionStatus === 'OVERTIME';
 
-  // Label for coachMode
-  const getCoachModeBadge = () => {
-    switch (coachMode) {
-      case 'ACTIVE_WATCHING':
-        return { label: t("Obserwuje"), color: 'bg-emerald-950 text-emerald-400 border-emerald-800' };
-      case 'INTERVENING':
-        return { label: t("Pokazuje w kodzie"), color: 'bg-blue-950 text-blue-300 border-blue-600 animate-pulse' };
-      case 'COOLDOWN_AFTER_VETO':
-        return { label: t("Wstrzymany po wecie"), color: 'bg-amber-950 text-amber-300 border-amber-800' };
-      case 'MUTED_WINDOW_HIDDEN':
-        return { label: t("Wyciszony (okno ukryte)"), color: 'bg-zinc-800 text-zinc-400 border-zinc-700' };
-      case 'MUTED_MANUAL':
-        return { label: t("Wyciszony ręcznie"), color: 'bg-zinc-800 text-zinc-400 border-zinc-700' };
-      case 'UNAVAILABLE':
-        if (aiStatus === 'READY' && sessionStatus === 'STOPPED' && coachStatusContext?.lifecycle !== 'FINISHED')
-          return { label: t("Gotowy"), color: 'bg-emerald-950 text-emerald-400 border-emerald-800' };
-        return { label: t("Niedostępny"), color: 'bg-zinc-900 text-zinc-500 border-zinc-800' };
-    }
-  };
-
   const details = coachStatusContext && coachStatusDetails(coachStatusContext, aiStatus, coachMode, sessionStatus);
   const visibleAiStatus = details?.off ? 'OFF' : aiStatus;
-  const coachBadge = details?.off ? { label: stateText('OFF'), color: 'bg-zinc-900 text-zinc-400 border-zinc-700' } : getCoachModeBadge();
+  const coachBadge = details?.off ? { label: stateText('OFF'), color: 'bg-zinc-900 text-zinc-400 border-zinc-700' }
+    : getCoachModeBadge(coachMode, aiStatus, sessionStatus, coachStatusContext);
 
   return (
     <header aria-label={t("Pasek menu")} className="app-menu shrink-0 border-b border-zinc-800 select-none text-zinc-200">

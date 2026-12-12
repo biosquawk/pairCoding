@@ -34,8 +34,8 @@ for (const locale of ['pl','en'] as const) {
       assert.doesNotMatch(visible,/\bPC\b/,'logo is not text on a background');
       assert.match(visible,locale==='pl'?/Ty/:/You/);
       assert.doesNotMatch(visible,/Piszesz Ty|You are writing/);
-      assert.match(visible,/AI: READY/);
-      assert.doesNotMatch(visible,/Gotowy \(READY\)|Ready \(READY\)/);
+      assert.match(visible,locale==='pl'?/Trener: Obserwuje/:/Coach: Observing/);
+      assert.match(visible,locale==='pl'?/AI: Gotowy \(READY\)/:/AI: Ready \(READY\)/);
       assert.match(visible,locale==='pl'?/Implementacja/:/Implementation/);
       assert.doesNotMatch(visible,/IMPLEMENTATION/);
       assert.match(html,locale==='pl'?/title="Tryb zadania: Implementacja \(IMPLEMENTATION\)"/:/title="Exercise mode: Implementation \(IMPLEMENTATION\)"/);
