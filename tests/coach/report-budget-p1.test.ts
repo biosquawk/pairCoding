@@ -17,3 +17,11 @@ test('report budget trims many short structural values by mutating the actual lo
   assert.ok(Buffer.byteLength(JSON.stringify(output),'utf8')<=256);
   assert.ok(output.events.length<facts.events.length);
 });
+
+test('report budget truncates a root string without breaking its JSON string shape', () => {
+  const output = fitReportPayload('🌿'.repeat(100), 28);
+  assert.equal(typeof output, 'string');
+  assert.ok(Buffer.byteLength(JSON.stringify(output), 'utf8') <= 28);
+  assert.ok(output.length > 1 && output.endsWith('…'));
+  assert.doesNotThrow(() => encodeURIComponent(output));
+});

@@ -59,43 +59,39 @@ export type ReportAIFacts = Pick<FrozenFacts, 'session'|'snapshot'|'chat'|'event
 
 /** Enforce the budget on the complete, final provider serialization (UTF-8 bytes). */
 export { REPORT_AI_BYTES };
-export function fitReportPayload<T>(value: T, budget = REPORT_AI_BYTES): T {
-  const result = structuredClone(value) as any;
-  const largest = (node: any, path: (string|number)[] = []): {path:(string|number)[];size:number;value:string}|null => {
-    let best: {path:(string|number)[];size:number;value:string}|null = null;
-    if (typeof node === 'string') return {path,size:Buffer.byteLength(node,'utf8'),value:node};
-    if (node && typeof node === 'object') for (const [key,item] of Object.entries(node)) {
-      const found=largest(item,[...path,Array.isArray(node)?Number(key):key]);
-      if (found && (!best || found.size>best.size)) best=found;
+function findReportTrimTargets(root: { value: unknown }) {
+  let text: { owner: Record<string, unknown>; key: string; value: string; bytes: number } | undefined;
+  let array: unknown[] | undefined;
+  function visit(owner: Record<string, unknown>, key: string): void {
+    const value = owner[key];
+    if (typeof value === 'string') {
+      const bytes = Buffer.byteLength(value, 'utf8');
+      if (bytes > (text?.bytes ?? 0)) text = { owner, key, value, bytes };
+      return;
     }
-    return best;
-  };
-  const parentAt=(path:(string|number)[])=>path.slice(0,-1).reduce((node,key)=>node[key],result);
-  const longestArray=(node:any,path:(string|number)[]=[]):{path:(string|number)[];size:number}|null=>{
-    let best:Array<{path:(string|number)[];size:number}>=[];
-    if(Array.isArray(node))best.push({path,size:node.length});
-    if(node&&typeof node==='object')for(const [key,item] of Object.entries(node)){
-      const found=longestArray(item,[...path,Array.isArray(node)?Number(key):key]);if(found)best.push(found);
-    }
-    return best.sort((a,b)=>b.size-a.size)[0]??null;
-  };
-  let encoded=JSON.stringify(result);
-  while (Buffer.byteLength(encoded,'utf8')>budget) {
-    const item=largest(result);
-    if (!item || item.size===0) {
-      const array=longestArray(result);
-      if(!array||array.size===0)throw new Error('REPORT_AI_BUDGET_UNSATISFIABLE');
-      const target=array.path.reduce((node,key)=>node[key],result);
-      target.pop();
-      encoded=JSON.stringify(result);continue;
-    }
-    const parent=parentAt(item.path), key=item.path.at(-1)!;
-    const points=Array.from(item.value); const keep=points.length>2?Math.floor(points.length/2):0;
-    // Halving a long multibyte string is deterministic and never splits a code point.
-    parent[key]=keep?points.slice(0,keep).join('')+'…':'';
-    encoded=JSON.stringify(result);
+    if (!value || typeof value !== 'object') return;
+    if (Array.isArray(value) && value.length > (array?.length ?? 0)) array = value;
+    for (const child of Object.keys(value)) visit(value as Record<string, unknown>, child);
   }
-  return result as T;
+  visit(root, 'value');
+  return { text, array };
+}
+
+export function fitReportPayload<T>(value: T, budget = REPORT_AI_BYTES): T {
+  const root = { value: structuredClone(value) };
+  while (Buffer.byteLength(JSON.stringify(root.value), 'utf8') > budget) {
+    const { text, array } = findReportTrimTargets(root);
+    if (!text) {
+      if (!array) throw new Error('REPORT_AI_BUDGET_UNSATISFIABLE');
+      array.pop();
+      continue;
+    }
+    const points = Array.from(text.value);
+    const keep = points.length > 2 ? Math.floor(points.length / 2) : 0;
+    // Halving a long multibyte string is deterministic and never splits a code point.
+    text.owner[text.key] = keep ? points.slice(0, keep).join('') + '…' : '';
+  }
+  return root.value;
 }
 export interface ServerOptions {
   learningPackPath?:string;
