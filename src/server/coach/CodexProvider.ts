@@ -425,45 +425,57 @@ export class CodexCoachProvider implements CoachProvider {
         });
         running.stdin.on('error',()=>stop('COACH_CODEX_STDIN_FAILED'));
         running.once('error',()=>{failure??='COACH_CODEX_START_FAILED';});
+
+        const recordTurnUsage = async (): Promise<NativeUsage | undefined> => {
+          const measured = await readInvocationUsage({ home: codexHome, threadId, resumeId, previousRollout, completed, stdoutUsage });
+          if (measured || completed) dispatched();
+          if (measured) {
+            recordUsage?.complete(measured);
+            audit?.measured({ ...measured, totalTokens: measured.inputTokens + measured.outputTokens,
+              cachedInputTokens: measured.cachedInputTokens ?? null });
+          } else if (completed) recordUsage?.complete();
+          return measured;
+        };
+
+        const saveNativeReply = () => {
+          if (!threadId) {
+            if (thread || native) throw new Error('COACH_CODEX_THREAD_MISSING');
+            return;
+          }
+          if (!native) return;
+          native.started(threadId, true, codexHome);
+          if (memoryNote) native.remember(memoryNote);
+        };
+
         const finish=async(code:number|null,exitSignal:NodeJS.Signals|null)=>{
           if(settled)return;
           if(pending)line(pending);
           settled=true;clearTimeout(timer);signal.removeEventListener('abort',abort);
           await kill;
           exitCode = code;
+          const hasCompleteAnswer = () => code === 0 && !exitSignal && !failure && completed &&
+            answers === 1 && !answerInvalid && !signal.aborted;
           try {
-            const measured = await readInvocationUsage({ home: codexHome, threadId, resumeId, previousRollout, completed, stdoutUsage });
-            if (measured || completed) dispatched();
-            if (measured) {
-              recordUsage?.complete(measured);
-              audit?.measured({ ...measured, totalTokens: measured.inputTokens + measured.outputTokens,
-                cachedInputTokens: measured.cachedInputTokens ?? null });
-            } else if (completed) recordUsage?.complete();
-            if (thread && threadId && completed && !failure && code === 0 && !exitSignal && answers === 1 && !answerInvalid && !signal.aborted) {
+            const measured = await recordTurnUsage();
+            if (thread && threadId && hasCompleteAnswer()) {
               thread.id = threadId;
               checkpoint?.(measured);
             }
           } catch {
             failure ??= 'COACH_CODEX_AUDIT_FAILED';
           }
-          if (failure || code !== 0 || exitSignal || !completed || answers !== 1 || answerInvalid || signal.aborted) {
+          if (!hasCompleteAnswer()) {
             recordUsage?.abort();
             auditCode = diagnostic ?? failure ?? (answerInvalid ? 'COACH_CODEX_INVALID_RESPONSE' : 'COACH_CODEX_INCOMPLETE');
             reject(new CodexFailure(auditCode, code ?? running.exitCode,
               !requestStarted && auditCode === 'COACH_CODEX_AUTH_REQUIRED' && !!credentialHome?.shouldRetryAuth(), requestStarted));
+            return;
           }
-          else {
-            try {
-              if (thread && !threadId) throw new Error('COACH_CODEX_THREAD_MISSING');
-              if (native) {
-                if (!threadId) throw new Error('COACH_CODEX_THREAD_MISSING');
-                native.started(threadId, true, codexHome);
-                if (memoryNote) native.remember(memoryNote);
-              }
-              resolve(answer);
-            } catch {
-              reject(new Error('COACH_MEMORY_SAVE_FAILED'));
-            }
+          try {
+            saveNativeReply();
+            resolve(answer);
+          } catch {
+            reject(new Error('COACH_MEMORY_SAVE_FAILED'));
           }
         };
         running.once('close',finish);
