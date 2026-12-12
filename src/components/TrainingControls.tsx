@@ -4,7 +4,7 @@ import type {PairCoachClient} from '../services/PairCoachClient';
 import type {ClientState} from '../services/liveTypes';
 import {t} from '../i18n';
 
-function trainingCoachStatus(state: ClientState, text: (pl: string, en: string) => string): string {
+function blockingTrainingStatus(state: ClientState, text: (pl: string, en: string) => string) {
   if (state.isOffline) return text('Brak połączenia z sesją.','Session disconnected.');
   if (state.coachSessionLifecycle === 'FINISHED')
     return t('Sesja została zakończona. Otwórz nowe ćwiczenie, aby skorzystać z trenera.', {}, state.locale);
@@ -12,12 +12,19 @@ function trainingCoachStatus(state: ClientState, text: (pl: string, en: string) 
   if (state.coachMode === 'MUTED_MANUAL') return text('Trener wyciszony ręcznie.','Coach manually muted.');
   if (state.aiStatus === 'FAILED') return coachFailureDetails(state.aiStatusReason,state.coachFailure,state.locale);
   if (state.aiStatus === 'OFF') return text('Trener AI wyłączony lub niedostępny.','AI coach disabled or unavailable.');
+}
+
+function trainingCoachStatus(state: ClientState, text: (pl: string, en: string) => string): string {
+  const blocked = blockingTrainingStatus(state, text);
+  if (blocked) return blocked;
   if (state.coachMode === 'COOLDOWN_AFTER_VETO') return text('Trener wstrzymany po wecie. Ręczna edycja pozostaje dostępna.','Coach paused after veto. Manual editing remains available.');
   if (state.windowPresence === 'HIDDEN') return text('Trener czeka na widoczne okno treningu.','The coach is waiting for the training window to become visible.');
+  if (state.coachMode === 'INTERVENING')
+    return t('Trener pokazuje zmianę w edytorze. Poczekaj lub przerwij trenerowi, aby przejąć pisanie.', {}, state.locale);
   if (state.aiStatus === 'THINKING') return text('Trener analizuje… (THINKING)','Coach is analyzing… (THINKING)');
   if (state.sessionStatus === 'PAUSED') return text('Zegar wstrzymany. Trener odpowiada na jawne prośby.','Timer paused. The coach still answers explicit requests.');
   if (state.sessionStatus === 'STOPPED') return t('Zegar stoi. Trener odpowiada na jawne prośby w czacie i edytorze.', {}, state.locale);
-  if (state.coachMode === 'ACTIVE_WATCHING' || state.coachMode === 'INTERVENING')
+  if (state.coachMode === 'ACTIVE_WATCHING')
     return text('Trener aktywny — reaguje zgodnie z polityką; nie analizuje każdego znaku.','Coach active — reacts according to policy, not on every keystroke.');
   return text('Trener oczekuje na rozpoczęcie treningu.','Coach is waiting for training to start.');
 }
@@ -39,7 +46,8 @@ export function TrainingControls({client,state,onSettings,showDetails=true}:{cli
     state.aiStatus==='FAILED'?text('Dostawca AI: FAILED','AI provider: FAILED'):text('Dostawca AI: OFF','AI provider: OFF');
   // Keep actionable states/errors in Task; policy/provider detail belongs to Chat.
   const muted=!finished&&state.coachMode==='MUTED_MANUAL';
-  const showStatus=showDetails||finished||state.isOffline||!state.projectSettings.aiConsent||paused||muted||state.aiStatus==='FAILED'||state.aiStatus==='OFF';
+  const showStatus=showDetails||finished||state.isOffline||!state.projectSettings.aiConsent||paused||muted||
+    state.coachMode==='INTERVENING'||state.aiStatus==='FAILED'||state.aiStatus==='OFF';
   if(!showStatus&&!paused&&!stopped&&state.projectSettings.aiConsent&&state.runtime?.pending!=='RUN'&&!notice)return null;
   return <section aria-label={text('Trening i trener','Training and coach')} className="p-2 border-b border-zinc-700 text-xs space-y-2 shrink-0">
     {showStatus&&<p role="status" className="whitespace-pre-line break-words">{trainingCoachStatus(state,text)}</p>}

@@ -70,6 +70,16 @@ test('the stopped clock permits explicit requests until the session actually fin
   assert.doesNotMatch(finished,/Rozpocznij trening|Wznów trening|Trener AI wyłączony/);
 });
 
+test('coach edit progress remains visible in Task and Chat with the timer stopped',()=>{
+  const coaching = {sessionStatus:'STOPPED',coachMode:'INTERVENING',writeOwner:'COACH'} as const;
+  for (const showDetails of [false,true]) {
+    const html = markup(coaching,showDetails);
+    assert.match(html,/Trener pokazuje zmianę w edytorze/);
+    assert.doesNotMatch(html,/Zegar stoi\. Trener odpowiada/);
+    assert.match(html,/<button[^>]*disabled=""[^>]*>Rozpocznij trening/);
+  }
+});
+
 test('sidebar drag and window resize share the CSS viewport cap and leave room for the editor',()=>{
   const app=readFileSync('src/App.tsx','utf8');
   const constant=app.match(/const SIDEBAR_MAX_VIEWPORT_PERCENT = \d+;/)?.[0];
