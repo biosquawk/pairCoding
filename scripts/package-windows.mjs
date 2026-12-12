@@ -253,8 +253,7 @@ function archivePathspecs(entries, selected) {
   return topFiles;
 }
 
-export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
-  if (args.length === 1 && args[0] === '--help') return help;
+function parseArguments(args) {
   let commit, output, mode;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -264,6 +263,10 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
     else throw new Error('Niepoprawne/powtórzone argumenty. Użyj --help.');
   }
   if (!/^[a-f0-9]{40}$/.test(commit ?? '') || !mode) throw new Error('Podaj pełny commit40SHA i dokładnie jeden tryb; użyj --help.');
+  return { commit, mode, output };
+}
+
+function verifyPackageRevision(directory, commit) {
   const root = text(git(directory, ['rev-parse', '--show-toplevel']));
   if (text(git(root, ['rev-parse', `${commit}^{commit}`])) !== commit) throw new Error('Niezgodna rewizja.');
   // Git checkout may convert LF to CRLF. Ignore only CR immediately before LF;
@@ -272,12 +275,19 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
   if (!checkoutEol(fs.readFileSync(scriptPath)).equals(checkoutEol(git(root, ['show', `${commit}:scripts/package-windows.mjs`])))) {
     throw new Error('Skrypt musi być zgodny ze wskazanym commitem (dopuszczalne wyłącznie LF/CRLF).');
   }
-  const entries = git(root, ['ls-tree', '-r', '-t', '-l', '-z', commit]).toString('utf8').split('\0').filter(Boolean).map(row => {
+  return root;
+}
+
+function readGitTree(root, commit) {
+  const tree = git(root, ['ls-tree', '-r', '-t', '-l', '-z', commit]);
+  return tree.toString('utf8').split('\0').filter(Boolean).map(row => {
     const match = /^(\d+) (\w+) ([a-f0-9]+) +(-|\d+)\t([\s\S]+)$/.exec(row);
     if (!match) throw new Error('Nierozpoznany wpis git tree.');
     return { mode:match[1], type:match[2], oid:match[3], bytes:Number(match[4]), path:match[5] };
   });
-  const selected = entries.filter(e => e.type !== 'tree' && allowed(e.path)).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+function validateSourceSelection(selected) {
   const portablePaths = new Map();
   for (const e of selected) {
     if (!['100644', '100755'].includes(e.mode) || e.type !== 'blob' || !Number.isSafeInteger(e.bytes) ||
@@ -295,12 +305,12 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
   if (runtimeTestImporters.some(name => paths.has(name)) && !paths.has(runtimeTestSupport)) {
     throw new Error(`Missing test support: ${runtimeTestSupport}`);
   }
-  const pkg = JSON.parse(git(root, ['show', `${commit}:package.json`]).toString('utf8'));
-  const commands = commandClosure(pkg, paths);
+  return paths;
+}
+
+function archivePlan(commit, commands, files) {
   const packageId = `paircoach-v3-mvp2-${commit}`;
-  if (mode === 'list') return selected.map(e => e.path).join('\n') + '\n';
-  const files = readManifestFiles(root, selected);
-  const plan = { status: 'MVP2_SOURCE_RUNTIME_ACCEPTANCE_SEPARATE', packageId, sourceCommit: commit,
+  return { status: 'MVP2_SOURCE_RUNTIME_ACCEPTANCE_SEPARATE', packageId, sourceCommit: commit,
     releaseScope: 'MVP2/polyglot source candidate: snapshot/recovery/run/report and runtime inputs; no image/cache readiness implied; packaging does not establish Windows, GUI, recovery or final acceptance',
     sourceVerification: {
       policy: 'paircoach-source-v1', archiveBytes: 'EXACT_MANIFEST_BYTES',
@@ -313,7 +323,9 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
       ], execution: 'NOT_RUN_BY_PACKAGER',
     },
     format: 'git-archive-zip', prefix: `${packageId}/`, commands, files };
-  if (mode === 'dry-run') return JSON.stringify(plan, null, 2) + '\n';
+}
+
+function outputDirectory(root, output) {
   const destination = path.resolve(output);
   // All inputs come from git blobs, never the working tree or runtime directories.
   // Existing parent required; resolve its links to prevent an output alias inside the repo.
@@ -322,10 +334,16 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
   const realRoot = fs.realpathSync(root);
   if (target === realRoot || target.startsWith(realRoot + path.sep)) throw new Error('Wynik musi być poza repo.');
   if (fs.existsSync(target)) throw new Error('Katalog wyniku już istnieje; nie nadpisano. Odczytaj i uzgodnij poprzedni wynik.');
-  const archive = git(root, ['-c', 'core.attributesFile=', '-c', 'core.autocrlf=false', 'archive', '--format=zip', '-0', `--prefix=${plan.prefix}`, commit, '--', ...archivePathspecs(entries, selected)]);
-  verifyArchive(archive, plan.prefix, files);
+  return target;
+}
+
+function writeArchive(root, target, plan, pathspecs) {
+  const { packageId, sourceCommit, prefix, files } = plan;
+  const archive = git(root, ['-c', 'core.attributesFile=', '-c', 'core.autocrlf=false', 'archive', '--format=zip', '-0', `--prefix=${prefix}`, sourceCommit, '--', ...pathspecs]);
+  verifyArchive(archive, prefix, files);
   const archiveName = `${packageId}.zip`;
-  const manifest = { ...plan, archive: { name: archiveName, bytes: archive.length, sha256: sha256(archive) },
+  const archiveSha256 = sha256(archive);
+  const manifest = { ...plan, archive: { name: archiveName, bytes: archive.length, sha256: archiveSha256 },
     tools: { node: process.version, git: text(git(root, ['--version'])), platform: process.platform, arch: process.arch },
     exclusions: 'raw QA runtime/logs/trace/reports/artifacts, node_modules, dist, .git, .env*, keys, local workspaces/session data; tracked test sources/support included by allowlist',
     limitations: ['No build/install/start/deployment verification', 'No automatic secret-content detection; review tracked source before distribution', 'ZIP reproducibility requires same Git version; verify hashes on final candidate'] };
@@ -333,8 +351,23 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
   fs.mkdirSync(target); // exclusive, no automatic cleanup if a later write fails
   fs.writeFileSync(path.join(target, archiveName), archive, { flag: 'wx' });
   fs.writeFileSync(path.join(target, 'manifest.json'), manifestBytes, { flag: 'wx' });
-  fs.writeFileSync(path.join(target, 'SHA256SUMS'), `${sha256(archive)}  ${archiveName}\n${sha256(manifestBytes)}  manifest.json\n`, { flag: 'wx' });
-  return JSON.stringify({ status: manifest.status, output: target, packageId, sourceCommit: commit, archiveSha256: manifest.archive.sha256 }) + '\n';
+  fs.writeFileSync(path.join(target, 'SHA256SUMS'), `${archiveSha256}  ${archiveName}\n${sha256(manifestBytes)}  manifest.json\n`, { flag: 'wx' });
+  return JSON.stringify({ status: manifest.status, output: target, packageId, sourceCommit, archiveSha256 }) + '\n';
+}
+
+export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
+  if (args.length === 1 && args[0] === '--help') return help;
+  const { commit, mode, output } = parseArguments(args);
+  const root = verifyPackageRevision(directory, commit);
+  const entries = readGitTree(root, commit);
+  const selected = entries.filter(e => e.type !== 'tree' && allowed(e.path)).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  const paths = validateSourceSelection(selected);
+  const pkg = JSON.parse(git(root, ['show', `${commit}:package.json`]).toString('utf8'));
+  const commands = commandClosure(pkg, paths);
+  if (mode === 'list') return selected.map(e => e.path).join('\n') + '\n';
+  const plan = archivePlan(commit, commands, readManifestFiles(root, selected));
+  if (mode === 'dry-run') return JSON.stringify(plan, null, 2) + '\n';
+  return writeArchive(root, outputDirectory(root, output), plan, archivePathspecs(entries, selected));
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
   try { process.stdout.write(runPackageWindows(process.argv.slice(2))); }
