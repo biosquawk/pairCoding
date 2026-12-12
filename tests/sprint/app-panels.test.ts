@@ -44,6 +44,7 @@ test('App keeps one current sprint and Next action across repeated task/environm
       projectFile:'/fixture/project.paircoding.json',exercisePath:'/fixture/'+ids[0],
       workspace:{openTabs:[],activePath:null,sidebarTab:'task',bottomTab:'console'},sprint:view().sprint}};
     const listeners=new Set(),actions=[],messages=[];
+    let settingsGate, resolveSettings;
     const notify=()=>{for(const listener of listeners)listener(state);};
     const publish=()=>{state={...state,durableProject:{...state.durableProject,
       exercisePath:'/fixture/'+ids[taskIndex],sprint:view().sprint,workspace:{...state.durableProject.workspace,sidebarTab:'files'}}};for(const listener of listeners)listener(state);};
@@ -53,7 +54,9 @@ test('App keeps one current sprint and Next action across repeated task/environm
         if(smallView){if(kind!=='example')throw Error('Only one controlled example is allowed');exampleCalls++;return view();}
         actions.push(kind+':'+ids[taskIndex]);
         taskIndex=(taskIndex+1)%ids.length;publish();return view();},
-      updateProjectSettings:async settings=>{state={...state,projectSettings:settings,workspaceVersion:state.workspaceVersion+1};notify();return true;},
+      updateProjectSettings:async settings=>{
+        await settingsGate;
+        state={...state,projectSettings:settings,workspaceVersion:state.workspaceVersion+1};notify();return true;},
       selectFile:path=>{state={...state,activePath:path};notify();},
       sendChatMessage:async message=>{messages.push(message);return true;},
       saveProjectWorkspace:async()=>true,sendWindowState:()=>{},getEditorLanguageBinding:()=>null,getReportHistoryScope:()=>null};
@@ -96,6 +99,8 @@ test('App keeps one current sprint and Next action across repeated task/environm
       connection:(isOffline,aiConsent)=>{
         state={...state,isOffline,projectSettings:{...state.projectSettings,aiConsent}};notify();
       },
+      holdSettings:()=>{settingsGate=new Promise(resolve=>{resolveSettings=resolve;});},
+      confirmSettings:()=>{resolveSettings();settingsGate=undefined;},
       unread:()=>{state={...state,chatEntries:[{id:'automatic',sender:'COACH',message:'Fixture automatic hint',timestamp:0}]};notify();},
       state:()=>({activePath:state.activePath,files:state.files.map(f=>f.path),aiConsent:state.projectSettings.aiConsent,
         workspaceVersion:state.workspaceVersion,messages:[...messages]}),
@@ -232,7 +237,15 @@ test('App keeps one current sprint and Next action across repeated task/environm
   await page.evaluate(()=>(window as any).__appPanels.connection(false,false));
   await settingsButton.click();
   await consent.check();
+  await page.evaluate(()=>(window as any).__appPanels.holdSettings());
   await dialog.getByRole('button',{name:'Zapisz Ustawienia',exact:true}).click();
+  await expect(dialog).toHaveAttribute('aria-busy','true');
+  await expect(dialog.getByRole('button',{name:'Zamknij ustawienia',exact:true})).toBeDisabled();
+  await expect(dialog.getByRole('button',{name:'Anuluj',exact:true})).toBeDisabled();
+  await expect(dialog.getByLabel('Ścieżka pliku zadania:',{exact:true})).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await page.evaluate(()=>(window as any).__appPanels.confirmSettings());
   await expect(dialog).toHaveCount(0);
   const saved=await page.evaluate(()=>(window as any).__appPanels.state());
   assert.equal(saved.aiConsent,true);

@@ -48,7 +48,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     if (!isOpen) return;
     const previous = document.activeElement as HTMLElement | null;
     const dialog = dialogRef.current;
-    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>('button, input, textarea, select, [tabindex="0"]') ?? []).filter(el => !el.hasAttribute('disabled') && el.getClientRects().length > 0);
+    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>('button, input, textarea, select, [tabindex="0"]') ?? []).filter(el => !el.matches(':disabled') && el.getClientRects().length > 0);
     focusable()[0]?.focus();
     const keys = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { event.preventDefault(); if(!dialog?.getAttribute('aria-busy') || dialog.getAttribute('aria-busy')==='false')onClose(); }
@@ -84,10 +84,12 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   }, [isOpen, connected, settings, settingsVersion, openingVersion]);
 
   if (!isOpen) return null;
+  const busy = saving || opening;
+  const canSubmit = connected && canSave && openingVersion === settingsVersion && !busy;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault(); setSettingsError('');
-    if(saving || !connected || !canSave || openingVersion!==settingsVersion) {setSettingsError(t("Sesja, uprawnienia lub wersja zmieniły się. Zachowano formularz."));return;}
+    if (!canSubmit) { setSettingsError(t("Sesja, uprawnienia lub wersja zmieniły się. Zachowano formularz.")); return; }
     try {
       const wireRunProfiles = onOpenRuntimeSettings ? settings.wireRunProfiles : parseRunProfiles(profilesJson);
       const contextPatterns = parseContextPatterns(patternsJson);
@@ -101,20 +103,21 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4 select-none">
-      <div ref={dialogRef} aria-busy={saving} role="dialog" aria-modal="true" aria-label={t("Ustawienia Projektu i Trenera AI")} className="bg-zinc-900 border border-zinc-800 rounded-xl max-w-lg max-h-[90vh] overflow-y-auto w-full shadow-2xl p-5 text-zinc-200">
+      <div ref={dialogRef} aria-busy={busy} role="dialog" aria-modal="true" aria-label={t("Ustawienia Projektu i Trenera AI")} className="bg-zinc-900 border border-zinc-800 rounded-xl max-w-lg max-h-[90vh] overflow-y-auto w-full shadow-2xl p-5 text-zinc-200">
         <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
           <div className="flex items-center gap-2 font-bold text-sm text-zinc-100">
             <Settings className="w-4 h-4 text-blue-400" />
             <span>{t("Ustawienia Projektu i Trenera AI")}</span>
           </div>
-          <button aria-label={t("Zamknij ustawienia")} onClick={onClose} className="p-1 rounded hover:bg-zinc-800 text-zinc-400">
+          <button aria-label={t("Zamknij ustawienia")} disabled={busy} onClick={onClose} className="p-1 rounded hover:bg-zinc-800 text-zinc-400">
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {openingVersion === null ? <p className="py-4 text-xs" role="status">{t("Oczekiwanie na ustawienia z sesji…")}</p> :
-        <form onSubmit={handleSubmit} className="py-4 space-y-4 text-xs">
-          {onOpenProject && <fieldset disabled={opening || saving || !connected || !canSave || openingVersion!==settingsVersion} className="p-3 rounded bg-zinc-950 border border-zinc-800 space-y-2">
+        <form onSubmit={handleSubmit} className="py-4 text-xs">
+        <fieldset disabled={busy} className="min-w-0 space-y-4">
+          {onOpenProject && <fieldset disabled={!canSubmit} className="p-3 rounded bg-zinc-950 border border-zinc-800 space-y-2">
             <label htmlFor="project-folder" className="block font-semibold">{t("Lokalny folder zadania")}</label>
             <input id="project-folder" value={folderPath} onChange={event => setFolderPath(event.target.value)} className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1" placeholder="C:/Zadania/kata" />
             <p className="text-zinc-400">{t("Podaj ścieżkę folderu na komputerze serwera. W nowym ćwiczeniu AI jest domyślnie włączone. Przy zmianie folderu najpierw potwierdzimy zapis.")}</p>
@@ -138,7 +141,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                 type="checkbox"
                 checked={aiConsent}
                 aria-describedby="ai-consent-details"
-                disabled={saving || !connected || !canSave}
+                disabled={!connected || !canSave}
                 onChange={(e) => setAiConsent(e.target.checked)}
                 className="rounded bg-zinc-900 border-zinc-700 text-blue-600 focus:ring-0"
               />
@@ -280,12 +283,13 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
               {t("Anuluj")}{' '}</button>
             <button
               type="submit"
-              disabled={opening || saving || !connected || !canSave || openingVersion!==settingsVersion}
+              disabled={!canSubmit}
               className="px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-sm"
             >
               {saving ? t("Zapisywanie…") : t("Zapisz Ustawienia")}
             </button>
           </div>
+        </fieldset>
         </form>}
       </div>
     </div>
