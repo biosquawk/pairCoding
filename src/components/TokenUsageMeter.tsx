@@ -49,9 +49,11 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
     const show = (count: number | null) => count === null ? '—' : (lowerBound ? '≥ ' : '') + f.format(count);
     return show(fresh) + ' ' + t('świeże + wyjście', {}, locale) + ' · ' + show(cached) + ' ' + text('cache', 'cached');
   };
-  const inFlight = usage?.recent.find(call=>call.status === 'PENDING');
+  const inFlight = offline ? undefined : usage?.recent.find(call=>call.status === 'PENDING');
   const callLabel = (reason: TokenUsageReason) => text(...reasons[reason]);
-  const status = pending > 0 && inFlight ? text('W toku', 'In progress')+' · '+callLabel(inFlight.reason) : '';
+  const lastReading = offline && !!usage;
+  const status = lastReading ? text('Ostatni odczyt', 'Last reading') :
+    pending > 0 && inFlight ? text('W toku', 'In progress')+' · '+callLabel(inFlight.reason) : '';
   const unmeasured = missing ? format(missing)+' '+text('bez pomiaru', 'unmeasured') : '';
   function breakdown(counts: TokenCounts, uncached = freshInputFromCounts(counts)) {
     return text('Wejście', 'Input')+' '+format(counts.inputTokens)+' · '+text('z cache', 'cached')+' '+format(counts.cachedInputTokens)+
@@ -64,7 +66,8 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
       className="shrink-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs tabular-nums hover:border-zinc-400">
       <span className="hidden text-zinc-400 sm:inline">{label}</span><span className="text-zinc-400 sm:hidden">{text('Tokeny', 'Tokens')}</span>{' '}
       <strong className="hidden lg:inline">{caption(number)}</strong><strong className="lg:hidden">{caption(compact)}</strong>
-      {(status || unmeasured) && <span className="ml-1.5 hidden text-amber-300 sm:inline">{status || unmeasured}</span>}
+      {(status || unmeasured) && <span className={lastReading ? 'ml-1.5 text-amber-300' :
+        'ml-1.5 hidden text-amber-300 sm:inline'}>{status || unmeasured}</span>}
     </button>
     <section id={panel} popover="auto" aria-label={label}
       className="fixed top-12 right-3 bottom-auto left-auto m-0 w-96 max-w-[calc(100vw-1.5rem)] max-h-[75vh] overflow-y-auto whitespace-normal rounded-md border border-zinc-700 bg-zinc-950 p-3 text-xs text-zinc-100 shadow-xl">

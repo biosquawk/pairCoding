@@ -128,3 +128,22 @@ test('a token total without cache attribution shows only the verified lower boun
   assert.match(complete,/1,300 fresh \+ output · 200 cached/);
   assert.match(complete,/fresh input 800/);
 });
+
+test('the offline meter distinguishes the last received total from live usage', () => {
+  const startedAt = '2026-12-01T10:00:00Z';
+  const totals: TokenUsageTotals = { totalTokens: 110, inputTokens: 100, cachedInputTokens: 60,
+    outputTokens: 10, calls: 2, pending: 1, unmeasured: 0 };
+  const call: TokenUsageCall = { callId: 'pending', reason: 'EDITOR', provider: 'CODEX', model: 'gpt-6-luna',
+    startedAt, status: 'PENDING', counts: null };
+  const render = (offline: boolean) => renderToStaticMarkup(createElement(TokenUsageMeter, {
+    locale: 'en', exerciseOpen: true, offline, receivedAt: Date.parse(startedAt),
+    usage: { measurementId: 'measurement', revision: 3, startedAt, storageError: false,
+      session: totals, project: totals, recent: [call] },
+  })).split('</button>')[0];
+
+  assert.match(render(false), /aria-label="[^"]*In progress · Editor request"/);
+  const offline = render(true);
+  assert.match(offline, /aria-label="[^"]*50 fresh \+ output · ≥ 60 cached, Last reading"/);
+  assert.match(offline, />Last reading<\/span>/);
+  assert.doesNotMatch(offline, /In progress/);
+});
