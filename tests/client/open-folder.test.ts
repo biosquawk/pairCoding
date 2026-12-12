@@ -59,6 +59,37 @@ test('empty IDE defaults to the backend home despite an inherited Windows profil
   assert.equal((await response.json()).path,fs.realpathSync(os.homedir()));
 });
 
+test('a late folder listing from the empty IDE cannot replace the new project directory', {timeout:30000}, async t=>{
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-folder-scope-'));
+  const token=crypto.randomUUID();
+  const app=createPairCoachServer({token,port:0,enableCoach:false,enableExecution:false,runtimeEnvironment:{}});
+  const port=await app.listen();
+  let arrived!:()=>void, release!:()=>void, hold=true;
+  const responseReady=new Promise<void>(resolve=>{arrived=resolve;});
+  const resume=new Promise<void>(resolve=>{release=resolve;});
+  const client=new LiveBackend({baseUrl:`http://127.0.0.1:${port}`,token,fetch:async(url,options)=>{
+    const response=await fetch(url,options);
+    if(hold && new URL(String(url)).pathname==='/api/folders'){
+      hold=false;
+      assert.equal(response.status,200);
+      arrived();
+      await resume;
+    }
+    return response;
+  }});
+  t.after(async()=>{release();client.close();await app.close();fs.rmSync(base,{recursive:true,force:true});});
+  await client.connect();
+  assert.equal(client.getState().durableProject,null);
+  const listing=client.listFolders();
+  const obsolete=assert.rejects(listing,/Projekt zmienił się podczas wyboru folderu/);
+  await Promise.race([responseReady,listing]);
+  assert.equal(await client.createDurableProject(base,'Current'),true);
+  assert.equal(client.getState().durableProject?.exercisePath,null);
+  release();
+  await obsolete;
+  assert.equal((await client.listFolders()).path,base);
+});
+
 test('existing open/ACK path saves in the old folder before switching and preserves same-named files and failed opens', {timeout:30000}, async t=>{
   const base=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-folder-open-'));
   const a=path.join(base,'A'),b=path.join(base,'B');

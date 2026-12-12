@@ -1710,11 +1710,16 @@ export class LiveBackend {
       this.state.activeRun?.status==='RUNNING')return 'Zatrzymaj bieżące wykonanie przed zmianą folderu.';
     return null;
   }
+  private folderListingScope(): string {
+    // A project without an exercise still supplies the server's default folder.
+    return JSON.stringify([this.generation, this.state.durableProject?.id, this.project?.projectId, this.session?.sessionId]);
+  }
   async listFolders(path?:string,signal?:AbortSignal):Promise<FolderListing> {
-    const project=this.project,session=this.session;
+    const changed = 'Projekt zmienił się podczas wyboru folderu. Otwórz wybór ponownie.';
+    if (this.stopped) throw Error(changed);
+    const scope = this.folderListingScope();
     const result=await this.http<FolderListing>('/api/folders'+(path===undefined?'':'?path='+encodeURIComponent(path)),'GET',undefined,true,signal);
-    if(this.project?.projectId!==project?.projectId || this.session?.sessionId!==session?.sessionId)
-      throw Error('Projekt zmienił się podczas wyboru folderu. Otwórz wybór ponownie.');
+    if (scope !== this.folderListingScope()) throw Error(changed);
     return result;
   }
   async readSprint(): Promise<SprintView> {
