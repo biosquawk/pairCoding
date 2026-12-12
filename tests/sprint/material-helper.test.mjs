@@ -32,7 +32,7 @@ test('stage copies only selected exercises, leaves originals untouched and refus
  assert.throws(()=>main(['stage',out,'--ids','map-dto']),/already exists/);
 });
 // Simulation tests CLI ownership/limits/oracle accounting, NOT Java compilation or MATERIAL evidence.
-function fakeDocker(t,counts={tests:1,errors:0,skipped:0},referenceFails=false){
+function fakeDocker(t,counts={tests:1,errors:0,skipped:0},referenceFails=false,wrapCase){
  const dir=temporary(t),bin=path.join(dir,'bin');fs.mkdirSync(bin);
  const docker=path.join(bin,'docker');
  fs.writeFileSync(docker,`#!${process.execPath}\nimport fs from 'node:fs';\nimport path from 'node:path';
@@ -44,7 +44,11 @@ if(args[0]==='create'){
  const input=args.find(a=>a.includes('target=/input')).split(',')[1].slice(7);
  const reference=input.includes('-reference/');
  fs.mkdirSync(path.join(artifact,'junit'));
- fs.writeFileSync(path.join(artifact,'junit/TEST-demo.ApiContractTest.xml'),'<testsuite tests="${counts.tests}" errors="${counts.errors}" skipped="${counts.skipped}" failures="'+(reference?${referenceFails?1:0}:1)+'"/>');
+ const failures=(${counts.tests}&&!${counts.errors}&&!${counts.skipped})?(reference?${referenceFails?1:0}:1):0;
+ const caseBody=failures?'<failure/>':${counts.errors}?'<error/>':${counts.skipped}?'<skipped/>':'';
+ const cases=${counts.tests}?'<testcase name="contract">'+caseBody+'</testcase>':'';
+ const content=${wrapCase === 'missing' ? "''" : wrapCase === 'metadata' ? "'<properties>'+cases+'</properties>'" : 'cases'};
+ fs.writeFileSync(path.join(artifact,'junit/TEST-demo.ApiContractTest.xml'),'<testsuite tests="${counts.tests}" errors="${counts.errors}" skipped="${counts.skipped}" failures="'+failures+'">'+content+'</testsuite>');
  fs.writeFileSync(stateFile,JSON.stringify({Id:id,Config:{Image:args[args.length-4],Labels:{'paircoach.material':name}},State:{Running:false,ExitCode:reference?${referenceFails?1:0}:1}}));console.log(id);
 }else if(args[0]==='inspect')console.log('['+fs.readFileSync(stateFile,'utf8')+']');
 `,{mode:0o755});
@@ -66,4 +70,12 @@ for(const [name,counts,referenceFails] of [['zero tests',{tests:0,errors:0,skipp
  const {result,out,calls}=fakeDocker(t,counts,referenceFails);assert.notEqual(result.status,0);
  assert.equal(fs.existsSync(path.join(out,'results.json')),false);assert.equal(fs.existsSync(path.join(out,'cleanup.json')),true);
  assert.equal(calls.filter(c=>c[0]==='rm').length,referenceFails?1:0);
+});
+for (const wrapCase of ['missing', 'metadata']) test(`verify rejects reported cases with ${wrapCase} testcase evidence`, t => {
+ const {result,out,calls}=fakeDocker(t,undefined,false,wrapCase);
+ assert.notEqual(result.status,0);
+ assert.match(result.stderr,/JUnit suite count differs/);
+ assert.equal(fs.existsSync(path.join(out,'results.json')),false);
+ assert.equal(fs.existsSync(path.join(out,'cleanup.json')),true);
+ assert.equal(calls.some(args=>args[0]==='rm'),false);
 });

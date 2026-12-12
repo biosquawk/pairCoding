@@ -6,7 +6,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {XMLParser} from 'fast-xml-parser';
+import {XMLParser,XMLValidator} from 'fast-xml-parser';
+import {MAX_JUNIT_BYTES,readJUnitEvidence} from './runtime-artifacts.mjs';
+import {readPrivate} from './runtime-files.mjs';
 import {encodeSpec} from './runtime-spec.mjs';
 const root=fileURLToPath(new URL('../learning-packs/rest-spring/',import.meta.url));
 const check=(v,m)=>{if(!v)throw Error(m);};
@@ -105,9 +107,8 @@ if(mode==='stage'){
    const state=JSON.parse(run(['inspect',id]))[0];
    check(state.Id===id&&state.Config.Image===receipt.imageId&&state.Config.Labels['paircoach.material']===label,'Container ownership changed');
    if(state.State.Running)throw Error('Material run timed out; cleanup will settle exact owned container');
-   const xml=fs.readFileSync(path.join(artifacts,'junit/TEST-demo.ApiContractTest.xml'),'utf8');
-   const suite=new XMLParser({ignoreAttributes:false}).parse(xml).testsuite;
-   const counts=Object.fromEntries(['tests','failures','errors','skipped'].map(k=>[k,Number(suite['@_'+k]??0)]));
+   const report=readPrivate(path.join(artifacts,'junit/TEST-demo.ApiContractTest.xml'),MAX_JUNIT_BYTES);
+   const counts=readJUnitEvidence(report.bytes.toString('utf8'),XMLParser,XMLValidator);
    check(counts.tests>0&&counts.skipped===0&&counts.errors===0,'Tests absent, skipped or infrastructure error; not an expected starter FAIL');
    check(variant==='starter'?state.State.ExitCode!==0&&counts.failures>0:state.State.ExitCode===0&&counts.failures===0,'Unexpected '+name+' outcome');
    pair.push({variant,containerId:id,exitCode:state.State.ExitCode,counts,testSha256:sha(testSource),
