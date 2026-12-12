@@ -30,3 +30,54 @@ test('changing one demo exercise preserves the original and the other open demo'
   assert.ok(first.getFile(initial.taskFilePath));
   assert.throws(() => first.deleteFile(initial.taskFilePath), /pliku systemowego/);
 });
+
+test('switching a demo exercise retires the previous run, report, and coach demonstration', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const simulator = new MockBackendSimulator();
+  const steps: unknown[] = [];
+  t.after(simulator.subscribe('COACH_STEP', (_, step) => steps.push(step)));
+  const demo = simulator.startCoachDemonstration([{
+    path: simulator.getFullState().activePath, interventionId: 'original-demo', stepIndex: 1, totalSteps: 1,
+    range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 1 }, text: '// Old demo', explanation: '', delayMs: 5,
+  }]);
+  simulator.runProgram(true);
+  simulator.finishExercise('COMPLETED');
+  assert.equal(simulator.getFullState().activeRun?.status, 'QUEUED');
+  assert.equal(simulator.getFullState().report?.status, 'PENDING');
+
+  simulator.loadScenario(MOCK_SCENARIOS[1]);
+  t.mock.timers.tick(5000);
+  await demo;
+  const current = simulator.getFullState();
+  assert.equal(current.scenario.id, MOCK_SCENARIOS[1].id);
+  assert.equal(current.activeRun, null);
+  assert.equal(current.report, null);
+  assert.equal(current.activeProposal, null);
+  assert.equal(current.writeOwner, 'STUDENT');
+  assert.deepEqual(current.stats, { coachInterventionsCount: 0, userVetoCount: 0, testRunsCount: 0 });
+  assert.equal(current.chatEntries.length, 1);
+  assert.deepEqual(steps, []);
+});
+
+test('a queued demo run remains cancelled after its start callback', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const simulator = new MockBackendSimulator();
+  simulator.runProgram(false);
+  assert.equal(simulator.getFullState().activeRun?.status, 'QUEUED');
+  simulator.stopExecution();
+  t.mock.timers.tick(400);
+  assert.equal(simulator.getFullState().activeRun?.status, 'CANCELLED');
+});
+
+test('switching demo exercises discards a pending suggestion to finish the previous one', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const simulator = new MockBackendSimulator();
+  simulator.updateFileContent('src/solution.ts', 'const result = new Map();');
+  simulator.runProgram(true);
+  t.mock.timers.tick(400);
+  t.mock.timers.tick(1800);
+  assert.equal(simulator.getFullState().activeRun?.testOutcome, 'PASSED');
+  simulator.loadScenario(MOCK_SCENARIOS[1]);
+  t.mock.timers.tick(1000);
+  assert.equal(simulator.getFullState().activeProposal, null);
+});

@@ -101,6 +101,7 @@ export class MockBackendSimulator {
   }
 
   public loadScenario(scenario: TrainingScenario) {
+    this.resetScenarioWork();
     this.currentScenario = structuredClone(scenario);
     this.projectSettings = {
       ...this.projectSettings,
@@ -116,7 +117,7 @@ export class MockBackendSimulator {
 
     // Pick reasonable active file
     const defaultActive = scenario.files.find((f) => f.path.endsWith('.ts') || f.path.endsWith('.py')) || scenario.files[0];
-    this.activePath = defaultActive.path;
+    this.activePath = defaultActive?.path ?? '';
 
     this.writeOwner = 'STUDENT';
     this.coachMode = this.projectSettings.aiConsent ? 'ACTIVE_WATCHING' : 'UNAVAILABLE';
@@ -152,6 +153,19 @@ export class MockBackendSimulator {
     ];
 
     this.emit('STATE_CHANGED', this.getFullState());
+  }
+
+  private resetScenarioWork() {
+    this.currentInterventionId = null;
+    this.isInterventionAborted = false;
+    clearTimeout(this.executionTimer);
+    this.executionTimer = null;
+    clearTimeout(this.cooldownDebounceTimer);
+    this.cooldownDebounceTimer = null;
+    this.activeRun = null;
+    this.coachInterventionsCount = 0;
+    this.userVetoCount = 0;
+    this.testRunsCount = 0;
   }
 
   public subscribe(event: string, cb: SimulatorEventCallback) {
@@ -413,6 +427,7 @@ export class MockBackendSimulator {
       return;
     }
 
+    const scenario = this.currentScenario;
     // DEC-004 & Requirement 3: Automatic file selection before coach demo
     if (this.currentScenario.taskMode === 'CODE_REVIEW') {
       const reviewPath = this.currentScenario.reviewNotesPath || 'review.md';
@@ -442,7 +457,10 @@ export class MockBackendSimulator {
       }
     }
 
+    if (this.currentScenario !== scenario) return;
     const interventionId = `interv-${Date.now()}`;
+    const isCurrent = () => this.currentScenario === scenario &&
+      !this.isInterventionAborted && this.currentInterventionId === interventionId;
     this.currentInterventionId = interventionId;
     this.isInterventionAborted = false;
     this.coachInterventionsCount += 1;
@@ -597,22 +615,18 @@ export class MockBackendSimulator {
     for (const step of steps) {
       step.controlEpoch = this.controlEpoch;
 
-      if (this.isInterventionAborted || this.currentInterventionId !== interventionId) {
-        break;
-      }
+      if (!isCurrent()) break;
 
       await new Promise((resolve) => setTimeout(resolve, step.delayMs || 1200));
 
-      if (this.isInterventionAborted || this.currentInterventionId !== interventionId) {
-        break;
-      }
+      if (!isCurrent()) break;
 
       // Emit step to client
       this.emit('COACH_STEP', step);
     }
 
     // Finished or aborted
-    if (!this.isInterventionAborted && this.currentInterventionId === interventionId) {
+    if (isCurrent()) {
       this.writeOwner = 'STUDENT';
       this.coachMode = this.projectSettings.aiConsent ? 'ACTIVE_WATCHING' : 'UNAVAILABLE';
       this.aiStatus = this.projectSettings.aiConsent ? 'READY' : 'OFF';
@@ -630,6 +644,8 @@ export class MockBackendSimulator {
       return;
     }
 
+    const scenario = this.currentScenario;
+    const vetoPath = this.activePath;
     const oldEpoch = this.controlEpoch;
     this.controlEpoch += 1;
     this.isInterventionAborted = true;
@@ -664,8 +680,9 @@ export class MockBackendSimulator {
 
     // TEST-010: Simulate late coach step with stale controlEpoch (Editor must drop it!)
     setTimeout(() => {
+      if (this.currentScenario !== scenario) return;
       this.emit('COACH_STEP', {
-        path: this.activePath,
+        path: vetoPath,
         interventionId: 'stale-interv',
         controlEpoch: oldEpoch,
         stepIndex: 99,
@@ -809,7 +826,7 @@ export class MockBackendSimulator {
     const runId = `run-${Date.now()}`;
     const profileName = isTest ? 'Run Tests (Vitest / Pytest)' : 'Run Main (Node / Python)';
 
-    this.activeRun = {
+    const run: ExecutionRun = {
       runId,
       profileName,
       status: 'QUEUED',
@@ -825,15 +842,16 @@ export class MockBackendSimulator {
         },
       ],
     };
+    this.activeRun = run;
 
     if (isTest) this.testRunsCount += 1;
     this.emit('STATE_CHANGED', this.getFullState());
 
     // Switch to RUNNING after brief queue
-    setTimeout(() => {
-      if (!this.activeRun || this.activeRun.runId !== runId) return;
-      this.activeRun.status = 'RUNNING';
-      this.activeRun.logs.push({
+    this.executionTimer = setTimeout(() => {
+      if (this.activeRun !== run || run.status !== 'QUEUED') return;
+      run.status = 'RUNNING';
+      run.logs.push({
         id: `log-2`,
         timestamp: Date.now(),
         type: 'STDOUT',
@@ -842,8 +860,9 @@ export class MockBackendSimulator {
       this.emit('STATE_CHANGED', this.getFullState());
 
       // Simulate execution time
+      if (this.activeRun !== run || run.status !== 'RUNNING') return;
       this.executionTimer = setTimeout(() => {
-        if (!this.activeRun || this.activeRun.runId !== runId) return;
+        if (this.activeRun !== run || run.status !== 'RUNNING') return;
 
         if (isTest) {
           // Check solution content to see if it's O(N) or O(N^2)
@@ -865,7 +884,7 @@ export class MockBackendSimulator {
 
             // Propose finish
             setTimeout(() => {
-              this.triggerProposal('FINISH_EXERCISE');
+              if (this.activeRun === run && run.status === 'SUCCEEDED') this.triggerProposal('FINISH_EXERCISE');
             }, 1000);
           } else if (hasBruteForce) {
             this.activeRun.status = 'FAILED';
@@ -1045,7 +1064,7 @@ export class MockBackendSimulator {
   public finishExercise(reason: EndReason, simulateFailure = false) {
     this.stopTimer();
 
-    this.report = {
+    const pendingReport: SessionReport = {
       status: 'PENDING',
       reason,
       metrics: {
@@ -1057,10 +1076,12 @@ export class MockBackendSimulator {
         scorePercentage: reason === 'COMPLETED' ? 95 : reason === 'TIME_LIMIT_REVIEW' ? 70 : 40,
       },
     };
+    this.report = pendingReport;
 
     this.emit('STATE_CHANGED', this.getFullState());
 
     setTimeout(() => {
+      if (this.report !== pendingReport) return;
       if (simulateFailure) {
         this.report = {
           status: 'FAILED',
