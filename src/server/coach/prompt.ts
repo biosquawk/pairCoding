@@ -47,7 +47,7 @@ export function editorRequestRules(intent: EditorRequest['intent'], editFormat: 
     COMMENT: 'Zwróć REPLY, którego text jest samą treścią jednego krótkiego komentarza do kodu. Zachowaj dokładną treść, gdy uczeń ją podał. W przeciwnym razie objaśnij wskazany kod w jednym zdaniu do 220 znaków. Pomiń potwierdzenie wykonania, znaczniki komentarza, Markdown i zwroty do ucznia. Aplikacja zastąpi samodzielny komentarz z prośbą albo dopisze komentarz przy ' + field + '.line.',
     EDIT: 'Jawna prośba o edycję ma pierwszeństwo przed zasadą udzielania samych wskazówek. Zwróć EDIT i wykonaj zmianę bezpośrednio w ' + field + '.path. Usuń komentarz zawierający prośbę lub zastąp go żądanym kodem albo Javadoc. Zmieniaj tylko potrzebne fragmenty. ' +
       (editFormat === 'lines'
-        ? 'Użyj dokładnego startLine i deleteLines z activeFileLines dla pierwszego kroku. Przelicz numery linii po każdym kroku.'
+        ? 'Wyznacz dokładne startLine i deleteLines w aktualnym pliku. Numery z activeFileLines wyznaczają pozycje w całym pliku. Przelicz numery po każdym kroku.'
         : 'Użyj editorRequest.documentVersion, workspaceVersion i dokładnych zakresów linii i kolumn od 1.'),
     HINT: 'Zwróć REPLY z krótką, użyteczną wskazówką do pokazania w dymku w edytorze. Maksymalnie 400 znaków. Jeżeli pytanie jest niejasne, wskaż zwięźle, czego brakuje.',
   }[intent];

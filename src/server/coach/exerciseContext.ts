@@ -8,6 +8,7 @@ import { projectSprintContext } from '../sprint/sprintFacts';
 type Document = CoachContext['documents'][number];
 const recentChatTextBudget = 1024;
 const workspaceInventoryBudget = 4096;
+const partialNumberedViewBudget = 4096;
 export const freshTurnsAfterCacheMiss = 4;
 
 export interface ExerciseContext {
@@ -90,8 +91,14 @@ function workspaceInventory(observed: Iterable<string>, omitted: readonly string
 
 function numberedLines(content: string, anchor: number) {
   const lines = content.split('\n').map((line, index) => `${index + 1}: ${line}`);
+  if (Buffer.byteLength(JSON.stringify(lines)) <= CONTEXT_DOCUMENT_BYTES) return { lines, complete: true };
+
+  // The full unnumbered source travels separately when the numbered view is partial.
+  // Keep the requested line intact and avoid resending most of that source as an excerpt.
   const index = Math.max(0, Math.min(anchor - 1, lines.length - 1));
-  let start = index, end = index, remaining = CONTEXT_DOCUMENT_BYTES - 2;
+  const anchorBytes = Buffer.byteLength(JSON.stringify(lines[index])) + 1;
+  let start = index, end = index;
+  let remaining = Math.min(CONTEXT_DOCUMENT_BYTES - 2, Math.max(partialNumberedViewBudget - 2, anchorBytes));
   for (const [from, to, increment] of [[index, lines.length, 1], [index - 1, -1, -1]]) {
     for (let i = from; i !== to; i += increment) {
       const bytes = Buffer.byteLength(JSON.stringify(lines[i])) + 1;
@@ -102,7 +109,7 @@ function numberedLines(content: string, anchor: number) {
     }
     if (end === index) break;
   }
-  return { lines: lines.slice(start, end), complete: start === 0 && end === lines.length };
+  return { lines: lines.slice(start, end), complete: false };
 }
 
 function selectDocuments(context: Readonly<CoachContext>, observed: Map<string, Document>, active: Document | undefined,

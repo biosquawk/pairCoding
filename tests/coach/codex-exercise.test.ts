@@ -68,14 +68,20 @@ test('Codex accepts only line patches for writable editor edits and refreshes th
     .schema.oneOf.map(branch => branch.properties?.kind.const), ['REPLY']);
 });
 
-test('a bounded numbered view retains the raw active document when it covers only part of the source', () => {
+test('a large source is sent once with a compact numbered excerpt starting at the request', () => {
   const path = 'main.py';
   const content = 'x = 0\n'.repeat(8000);
+  const line = 3201;
   const edit = { ...context, documents:[{path,version:1,content}],
-    editorRequest:{intent:'EDIT' as const,path,line:1,documentVersion:1,text:'Change the variable'} };
-  const turn = exerciseTurn(edit).input;
-  assert.ok(turn.activeFileLines!.length < content.split('\n').length);
-  assert.deepEqual((turn as {documents?:object[]}).documents, edit.documents);
+    editorRequest:{intent:'EDIT' as const,path,line,documentVersion:1,text:'Change the variable'} };
+  const turn = exerciseTurn(edit);
+  assert.ok(turn.input.activeFileLines?.includes(`${line}: x = 0`));
+  const numberedBytes = Buffer.byteLength(JSON.stringify(turn.input.activeFileLines));
+  assert.ok(numberedBytes <= 4096, `Duplicated source in the numbered excerpt: ${numberedBytes} B`);
+  assert.deepEqual((turn.input as {documents?:object[]}).documents, edit.documents);
+  const resumed = exerciseTurn(edit, turn.state).input;
+  assert.deepEqual(resumed.activeFileLines, turn.input.activeFileLines);
+  assert.deepEqual((resumed as {changes?:object[]}).changes, []);
 });
 
 test('identical compact schemas still bind hints to the evidence of each turn', () => {
