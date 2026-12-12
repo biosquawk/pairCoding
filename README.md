@@ -101,16 +101,19 @@ Codexa plik `.pairCoding/codex/resume.json` zawiera ID i argumenty wznowienia
 z terminala, wymagające tego samego konta/CODEX_HOME. Nie kopiuj danych logowania.
 
 Trener sieciowy uruchamia się po pytaniu na czacie lub po zapisaniu prośby
-w komentarzu w edytorze. Zwykła edycja, Run/Test i zegar wykonują swoją pracę
-lokalnie. IDE rozpoczyna każdą turę Codexa od bieżącego kodu i ograniczonego
-kontekstu projektu. Zapisany identyfikator z końcówką zakresu `:latest` służy
+w komentarzu w edytorze. Odzyskanie zapisanego draftu, zwykła edycja, Run/Test
+i zegar działają lokalnie. IDE wysyła ograniczony kontekst projektu. Przy
+wznowieniu Codex wykorzystuje historię wątku, a PairCoach przekazuje zmiany
+kontekstu. Po 10 minutach od ostatniego zmierzonego wywołania następna prośba
+otwiera nowy wątek. Zapisany identyfikator z końcówką zakresu `:latest` służy
 do ręcznego wznowienia ostatniej zakończonej tury w terminalu.
 
-Trener i raporty AI dzielą budżet bieżącego procesu serwera. W ruchomej godzinie
-obowiązuje 16 wywołań i 300 000 tokenów. Dostęp jest sprawdzany przed wywołaniem
-z rezerwą 32 000 tokenów. Po otrzymaniu pomiaru serwer rozlicza faktyczny wynik,
-więc jedna odpowiedź może zużyć więcej niż rezerwa. Po wyczerpaniu limitu IDE
-pokazuje komunikat. Zmiana projektu w tym samym serwerze zachowuje limit.
+Licznik obok zegara pokazuje świeże tokeny wejściowe razem z wyjściowymi oraz
+osobno wejście z cache. Po kliknięciu widać pomiar sesji, historię projektu
+i ostatnie wywołania trenera oraz raportów AI. Znak ≥ oznacza dolną granicę,
+gdy trwa wywołanie lub brakuje części danych. Szczegóły pokazują również
+wywołania bez pomiaru i błąd zapisu rejestru. Dostępność modelu i limity
+konta zależą od dostawcy.
 
 Przycisk motywu przełącza **Darcula** (domyślna dla nowego wyboru),
 **Solarized Dark** i **Solarized Light**. Obok niego przycisk z ikoną wampira
