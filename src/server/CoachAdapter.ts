@@ -42,6 +42,7 @@ export interface CoachOptions {
 type Ready = { requestId: string; workspaceVersion: number; ready: boolean };
 type Rendered = { stepId: string; interventionId: string; documentVersion: number };
 type Pending = { reason: string; message?: ChatEntry; editorRequest?: EditorRequest };
+type ChatAnalysis = { lostFocus: boolean };
 
 /** Bounded coordinator. Provider outputs are data; only WriteGate can commit mutations. */
 export class CoachAdapter {
@@ -55,7 +56,7 @@ export class CoachAdapter {
   private active = false;
   private pending: Pending | null = null;
   private activeRequest: Pending | null = null;
-  private chatAnalysis: { lostFocus: boolean } | null = null;
+  private chatAnalysis: ChatAnalysis | null = null;
   private editorRequest: EditorRequest | undefined;
   private editTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPassiveStart: number | null = null;
@@ -442,17 +443,22 @@ export class CoachAdapter {
       if (!controller.signal.aborted && generation === this.generation && !this.closed && this.options.canAnalyze?.() !== false)
         this.reportAnalysisFailure(error, pending, capturing, locale);
     } finally {
-      clearTimeout(analysisTimeout);
-      if (this.analysisTimer === analysisTimeout) this.analysisTimer = null;
-      this.releaseOwned();
-      this.publishControl(); // Also releases the frontend's CONTROL_PREPARE lock on timeout/rejection.
-      if (this.controller === controller) this.controller = null;
-      if (this.chatAnalysis === chatAnalysis) this.chatAnalysis = null;
-      this.active = false;
-      if (this.activeRequest === pending) this.activeRequest = null;
-      if (!this.closed && this.options.session.getSession().aiStatus === 'THINKING') this.setIdleStatus();
-      if (this.canPump()) queueMicrotask(() => void this.pump());
+      this.settleAnalysis(pending, controller, chatAnalysis, analysisTimeout);
     }
+  }
+
+  private settleAnalysis(pending: Pending, controller: AbortController, chatAnalysis: ChatAnalysis | null,
+    analysisTimeout: ReturnType<typeof setTimeout>): void {
+    clearTimeout(analysisTimeout);
+    if (this.analysisTimer === analysisTimeout) this.analysisTimer = null;
+    this.releaseOwned();
+    this.publishControl(); // Releases CONTROL_PREPARE on timeout or rejection.
+    if (this.controller === controller) this.controller = null;
+    if (this.chatAnalysis === chatAnalysis) this.chatAnalysis = null;
+    this.active = false;
+    if (this.activeRequest === pending) this.activeRequest = null;
+    if (!this.closed && this.options.session.getSession().aiStatus === 'THINKING') this.setIdleStatus();
+    if (this.canPump()) queueMicrotask(() => void this.pump());
   }
 
   private contextReader(generation: number, signal: AbortSignal, pending: Pending): () => CoachContext {
