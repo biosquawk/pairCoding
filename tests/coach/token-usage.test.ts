@@ -56,7 +56,7 @@ test('PairCoach streams one receipt per real CLI dispatch and restores totals ac
   for(const entry of [exercise,next]) fs.writeFileSync(path.join(entry,'challenge.md'),'# Exercise');
   const file=path.join(exercise,'main.js');
   fs.writeFileSync(file,'const sample = 1;\n');
-  const executable=path.join(root,'fake-codex');
+  const executable=path.join(root,'fake-codex.cjs');
   fs.writeFileSync(executable,`#!${process.execPath}
 const {randomUUID}=require('node:crypto');
 const fs=require('node:fs');
@@ -150,7 +150,7 @@ process.stdin.on('end',()=>{
 
 test('report receipts include a failed response with valid usage and a separately measured retry', {timeout:30000}, async t=>{
   const f=await httpRunFixture(t,{server:{coachProvider:undefined,reportGenerate:undefined}});
-  const executable=path.join(f.root,'fake-report-codex'), first=path.join(f.root,'report-dispatched');
+  const executable=path.join(f.root,'fake-report-codex.cjs'), first=path.join(f.root,'report-dispatched');
   fs.writeFileSync(executable,`#!${process.execPath}
 const fs=require('node:fs'), file=${JSON.stringify(first)};
 const emit=value=>process.stdout.write(JSON.stringify(value)+'\\n');
