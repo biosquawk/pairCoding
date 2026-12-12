@@ -85,22 +85,7 @@ export class RuntimeRunner {
       collection:null,outcome:null,receipt:null,attemptedStart:false,starting:false,requested:null,outputSeq:0,waitAbort:new AbortController() };
     this.unsettled.add(job); this.jobs.set(runId,job); this.emitState(job);
     try {
-      const validation=await admission.adapter.validate(snapshot(profile),snapshot(runProfile));
-      admission.assertCurrent();
-      if (!validation.valid) throw new AppError(409,validation.problem?.code??'TASK_CONFIG_INVALID','Approved task configuration is invalid.');
-      const ready=await this.options.execution.readiness(snapshot(profile),request.configurationGeneration);
-      admission.assertCurrent();
-      requireThat(ready.configurationGeneration===request.configurationGeneration,'Readiness belongs to another configuration.');
-      if (!ready.modes[request.mode].canRun) throw new AppError(503,ready.modes[request.mode].problem?.code??'PREPARE_REQUIRED','Runtime is not ready.');
-      const context=await admission.capture(runId);
-      admission.assertCurrent();
-      this.checkContext(context,request,profile,runId,projectId);
-      const plan=await admission.adapter.buildPlan(snapshot(context),snapshot(runProfile));
-      admission.assertCurrent();
-      requireThat(same(plan.ownership,context.ownership) && same(plan.input,context.input) && same(plan.profile,profile) &&
-        same(plan.lockedImage,context.lockedImage) && same(plan.caches,context.caches) &&
-        plan.mode===request.mode && plan.timeoutMs===runProfile.timeoutMs,'Adapter substituted approved plan authority.');
-      job.plan=freeze(snapshot(plan));
+      job.plan=await this.prepareRunPlan(admission,runId,{projectId,request,profile,runProfile});
       if (job.requested) throw new AppError(409,'RUN_CANCELLED_BEFORE_START','Run was cancelled before any process start.');
       admission.assertCurrent();
       admission.admitOriginal?.(snapshot(job.run), snapshot(job.plan));
@@ -129,6 +114,28 @@ export class RuntimeRunner {
       throw error;
     }
   }
+
+  private async prepareRunPlan(admission: RuntimeRunAdmission, runId: string,
+    approved: Pick<RuntimeRunAdmission,'projectId'|'request'|'profile'|'runProfile'>): Promise<ExecutionPlan> {
+    const { request, profile, runProfile, projectId } = approved;
+    const validation=await admission.adapter.validate(snapshot(profile),snapshot(runProfile));
+    admission.assertCurrent();
+    if (!validation.valid) throw new AppError(409,validation.problem?.code??'TASK_CONFIG_INVALID','Approved task configuration is invalid.');
+    const ready=await this.options.execution.readiness(snapshot(profile),request.configurationGeneration);
+    admission.assertCurrent();
+    requireThat(ready.configurationGeneration===request.configurationGeneration,'Readiness belongs to another configuration.');
+    if (!ready.modes[request.mode].canRun) throw new AppError(503,ready.modes[request.mode].problem?.code??'PREPARE_REQUIRED','Runtime is not ready.');
+    const context=await admission.capture(runId);
+    admission.assertCurrent();
+    this.checkContext(context,request,profile,runId,projectId);
+    const plan=await admission.adapter.buildPlan(snapshot(context),snapshot(runProfile));
+    admission.assertCurrent();
+    requireThat(same(plan.ownership,context.ownership) && same(plan.input,context.input) && same(plan.profile,profile) &&
+      same(plan.lockedImage,context.lockedImage) && same(plan.caches,context.caches) &&
+      plan.mode===request.mode && plan.timeoutMs===runProfile.timeoutMs,'Adapter substituted approved plan authority.');
+    return freeze(snapshot(plan));
+  }
+
   /** Trusted startup join only. Does not call start/subscribe/wait/Stop/collect/cleanup.
    * Unconfirmed owners remain separately retained until explicit same-owner Stop. */
   restore(input: { sessionId:string; original:RunV2; plan:ExecutionPlan; adapter:TaskRuntimeAdapter;
