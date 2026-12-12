@@ -185,6 +185,28 @@ test('a chat with a full snapshot history sends small previews and keeps server-
   }
 });
 
+test('a fresh Codex thread clips inherited chat without clipping the current request', () => {
+  const past = 'a' + '🧪'.repeat(2400) + ' archived tail';
+  const request = 'Current request: ' + 'q'.repeat(1400);
+  const messages: CoachContext['messages'] = [
+    { messageId: 'old', author: 'COACH', text: 'outside the four recent entries', createdAt: '2026-01-01T10:00:00Z' },
+    ...['one', 'two', 'three'].map(messageId => ({
+      messageId, author: 'COACH' as const, text: messageId === 'two' ? '"\n\t'.repeat(2500) : past, createdAt: '2026-01-01T10:00:00Z',
+    })),
+    { messageId: 'short', author: 'STUDENT', text: 'Keep examples short', createdAt: '2026-01-01T10:00:00Z' },
+    { messageId: 'current', author: 'STUDENT', text: request, createdAt: '2026-01-01T10:00:00Z' },
+  ];
+  const turn = exerciseTurn({ ...context, messages, trigger: { reason: 'CHAT', messageId: 'current' } }).input;
+  assert.deepEqual(turn.request, { text: request });
+  assert.ok('recentChat' in turn && turn.recentChat);
+  assert.ok(Buffer.byteLength(JSON.stringify(turn.recentChat)) < 4500);
+  assert.equal(turn.recentChat.length, 4);
+  assert.deepEqual(turn.recentChat[3], { author: 'STUDENT', text: 'Keep examples short' });
+  assert.deepEqual(turn.recentChat[0], { author: 'COACH', text: 'a' + '🧪'.repeat(255), truncated: true });
+  assert.ok(Buffer.byteLength(JSON.stringify(turn.recentChat[1].text)) <= 1026);
+  assert.equal(messages[1].text, past);
+});
+
 test('resumed turns send project memory only when the projected snapshot changes', () => {
   const project = { projectId:'fixture', rules:['Keep examples short'], notes:['Arrays'], transitions:[], observations:[] };
   const fresh = exerciseTurn({ ...context, durableProject: project });

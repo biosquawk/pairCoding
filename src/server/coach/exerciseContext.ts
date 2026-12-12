@@ -5,6 +5,7 @@ import { projectCoachRunFacts } from './runFacts';
 import { projectSprintContext } from '../sprint/sprintFacts';
 
 type Document = CoachContext['documents'][number];
+const recentChatTextBudget = 1024;
 
 export interface ExerciseContext {
   sent: Map<string, Document>;
@@ -50,6 +51,18 @@ function excerpt(document: Document, limit: number): Document {
   return bytes.length <= limit ? document : {
     ...document, content: new TextDecoder().decode(bytes.subarray(0, limit), { stream: true }),
   };
+}
+
+function recentChatExcerpt({ author, text }: CoachContext['messages'][number]) {
+  let bytes = 0;
+  let end = 0;
+  for (const point of text) {
+    // Measure the JSON string contents so quotes and control characters count.
+    bytes += Buffer.byteLength(JSON.stringify(point)) - 2;
+    if (bytes > recentChatTextBudget) return { author, text: text.slice(0, end), truncated: true };
+    end += point.length;
+  }
+  return { author, text };
 }
 
 function numberedLines(content: string, anchor: number) {
@@ -183,7 +196,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
       workspaceFiles: [...new Set([...observed.keys(), ...context.omittedPaths])],
       documents: [...targets.values()].filter(document => document.path !== representedPath),
       recentChat: context.messages.filter(entry => entry.messageId !== message?.messageId).slice(-4)
-        .map(({ author, text }) => ({ author, text })),
+        .map(recentChatExcerpt),
       ...turn,
     },
     state: { sent: targets, observed, runId, projectFingerprint },
