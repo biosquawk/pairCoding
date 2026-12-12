@@ -51,7 +51,7 @@ export class MockBackendSimulator {
   private controlEpoch: number = 1;
   private workspaceVersion: number = 1;
   private vetoBaselineContent: Map<string, string> = new Map();
-  private cooldownDebounceTimer: any = null;
+  private cooldownDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private fileConflict: { path: string; diskContent: string; localDraftContent: string } | null = null;
   private projectSettings: ProjectSettings;
   private snapshots: SnapshotItem[] = [];
@@ -160,8 +160,7 @@ export class MockBackendSimulator {
     this.isInterventionAborted = false;
     if (this.executionTimer !== null) clearTimeout(this.executionTimer);
     this.executionTimer = null;
-    clearTimeout(this.cooldownDebounceTimer);
-    this.cooldownDebounceTimer = null;
+    this.clearVetoCooldownTimer();
     this.activeRun = null;
     this.coachInterventionsCount = 0;
     this.userVetoCount = 0;
@@ -265,34 +264,31 @@ export class MockBackendSimulator {
       this.activeHintBubble = null;
     }
 
-    if (fromUser) {
-      // Rule 4: Do not immediately exit COOLDOWN_AFTER_VETO on first keystroke.
-      // Compare non-whitespace content with baseline recorded at veto time,
-      // and require a 2000 ms debounce pause before returning to ACTIVE_WATCHING.
-      if (this.coachMode === 'COOLDOWN_AFTER_VETO') {
-        const baseline = this.vetoBaselineContent.get(path) || '';
-        const hasSubstantialEdit = content.replace(/\s+/g, '') !== baseline.replace(/\s+/g, '');
-
-        if (hasSubstantialEdit) {
-          if (this.cooldownDebounceTimer) {
-            clearTimeout(this.cooldownDebounceTimer);
-          }
-          this.cooldownDebounceTimer = setTimeout(() => {
-            if (this.coachMode === 'COOLDOWN_AFTER_VETO') {
-              this.coachMode = 'ACTIVE_WATCHING';
-              this.addChatMessage(
-                'SYSTEM',
-                '👁️ Trener AI powrócił do aktywnej obserwacji po Twojej samodzielnej zmianie kodu (2s pauzy).'
-              );
-              this.emit('STATE_CHANGED', this.getFullState());
-            }
-          }, 2000);
-        }
-      }
-    }
+    if (fromUser) this.scheduleCoachResumeAfterEdit(path, content);
 
     this.emit('FILE_UPDATED', { ...file, isExternalOrSnapshot });
     this.emit('STATE_CHANGED', this.getFullState());
+  }
+
+  private clearVetoCooldownTimer() {
+    if (this.cooldownDebounceTimer !== null) clearTimeout(this.cooldownDebounceTimer);
+    this.cooldownDebounceTimer = null;
+  }
+
+  private scheduleCoachResumeAfterEdit(path: string, content: string) {
+    if (this.coachMode !== 'COOLDOWN_AFTER_VETO') return;
+    this.clearVetoCooldownTimer();
+    const baseline = this.vetoBaselineContent.get(path) ?? '';
+    if (content.replace(/\s+/g, '') === baseline.replace(/\s+/g, '')) return;
+
+    this.cooldownDebounceTimer = setTimeout(() => {
+      this.cooldownDebounceTimer = null;
+      if (this.coachMode !== 'COOLDOWN_AFTER_VETO') return;
+      this.coachMode = 'ACTIVE_WATCHING';
+      this.addChatMessage('SYSTEM',
+        '👁️ Trener AI powrócił do aktywnej obserwacji po Twojej samodzielnej zmianie kodu (2s pauzy).');
+      this.emit('STATE_CHANGED', this.getFullState());
+    }, 2000);
   }
 
   public createFile(path: string, content = '') {
@@ -652,6 +648,7 @@ export class MockBackendSimulator {
     const scenario = this.currentScenario;
     const vetoPath = this.activePath;
     const oldEpoch = this.controlEpoch;
+    this.clearVetoCooldownTimer();
     this.controlEpoch += 1;
     this.isInterventionAborted = true;
     this.userVetoCount += 1;

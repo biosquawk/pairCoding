@@ -126,3 +126,22 @@ test('a demo restore uses the file in the proposal after switching tabs', () => 
   assert.equal(simulator.getFile(other)?.content, '// Keep this draft');
   assert.equal(simulator.getFullState().activePath, other);
 });
+
+test('undoing the demo edit during the veto cooldown keeps the coach paused', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const simulator = new MockBackendSimulator();
+  const demo = simulator.startCoachDemonstration();
+  const path = simulator.getFullState().activePath;
+  const baseline = simulator.getFile(path)!.content;
+  simulator.triggerVeto();
+  simulator.updateFileContent(path, baseline + '\nconst newValue = 1;');
+  t.mock.timers.tick(1000);
+  simulator.updateFileContent(path, baseline);
+  t.mock.timers.tick(1100);
+  await demo;
+  assert.equal(simulator.getFullState().coachMode, 'COOLDOWN_AFTER_VETO');
+
+  simulator.updateFileContent(path, baseline + '\nconst nextValue = 2;');
+  t.mock.timers.tick(2000);
+  assert.equal(simulator.getFullState().coachMode, 'ACTIVE_WATCHING');
+});
