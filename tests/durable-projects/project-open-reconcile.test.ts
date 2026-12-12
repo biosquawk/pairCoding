@@ -89,6 +89,33 @@ test('delayed Open readback publishes nothing after its tab closes', async t => 
   assert.equal(f.posts, 1);
 });
 
+for (const drop of [false, true]) test(`a closed tab ignores a delayed connection ${drop ? 'error' : 'readback'}`, async t => {
+  const f = await fixture(t);
+  let announce!: () => void, release!: () => void;
+  const arrived = new Promise<void>(resolve => { announce = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  f.holdRead = async response => {
+    assert.equal((await response.clone().json()).durableProject.projectFile, f.file);
+    announce();
+    await resume;
+    if (drop) throw new TypeError('Controlled connection read failure');
+    return response;
+  };
+
+  const connecting = f.stale.connect();
+  await Promise.race([arrived, connecting]);
+  f.stale.close();
+  const before = structuredClone(f.stale.getState());
+  let publications = 0;
+  t.after(f.stale.subscribe('state', () => { publications++; }));
+  release();
+  await connecting;
+
+  assert.equal(publications, 0);
+  assert.deepEqual(f.stale.getState(), before);
+});
+
 test('an unknown transport outcome never enters the explicit-rejection recovery path',async t=>{
   const f=await fixture(t),reads=f.reads;f.ambiguous=true;
   assert.equal(await f.stale.openDurableProject(f.file),false);

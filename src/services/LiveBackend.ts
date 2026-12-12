@@ -551,12 +551,14 @@ export class LiveBackend {
     this.connecting = true;
     try {
       const metadata = await this.readConnectionMetadata();
+      if (this.stopped) return;
       if(!isLocale(metadata.locale))throw Error('INVALID_LOCALE');
       this.shellAuthenticated=true;
       if(this.localeSwitching && !this.localeRequestPending) {this.acceptDurableState(metadata);this.localeSwitching=false;}
       else if(metadata.durableProject)this.acceptDurableState(metadata);
       else {const selected=this.state.locale;this.acceptDurableState({...metadata,locale:selected});
         if(metadata.locale!==selected)await this.http('/api/durable-project/locale','POST',{requestId:id(),clientId:this.clientId,sessionId:null,projectId:null,locale:selected});}
+      if (this.stopped) return;
       const [project, session] = await Promise.all([this.http<ProjectSnapshot>('/api/project'), this.http<Wire.Session>('/api/session')]);
       if (this.stopped) return;
       if (this.session && this.session.sessionId !== session.sessionId) {
@@ -590,6 +592,7 @@ export class LiveBackend {
         this.disconnected(problem);
       } };
     } catch (error) {
+      if (this.stopped) return;
       if(error instanceof HttpRejectedError && error.code==='PROJECT_OPEN_REQUIRED'){this.installEmptyShell();this.state.connectionError=null;this.publish();}
       else {this.shellAuthenticated=false;this.fail(error);this.disconnected();}
     }
