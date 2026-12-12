@@ -635,6 +635,29 @@ export class WorkspaceService extends EventEmitter {
     }
   }
 
+  private verifyCapturedRenameSource(captured: string, sourcePin: number, originalIdentity: fs.BigIntStats, originalBytes: Buffer): void {
+    const stat = fs.lstatSync(captured, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== originalIdentity.dev || stat.ino !== originalIdentity.ino ||
+        stat.size !== BigInt(originalBytes.length) || stat.mtimeNs !== originalIdentity.mtimeNs) {
+      throw new AppError(409, 'DISK_CONFLICT', 'Captured source changed; all captured bytes are retained.');
+    }
+
+    // Read through the original descriptor. An editor may still write through a
+    // handle that it opened before the rename, so validate again after reading.
+    const bytes = Buffer.alloc(MAX_BYTES + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = fs.readSync(sourcePin, bytes, length, bytes.length - length, length);
+      if (!count) break;
+      length += count;
+    }
+    const afterCapture = fs.fstatSync(sourcePin, { bigint: true });
+    if (!bytes.subarray(0, length).equals(originalBytes) || afterCapture.size !== stat.size ||
+        afterCapture.mtimeNs !== stat.mtimeNs || afterCapture.ctimeNs !== stat.ctimeNs || afterCapture.nlink !== 1n) {
+      throw new AppError(409, 'DISK_CONFLICT', 'Captured source was edited during validation; recovery retained.');
+    }
+  }
+
   _rename(relative: string, newPath: string, baseVersion: number, actor: string, authorize: () => void): void {
     this._assertWritable();
     this.cancelRootBackgroundScans();
@@ -693,25 +716,7 @@ export class WorkspaceService extends EventEmitter {
       const capture = path.join(recovery, 'source');
       fs.renameSync(this._safePath(relative), capture);
       captured = true;
-      const stat = fs.lstatSync(capture, { bigint: true });
-      if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== sourceIdentity.dev || stat.ino !== sourceIdentity.ino ||
-          stat.size !== BigInt(before.raw!.length) || stat.mtimeNs !== sourceIdentity.mtimeNs) {
-        throw new AppError(409, 'DISK_CONFLICT', 'Captured source changed; all captured bytes are retained.');
-      }
-      // Bounded read from the pinned original, not a second path-based open.
-      // An IDE can still write through a pre-existing fd after capture.
-      const bytes = Buffer.alloc(MAX_BYTES + 1);
-      let length = 0;
-      while (length < bytes.length) {
-        const count = fs.readSync(sourcePin, bytes, length, bytes.length - length, length);
-        if (!count) break;
-        length += count;
-      }
-      const afterCapture = fs.fstatSync(sourcePin, { bigint: true });
-      if (!bytes.subarray(0, length).equals(before.raw!) || afterCapture.size !== stat.size ||
-          afterCapture.mtimeNs !== stat.mtimeNs || afterCapture.ctimeNs !== stat.ctimeNs || afterCapture.nlink !== 1n) {
-        throw new AppError(409, 'DISK_CONFLICT', 'Captured source was edited during validation; recovery retained.');
-      }
+      this.verifyCapturedRenameSource(capture, sourcePin, sourceIdentity, before.raw!);
       // Windows may settle link/unlink ctime only on the last handle close.
       // Close BOTH own pins before the final read/track, then revalidate identity,
       // bytes and source absence. Never reuse a pre-close destination stamp or
