@@ -1075,19 +1075,18 @@ export class MockBackendSimulator {
   // Finish Exercise & Generate Report
   public finishExercise(reason: EndReason, simulateFailure = false) {
     this.stopTimer();
-
-    const pendingReport: SessionReport = {
-      status: 'PENDING',
-      reason,
-      metrics: {
-        durationFormatted: `${Math.floor(this.elapsedMs / 60000)}m ${Math.floor((this.elapsedMs % 60000) / 1000)}s`,
-        coachInterventionsCount: this.coachInterventionsCount,
-        userVetoCount: this.userVetoCount,
-        testRunsCount: this.testRunsCount,
-        linesChanged: 28,
-        scorePercentage: reason === 'COMPLETED' ? 95 : reason === 'TIME_LIMIT_REVIEW' ? 70 : 40,
-      },
+    const minutes = Math.floor(this.elapsedMs / 60000);
+    const seconds = Math.floor((this.elapsedMs % 60000) / 1000);
+    const scenarioTitle = this.currentScenario.title;
+    const metrics = {
+      durationFormatted: `${minutes}m ${seconds}s`,
+      coachInterventionsCount: this.coachInterventionsCount,
+      userVetoCount: this.userVetoCount,
+      testRunsCount: this.testRunsCount,
+      linesChanged: 28,
+      scorePercentage: reason === 'COMPLETED' ? 95 : reason === 'TIME_LIMIT_REVIEW' ? 70 : 40,
     };
+    const pendingReport: SessionReport = { status: 'PENDING', reason, metrics };
     this.report = pendingReport;
 
     this.emit('STATE_CHANGED', this.getFullState());
@@ -1101,7 +1100,6 @@ export class MockBackendSimulator {
           error: 'Błąd generowania podsumowania: Przekroczono limit czasu oczekiwania na silnik LLM (504 Gateway Timeout).',
         };
       } else {
-        const scenarioTitle = this.currentScenario.title;
         const passedReason =
           reason === 'COMPLETED'
             ? 'Pomyślne ukończenie zadania i zaliczenie testów'
@@ -1114,17 +1112,17 @@ export class MockBackendSimulator {
 ## 📌 Podsumowanie Zadania
 - **Zadanie:** ${scenarioTitle}
 - **Status zakończenia:** \`${reason}\` (${passedReason})
-- **Łączny czas sesji:** ${Math.floor(this.elapsedMs / 60000)} min ${Math.floor((this.elapsedMs % 60000) / 1000)} sek
-- **Ocena łączna:** **${this.report?.metrics?.scorePercentage || 85}%**
+- **Łączny czas sesji:** ${minutes} min ${seconds} sek
+- **Ocena łączna:** **${metrics.scorePercentage}%**
 
 ---
 
 ### 📊 Metryki Pracy i Współpracy z Trenerem AI:
 | Wskaźnik | Wartość | Ocena trenera |
 | :--- | :--- | :--- |
-| **Interwencje trenera** | ${this.coachInterventionsCount} | W normie (asysta w kluczowych momentach) |
-| **Weta użytkownika (2× Esc)** | ${this.userVetoCount} | Samodzielność i asertywność |
-| **Uruchomienia testów** | ${this.testRunsCount} | Dobra pętla zwrotna TDD |
+| **Interwencje trenera** | ${metrics.coachInterventionsCount} | W normie (asysta w kluczowych momentach) |
+| **Weta użytkownika (2× Esc)** | ${metrics.userVetoCount} | Samodzielność i asertywność |
+| **Uruchomienia testów** | ${metrics.testRunsCount} | Dobra pętla zwrotna TDD |
 | **Złożoność obliczeniowa** | **O(N)** | Optymalna (zastosowano Map) |
 
 ---
@@ -1139,7 +1137,7 @@ export class MockBackendSimulator {
           status: 'READY',
           reason,
           markdown,
-          metrics: this.report?.metrics,
+          metrics,
         };
       }
       this.emit('STATE_CHANGED', this.getFullState());

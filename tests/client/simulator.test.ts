@@ -145,3 +145,18 @@ test('undoing the demo edit during the veto cooldown keeps the coach paused', as
   t.mock.timers.tick(2000);
   assert.equal(simulator.getFullState().coachMode, 'ACTIVE_WATCHING');
 });
+
+test('a demo report keeps the test count captured at the end of the exercise', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const simulator = new MockBackendSimulator();
+  simulator.finishExercise('COMPLETED');
+  simulator.runProgram(true);
+  assert.equal(simulator.getFullState().stats.testRunsCount, 1);
+  t.mock.timers.tick(1500);
+
+  const report = simulator.getFullState().report;
+  assert.equal(report?.status, 'READY');
+  assert.equal(report.metrics?.testRunsCount, 0);
+  assert.match(report.markdown ?? '', /Uruchomienia testów\*\* \| 0 \|/);
+  simulator.stopExecution();
+});
