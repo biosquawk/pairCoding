@@ -87,6 +87,26 @@ test('session blockers take precedence over a previously failed provider turn', 
   assert.equal(available.coach, available.engine);
 });
 
+test('a finished session keeps its elapsed time and exposes no timer actions or ready coach', () => {
+  const finished = {...context,lifecycle:'FINISHED' as const};
+  for (const ai of ['READY','OFF'] as const) {
+    const details = coachStatusDetails(finished,ai,'UNAVAILABLE','STOPPED');
+    assert.equal(details.off,true);
+    assert.match(details.engine,/Sesja została zakończona/);
+    assert.equal(details.coach,details.engine);
+  }
+  const markup = renderToStaticMarkup(createElement(HeaderBar,{...header,aiStatus:'READY',sessionStatus:'STOPPED',
+    elapsedMs:73000,coachStatusContext:finished}));
+  assert.match(markup,/01:13/);
+  assert.match(markup,/AI: [^<]*\(OFF\)/);
+  assert.doesNotMatch(markup,/AI: [^<]*\(READY\)/);
+  assert.doesNotMatch(markup,/title="(?:Start sesji|Wznów czas|Pauza czasu)"|Pauzuj przy ukryciu/);
+  const next = renderToStaticMarkup(createElement(HeaderBar,{...header,sessionStatus:'STOPPED',
+    coachStatusContext:{...context,lifecycle:'READY'}}));
+  assert.match(next,/title="Start sesji"/);
+  assert.match(next,/Pauzuj przy ukryciu/);
+});
+
 test('provider diagnostics choose safe recovery copy in the requested language', () => {
   assert.match(coachFailureDetails(undefined, { code: 'COACH_CODEX_MODEL_UNAVAILABLE' }, 'en'), /paircoach\.config\.json/);
   assert.match(coachFailureDetails(undefined, { code: 'COACH_CODEX_START_FAILED', exitCode: 0 }, 'en'),

@@ -94,6 +94,78 @@ interface HeaderBarProps {
   onToggleDevSimulator: () => void;
 }
 
+type SessionTimerProps = Pick<HeaderBarProps, 'sessionStatus' | 'elapsedMs' | 'limitMs' | 'pauseOnHidden' |
+  'onStartTimer' | 'onPauseTimer' | 'onResumeTimer' | 'onTogglePauseOnHidden'> & { finished: boolean };
+
+function SessionTimer({sessionStatus, elapsedMs, limitMs, pauseOnHidden, finished,
+    onStartTimer, onPauseTimer, onResumeTimer, onTogglePauseOnHidden}: SessionTimerProps) {
+  // Format MM:SS
+  const formatTime = (ms: number) => {
+    const totalSeconds = Math.floor(ms / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  };
+  const isOvertime = sessionStatus === 'OVERTIME';
+
+  return (
+    <div id="session-timer" className="flex shrink-0 items-center gap-2 bg-zinc-900/90 px-2 py-1 rounded-md border border-zinc-800">
+      <Clock className={`w-4 h-4 ${isOvertime ? 'text-rose-400 animate-pulse' : 'text-zinc-400'}`} />
+      <div className="flex flex-col">
+        <span
+          className={`font-mono text-sm font-bold tracking-wider ${
+            isOvertime ? 'text-rose-400 animate-pulse' : sessionStatus === 'RUNNING' ? 'text-zinc-100' : 'text-zinc-400'
+          }`}
+        >
+          {formatTime(elapsedMs)}
+          <span className="text-[10px] text-zinc-500 font-normal ml-1">/ {formatTime(limitMs)}</span>
+        </span>
+        {isOvertime && (
+          <span className="text-[9px] text-rose-400 font-semibold tracking-wide uppercase leading-none">
+            {t("Po limicie")} (+{formatTime(elapsedMs - limitMs)})
+          </span>
+        )}
+      </div>
+
+      {!finished && <>
+        <div className="flex items-center gap-1 ml-2">
+          {sessionStatus === 'RUNNING' || sessionStatus === 'OVERTIME' ? (
+            <button
+              onClick={onPauseTimer}
+              className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+              title={t("Pauza czasu")}
+            >
+              <Pause className="w-3 h-3" />
+            </button>
+          ) : (
+            <button
+              onClick={sessionStatus === 'STOPPED' ? onStartTimer : onResumeTimer}
+              className="p-1 rounded bg-blue-900/80 hover:bg-blue-800 text-blue-200"
+              title={sessionStatus === 'PAUSED' ? t("Wznów czas") : t("Start sesji")}
+            >
+              <Play className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+
+        {/* Pause on Hidden Checkbox */}
+        <label
+          className="hidden md:flex items-center gap-1.5 text-[11px] text-zinc-400 ml-2 pl-2 border-l border-zinc-800 cursor-pointer hover:text-zinc-300"
+          title={t("Automatycznie wstrzymaj naliczanie czasu, gdy zminimalizujesz okno lub przejdziesz do innej karty")}
+        >
+          <input
+            type="checkbox"
+            checked={pauseOnHidden}
+            onChange={(e) => onTogglePauseOnHidden(e.target.checked)}
+            className="rounded bg-zinc-950 border-zinc-700 text-blue-600 focus:ring-0 text-xs"
+          />
+          <span>{t("Pauzuj przy ukryciu")}</span>
+        </label>
+      </>}
+    </div>
+  );
+}
+
 export const HeaderBar: React.FC<HeaderBarProps> = ({
   emptyWorkspaceLabel,
   theme='darcula',onToggleTheme,onSelectVampire,
@@ -122,17 +194,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onOpenFinishModal,
   onToggleDevSimulator,
 }) => {
-  // Format MM:SS
-  const formatTime = (ms: number) => {
-    const totalSeconds = Math.floor(ms / 1000);
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-  };
-
   const isCoachWriting = writeOwner === 'COACH';
   const isProcessRunning = ['RUNNING','QUEUED','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(executionStatus);
-  const isOvertime = sessionStatus === 'OVERTIME';
 
   const details = coachStatusContext && coachStatusDetails(coachStatusContext, aiStatus, coachMode, sessionStatus);
   const visibleAiStatus = details?.off ? 'OFF' : aiStatus;
@@ -351,58 +414,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {tokenMeter && <TokenUsageMeter {...tokenMeter} locale={locale} />}
-          <div id="session-timer" className="flex shrink-0 items-center gap-2 bg-zinc-900/90 px-2 py-1 rounded-md border border-zinc-800">
-            <Clock className={`w-4 h-4 ${isOvertime ? 'text-rose-400 animate-pulse' : 'text-zinc-400'}`} />
-            <div className="flex flex-col">
-              <span
-                className={`font-mono text-sm font-bold tracking-wider ${
-                  isOvertime ? 'text-rose-400 animate-pulse' : sessionStatus === 'RUNNING' ? 'text-zinc-100' : 'text-zinc-400'
-                }`}
-              >
-                {formatTime(elapsedMs)}
-                <span className="text-[10px] text-zinc-500 font-normal ml-1">/ {formatTime(limitMs)}</span>
-              </span>
-              {isOvertime && (
-                <span className="text-[9px] text-rose-400 font-semibold tracking-wide uppercase leading-none">
-                  {t("Po limicie")} (+{formatTime(elapsedMs - limitMs)})
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1 ml-2">
-              {sessionStatus === 'RUNNING' || sessionStatus === 'OVERTIME' ? (
-                <button
-                  onClick={onPauseTimer}
-                  className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
-                  title={t("Pauza czasu")}
-                >
-                  <Pause className="w-3 h-3" />
-                </button>
-              ) : (
-                <button
-                  onClick={sessionStatus === 'STOPPED' ? onStartTimer : onResumeTimer}
-                  className="p-1 rounded bg-blue-900/80 hover:bg-blue-800 text-blue-200"
-                  title={sessionStatus === 'PAUSED' ? t("Wznów czas") : t("Start sesji")}
-                >
-                  <Play className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-
-            {/* Pause on Hidden Checkbox */}
-            <label
-              className="hidden md:flex items-center gap-1.5 text-[11px] text-zinc-400 ml-2 pl-2 border-l border-zinc-800 cursor-pointer hover:text-zinc-300"
-              title={t("Automatycznie wstrzymaj naliczanie czasu, gdy zminimalizujesz okno lub przejdziesz do innej karty")}
-            >
-              <input
-                type="checkbox"
-                checked={pauseOnHidden}
-                onChange={(e) => onTogglePauseOnHidden(e.target.checked)}
-                className="rounded bg-zinc-950 border-zinc-700 text-blue-600 focus:ring-0 text-xs"
-              />
-              <span>{t("Pauzuj przy ukryciu")}</span>
-            </label>
-          </div>
+          <SessionTimer sessionStatus={sessionStatus} elapsedMs={elapsedMs} limitMs={limitMs}
+            pauseOnHidden={pauseOnHidden} finished={coachStatusContext?.lifecycle === 'FINISHED'}
+            onStartTimer={onStartTimer} onPauseTimer={onPauseTimer} onResumeTimer={onResumeTimer}
+            onTogglePauseOnHidden={onTogglePauseOnHidden} />
         </div>
 
       </div>

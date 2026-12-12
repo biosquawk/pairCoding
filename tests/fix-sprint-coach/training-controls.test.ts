@@ -61,6 +61,15 @@ test('task retains explicit resume/start, consent, offline/provider errors and r
   assert.match(without,/brak zgody AI/);assert.match(without,/Ustawienia zgody AI/);
   assert.match(markup({runtime:{pending:'RUN'} as ClientState['runtime']},false),/Run\/Test: przygotowanie/);
 });
+test('the stopped clock permits explicit requests until the session actually finishes',()=>{
+  const ready=markup({sessionStatus:'STOPPED',coachMode:'UNAVAILABLE',coachSessionLifecycle:'READY'});
+  assert.match(ready,/jawne prośby w czacie i edytorze/);
+  assert.match(ready,/Rozpocznij trening/);
+  const finished=markup({sessionStatus:'STOPPED',coachMode:'UNAVAILABLE',coachSessionLifecycle:'FINISHED',aiStatus:'OFF'});
+  assert.match(finished,/Sesja została zakończona/);
+  assert.doesNotMatch(finished,/Rozpocznij trening|Wznów trening|Trener AI wyłączony/);
+});
+
 test('sidebar drag and window resize share the CSS viewport cap and leave room for the editor',()=>{
   const app=readFileSync('src/App.tsx','utf8');
   const constant=app.match(/const SIDEBAR_MAX_VIEWPORT_PERCENT = \d+;/)?.[0];

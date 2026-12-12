@@ -40,6 +40,7 @@ function blockingStatus(context: CoachStatusContext, ai: AiStatus) {
   if (context.leaseConflict) return 'Inna karta posiada dzierżawę sesji. Wróć do tamtej karty albo zamknij ją i połącz ponownie.';
   if (context.offline) return 'Brak połączenia z sesją. Połącz ponownie z backendem i sprawdź aktywną kartę.';
   if (!context.exerciseOpen) return 'Nie otwarto ćwiczenia. Wybierz ćwiczenie w otwartym projekcie.';
+  if (context.lifecycle === 'FINISHED') return 'Sesja została zakończona. Otwórz nowe ćwiczenie, aby skorzystać z trenera.';
   if (!context.consent) return 'Projekt nie ma zgody na AI. Otwórz ustawienia projektu, zaznacz zgodę na asystę trenera AI i wybierz „Zapisz Ustawienia”.';
   if (ai === 'OFF') return 'Nie skonfigurowano dostawcy AI. Poproś operatora o skonfigurowanie dostawcy na lokalnym serwerze.';
 }
@@ -51,7 +52,6 @@ const activeModeMessages: Partial<Record<CoachMode, string>> = {
 };
 
 function activeCoachStatus(context: CoachStatusContext, mode: CoachMode, timer: SessionStatus) {
-  if (context.lifecycle === 'FINISHED') return 'Sesja została zakończona. Otwórz nowe ćwiczenie, aby skorzystać z trenera.';
   if (mode === 'MUTED_MANUAL') return 'Trener jest ręcznie wyciszony. Użyj przycisku „Włącz trenera”.';
   if (context.presence === 'HIDDEN' || mode === 'MUTED_WINDOW_HIDDEN') return 'Trener czeka na widoczne okno. Wróć do karty ćwiczenia.';
   if (timer === 'PAUSED' || timer === 'STOPPED') return 'Zegar stoi. Trener odpowiada na jawne prośby w czacie i edytorze.';
