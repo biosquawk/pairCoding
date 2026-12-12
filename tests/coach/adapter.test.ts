@@ -177,6 +177,26 @@ test('external saves preserve a live editor question unless its anchor is remove
   }
 });
 
+test('a silent editor decision shows a visible result without another model call or file edit', async t => {
+  let calls = 0;
+  const f = fixture(t, {name: 'editor fixture', mode: 'CODEX', async decide(context) {
+    assert.equal(context.editorRequest?.intent, 'HINT');
+    calls++;
+    return {kind: 'SILENT', reason: 'LOCAL-SESSION-TOKEN-FIXTURE'};
+  }});
+  f.session.state.activeFilePath = 'main.py';
+  const source = 'a\n# co tu jest źle?\n';
+  f.adapter.savedEdit(f.studentWrite(source), 'a\n');
+  await until(() => calls === 1 && f.session.state.aiStatus === 'READY');
+  const result = 'Trener nie zwrócił odpowiedzi na prośbę z edytora.';
+  assert.ok(f.events.some(event => event.type === 'COACH_HINT_BUBBLE' && event.payload.text === result));
+  assert.equal(f.events.filter(event => event.type === 'CHAT_REPLY' && event.payload.text === result).length, 1);
+  assert.equal(JSON.stringify(f.events).includes('LOCAL-SESSION-TOKEN-FIXTURE'), false);
+  assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'), false);
+  assert.equal(calls, 1);
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), source);
+});
+
 test('a single save with identical requests writes at the selected committed comment', async t => {
   const lines: number[] = [];
   const suggestion = 'Zapisuje wynik ostatniego kroku.';

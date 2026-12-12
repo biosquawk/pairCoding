@@ -476,7 +476,12 @@ export class CoachAdapter {
       const stale = current?.version !== request.documentVersion;
       const mayWrite = !stale && this.fresh(context, generation, signal, request.intent !== 'HINT');
       if (request.intent === 'EDIT' && writable && mayWrite && decision.kind !== 'EDIT') throw new CoachResponseRejected('EDITOR_SCOPE');
-      if (decision.kind === 'SILENT') return;
+      if (decision.kind === 'SILENT') {
+        this.deliverEditorText(context.locale === 'en'
+          ? 'The coach returned no answer to the editor request.'
+          : 'Trener nie zwrócił odpowiedzi na prośbę z edytora.', request, pending);
+        return;
+      }
       if (decision.kind === 'EDIT') {
         if (request.intent !== 'EDIT' || decision.path !== request.path || decision.documentVersion !== request.documentVersion ||
             decision.workspaceVersion !== context.workspaceVersion)
