@@ -204,6 +204,30 @@ export class CoachAdapter {
     this.replyToChat(text, { reason: 'EDITOR_REQUEST', editorRequest });
   }
 
+  private providerReadyForTrigger(explicit: boolean, question?: ChatEntry): boolean {
+    const { session, locale } = this.options;
+    if (this.provider.mode === 'LOCAL_FALLBACK') {
+      this.setStatus('OFF');
+      if (question || !this.fallbackAnnounced) {
+        this.fallbackAnnounced = true;
+        this.options.emit('CHAT_REPLY', { replyTo: question?.messageId ?? null,
+          text: locale?.() === 'en'
+            ? 'The AI coach is off. Check the provider configuration in PairCoach. You can continue editing.'
+            : 'Trener AI jest wyłączony. Sprawdź konfigurację dostawcy w PairCoach. Możesz dalej edytować pliki.' });
+      }
+      return false;
+    }
+
+    if (session.state.aiStatus === 'OFF' || session.state.aiStatus === 'FAILED' && explicit) this.refreshAvailability();
+    if (!this.locallyAvailable && question) {
+      const text = locale?.() === 'en'
+        ? 'The configured AI provider is unavailable on this machine. Check the PairCoach provider configuration.'
+        : 'Skonfigurowany dostawca AI jest niedostępny. Sprawdź konfigurację dostawcy w PairCoach.';
+      this.replyToChat(text, { reason: 'CHAT', message: question });
+    }
+    return this.locallyAvailable && (session.state.aiStatus !== 'FAILED' || explicit);
+  }
+
   trigger(reason: 'EDIT' | 'CHAT' | 'RUN' | 'START' | 'OVERTIME', message?: ChatEntry): void {
     // Admission precedes even fallback replies, status changes and deferred triggers.
     if (this.closed || this.options.canAnalyze?.() === false) return;
@@ -224,20 +248,7 @@ export class CoachAdapter {
     }
     if ((reason === 'EDIT' || !this.editorRequest) && this.editTimer) { clearTimeout(this.editTimer); this.editTimer = null; }
     if (!this.options.workspace.settings.aiConsent) { this.abort(); this.setStatus('OFF'); return; }
-    if (this.provider.mode === 'LOCAL_FALLBACK') {
-      this.setStatus('OFF');
-      if (!this.fallbackAnnounced) {
-        this.fallbackAnnounced = true;
-        this.options.emit('CHAT_REPLY', { replyTo: message?.messageId ?? null,
-          text: this.options.locale?.() === 'en'
-            ? 'The AI coach is off. Check the provider configuration in PairCoach. You can continue editing.'
-            : 'Trener AI jest wyłączony. Sprawdź konfigurację dostawcy w PairCoach. Możesz dalej edytować pliki.' });
-      }
-      return;
-    }
-    if (this.options.session.state.aiStatus === 'OFF' ||
-        this.options.session.state.aiStatus === 'FAILED' && explicit) this.refreshAvailability();
-    if (!this.locallyAvailable || this.options.session.state.aiStatus === 'FAILED' && !explicit) return;
+    if (!this.providerReadyForTrigger(explicit, explicitChat ? message : undefined)) return;
     const enqueue = () => {
       if (reason === 'EDIT') this.editTimer = null;
       // Keep explicit authorization while edits arrive during its active provider

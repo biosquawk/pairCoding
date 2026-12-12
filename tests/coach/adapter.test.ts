@@ -485,6 +485,11 @@ test('TEST-025 consent off = zero provider invocations, fallback honestly OFF', 
   const notice = f.events.find(event => event.type === 'CHAT_REPLY');
   assert.match(notice?.payload.text, /Sprawdź konfigurację dostawcy/);
   assert.doesNotMatch(notice?.payload.text, /Gemini|GEMINI_API_KEY/);
+  fallback.trigger('OVERTIME');
+  fallback.trigger('CHAT', chat('fallback-one'));
+  fallback.trigger('CHAT', chat('fallback-two'));
+  assert.deepEqual(f.events.filter(event => event.type === 'CHAT_REPLY').map(event => event.payload.replyTo),
+    [null, 'fallback-one', 'fallback-two']);
   assert.equal(calls, 0);
   fallback.close();
 });
@@ -1375,6 +1380,8 @@ test('an unavailable configured provider is distinct from consent OFF and never 
   assert.equal(f.session.state.aiStatusReason, 'PROVIDER_UNAVAILABLE');
   f.adapter.trigger('CHAT',chat('not-admitted'));
   assert.equal(f.session.state.aiStatus, 'FAILED');
+  const notice = f.events.find(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'not-admitted');
+  assert.match(notice?.payload.text ?? '', /dostawca AI jest niedostępny/);
   f.workspace.updateSettings({...f.workspace.settings, aiConsent: false});
   assert.equal(f.session.state.aiStatus, 'OFF');
   assert.equal(f.session.state.aiStatusReason, undefined);
