@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { LiveBackend } from '../../src/services/LiveBackend';
 import { createPairCoachServer } from '../../src/server/http';
 import type * as Wire from '../../src/shared/protocol';
+import { fixtureRuntimeArguments } from '../qa/helpers';
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 const initial = (): Wire.SessionBundle => ({
   project: { projectId: 'project', sessionId: 'session', rootPath: 'unit', workspaceVersion: 1, files: [],
@@ -151,15 +152,18 @@ test('REAL socket loss after capture admission: valid task file, asynchronous au
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'finish-socket-edge-')), root = path.join(base, 'project'); fs.mkdirSync(root);
   fs.writeFileSync(path.join(root, 'challenge.md'), '# Real fixture task\n');
   fs.writeFileSync(path.join(root, 'main.py'), 'PRESERVED\n');
+  const runtimeArguments = await fixtureRuntimeArguments(base);
   const token = 'ephemeral-unit-integration', app = createPairCoachServer({ rootPath: root, dataDir: path.join(root, '.paircoach'),
-    token, port: 0, enableCoach: false, enableExecution: true });
+    token, port: 0, enableCoach: false, enableExecution: true, runtimeArguments, runtimeEnvironment: {} });
   const port = await app.listen(), posts: any[] = [], requests: string[] = [];
   let response: any, cut = false, client: LiveBackend | undefined;
+  t.after(async () => { client?.close(); await app.close(); fs.rmSync(base, { recursive: true, force: true }); });
+  const { layout } = JSON.parse(fs.readFileSync(path.join(app.workspace.dataDir, 'runtime-execution-layout.json'), 'utf8'));
+  assert.equal(path.dirname(layout.stateDirectory), path.join(base, '.paircoach-runtime', 'projects'));
   app.server.on('request', (req, res) => { if (req.method === 'POST' && req.url === '/api/session/finish') response = res; });
   app.workspace.on('snapshotCheckpoint', e => {
     if (e.phase === 'SNAPSHOT_FILE_CAPTURED' && !cut) { cut = true; assert.ok(response); response.destroy(); }
   });
-  t.after(async () => { client?.close(); await app.close(); fs.rmSync(base, { recursive: true, force: true }); });
   client = new LiveBackend({ baseUrl: `http://127.0.0.1:${port}`, token, clientId: 'real-tab',
     fetch: async (url, options) => {
       const pathname = new URL(String(url)).pathname; requests.push(pathname);
