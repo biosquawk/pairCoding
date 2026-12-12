@@ -153,18 +153,38 @@ const treeScript=`const fs=require('fs'),{spawn}=require('child_process');const 
 for(const mode of ['stop','timeout','finish'] as const) test(`G3 real parent/child ${mode}: REST responsive, tree ends, frozen finish ordering`,{timeout:120000},async t=>{
   const f=await liveNodeFixture(t,{'tree.cjs':treeScript},[scriptProfile('tree.cjs',mode==='timeout'?1000:5000)]);
   const run=await f.run();
-  await f.peer.take(m=>m.type==='RUN_OUTPUT'&&m.payload.chunk.includes('TREE_READY'));
+  try {
+    await f.peer.take(m=>m.type==='RUN_OUTPUT'&&m.payload.runId===run.runId&&m.payload.chunk.includes('TREE_READY'), 15_000);
+  } catch (error) {
+    const observed = f.peer.frames.filter(frame => frame.type==='RUN_STATE' && frame.payload.runId===run.runId)
+      .map(frame => frame.payload.status);
+    throw new Error(`Container did not emit TREE_READY (Run states: ${observed.join(', ') || 'none'})`, { cause: error });
+  }
   const physical=await f.processes(run.runId);
   assert.equal((await f.http('GET','/api/session')).status,200);
   assert.equal(fs.existsSync(path.join(f.rootPath,'pids.json')),false,'Program writes stay in its container, never the pupil workspace');
-  if(mode==='stop')assert.equal((await f.http('POST',`/api/run/${run.runId}/stop`,f.command())).status,202);
-  if(mode==='finish') {
-    const response=await f.http('POST','/api/session/finish',{...f.command(),reason:'COMPLETED',expectedWorkspaceVersion:f.app.workspace.workspaceVersion});
-    assert.equal(response.status,202);assert.equal(response.body.status,'PENDING');
-    const frozen=factsOnDisk(f.app);assert.equal(frozen.session.lifecycle,'FINISHED');assert.equal(frozen.runs[0].status,'CANCELLED');
-    assert.equal(f.app.session.state.lifecycle,'FINISHED');assert.equal(frozen.snapshot.snapshotId,response.body.snapshotId);
+  if(mode!=='timeout') {
+    // The mutating receipt waits for verified Docker cleanup. Independently
+    // retain the short read guard while that cleanup is in progress.
+    const settle = mode==='stop'
+      ? f.http('POST',`/api/run/${run.runId}/stop`,f.command(),30_000)
+      : f.http('POST','/api/session/finish',{...f.command(),reason:'COMPLETED',expectedWorkspaceVersion:f.app.workspace.workspaceVersion},30_000);
+    const [response, read] = await Promise.all([
+      settle,
+      f.peer.take(m=>m.type==='RUN_STATE'&&m.payload.runId===run.runId&&m.payload.status==='STOPPING')
+        .then(()=>f.http('GET','/api/session')),
+    ]);
+    assert.equal(response.status,202);
+    assert.equal(read.status,200);
+    if(mode==='finish') {
+      assert.equal(response.body.status,'PENDING');
+      const frozen=factsOnDisk(f.app);assert.equal(frozen.session.lifecycle,'FINISHED');assert.equal(frozen.runs[0].status,'CANCELLED');
+      assert.equal(f.app.session.state.lifecycle,'FINISHED');assert.equal(frozen.snapshot.snapshotId,response.body.snapshotId);
+    }
   }
-  const end=await until(async()=>(await f.http('GET',`/api/run/${run.runId}`)).body,r=>r.finishedAt!==null);
+  const terminal = await f.peer.take(m=>m.type==='RUN_STATE'&&m.payload.runId===run.runId&&m.payload.finishedAt!==null,30_000);
+  const end = (await f.http('GET',`/api/run/${run.runId}`)).body;
+  assert.equal(end.finishedAt, terminal.payload.finishedAt);
   assert.equal(end.status,mode==='timeout'?'TIMED_OUT':'CANCELLED');
   await f.absent(run.runId);
   t.diagnostic(JSON.stringify({scope:'PHYSICAL_DOCKER_NOT_HOST_FALLBACK',mode,runId:run.runId,...physical,status:end.status,containerAbsent:true}));

@@ -49,11 +49,17 @@ export async function liveNodeFixture(t:TestContext,files:Record<string,string>,
   const peer=new Peer({port,baseURL,clientId,sessionId,token,peers} as any);await peer.connect();
   // Consume the actual measured readiness already requested by HELLO, rather than
   // launching a duplicate expensive GET probe concurrently with that same measurement.
-  const measured=(await peer.take(m=>m.type==='SESSION_SNAPSHOT'&&m.payload.project.capabilities.execution.modes.RUN_MAIN.canRun)).payload.project;
+  // The actual readiness probe has a 30-second budget. The general WebSocket
+  // frame guard is shorter and is suitable only for responses without that probe.
+  const measured=(await peer.take(m=>m.type==='SESSION_SNAPSHOT'&&
+    m.payload.project.capabilities.execution.modes.RUN_MAIN.canRun, 35_000).catch(error => {
+    throw new Error('Physical Node runtime readiness was not confirmed after HELLO', { cause: error });
+  })).payload.project;
   const command=()=>({requestId:id(),clientId,sessionId});
-  const http=async(method:string,url:string,body?:unknown)=>{
+  const http=async(method:string,url:string,body?:unknown,timeoutMs=5000)=>{
+    const signal=url==='/api/run'?t.signal:AbortSignal.any([t.signal,AbortSignal.timeout(timeoutMs)]);
     const response=await fetch(baseURL+url,{method,headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
-      body:body===undefined?undefined:JSON.stringify(body),signal:url==='/api/run'?t.signal:AbortSignal.timeout(5000)});
+      body:body===undefined?undefined:JSON.stringify(body),signal});
     return {status:response.status,body:await response.json()};
   };
   const save=async(next:SettingsV2)=>{
