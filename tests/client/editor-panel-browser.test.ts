@@ -30,8 +30,9 @@ test('Monaco locks student edits during coach control and renders the current fi
     import {setUiLocale} from '/src/i18n.ts';
     setUiLocale('pl');
     const file = {path:'main.txt', kind:'FILE', version:1, content:'student'};
+    const other = {path:'notes.txt', kind:'FILE', version:1, content:'notes'};
     const changes = [], listeners = new Set();
-    const state = {scenario:{id:'fixture'}, files:[file], writeOwner:'STUDENT', isOffline:false, transportMode:'LIVE_BACKEND'};
+    const state = {scenario:{id:'fixture'}, files:[file,other], writeOwner:'STUDENT', isOffline:false, transportMode:'LIVE_BACKEND'};
     const noop = () => {}, subscribe = () => noop;
     globalThis.panelClient = {
       getState:() => state, setBuiltinLanguageProvider:noop,
@@ -41,12 +42,12 @@ test('Monaco locks student edits during coach control and renders the current fi
       fileHistory:async () => ({path:file.path, documentVersion:1, undo:0, redo:0}),
     };
     const root = createRoot(document.getElementById('root'));
-    let activeHintBubble = null;
+    let activeHintBubble = null, activePath = file.path, fileConflict = null;
     function render() {
-      root.render(<EditorPanel projectId="fixture" files={state.files} activePath={file.path}
-        openTabs={[file.path]} writeOwner={state.writeOwner} controlEpoch={0} fileConflict={null}
+      root.render(<EditorPanel projectId="fixture" files={state.files} activePath={activePath}
+        openTabs={[file.path,other.path]} writeOwner={state.writeOwner} controlEpoch={0} fileConflict={fileConflict}
         activePointer={null} activeHintBubble={activeHintBubble} activeProposal={null}
-        isBottomPanelVisible={false} activeBottomTab="console" onSelectTab={noop} onCloseTab={noop}
+        isBottomPanelVisible={false} activeBottomTab="console" onSelectTab={path => {activePath = path;render();}} onCloseTab={noop}
         onContentChange={(filePath, content) => changes.push({filePath, content})}
         onDismissBubble={() => {activeHintBubble = null;render();}} onBubblePosChange={noop}
         onProposalResponse={noop} onResolveConflict={noop}/>);
@@ -54,6 +55,7 @@ test('Monaco locks student edits during coach control and renders the current fi
     globalThis.editorFixture = {
       changes:() => changes,
       setOwner(owner){state.writeOwner=owner;for(const listener of listeners)listener(state);render();},
+      showOffTabConflict(){activePath=other.path;fileConflict={path:file.path,localDraftContent:'draft',diskContent:'disk'};render();},
       showHint(){activeHintBubble={id:'hint', path:file.path, documentVersion:1, line:1,
         text:'Sprawdź wartość.', severity:'NEUTRAL', createdAt:0};render();},
     };
@@ -82,7 +84,7 @@ test('Monaco locks student edits during coach control and renders the current fi
   const page = await browser.newPage();
   await page.route(/^https?:/, route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   const errors: string[] = [];
-  page.on('pageerror', error => errors.push(error.message));
+  page.on('pageerror', error => errors.push(error.stack ?? error.message));
   const coverage = process.env.NODE_V8_COVERAGE;
   if (coverage) await page.coverage.startJSCoverage();
   await page.goto(`${origin}/${path.relative(process.cwd(), fixture).split(path.sep).join('/')}/index.html`);
@@ -129,7 +131,18 @@ test('Monaco locks student edits during coach control and renders the current fi
   await expect.poll(() => page.evaluate('editorFixture.changes()')).toEqual([
     {filePath:'main.txt', content:'student live'}, {filePath:'main.txt', content:'student live again'},
   ]);
-  assert.deepEqual(errors, []);
+  assert.equal(errors.length, 0, errors.join('\n'));
+
+  await page.evaluate('editorFixture.showOffTabConflict()');
+  await expect(page.getByRole('textbox', { name: 'Edytor pliku notes.txt' })).toBeVisible();
+  await page.getByRole('status').getByRole('button', { name: 'Otwórz plik main.txt', exact: true }).click({timeout:3000});
+  await expect(page.getByRole('button', { name: 'Zachowaj mój lokalny draft', exact: true })).toBeVisible();
+  await page.getByText('Porównaj zachowane wersje', {exact:true}).click();
+  await expect(page.getByRole('textbox', { name: 'Draft lokalny konfliktu', exact: true })).toHaveValue('draft');
+  // Monaco 0.55 disposes the previous tab's WordHighlighter and can reject its pending debounce.
+  const unexpected = errors.filter(error =>
+    !(error.startsWith('Canceled: Canceled\n') && error.includes('Delayer.cancel') && error.includes('WordHighlighter.dispose')));
+  assert.deepEqual(unexpected, []);
 
   if (coverage) {
     const scripts = await saveChromiumSourceCoverage(page, origin, fixture, coverage);

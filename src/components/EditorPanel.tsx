@@ -737,7 +737,15 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         </div>
       </div>
 
-      {/* Conflict Banner (Item 3) */}
+      {fileConflict && fileConflict.path !== activePath && (
+        <div role="status" className="flex flex-wrap items-center gap-2 border-b border-amber-500 bg-amber-950 px-4 py-2 text-xs text-amber-200">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <strong>{t("Konflikt synchronizacji:")}</strong>
+          <button type="button" onClick={() => onSelectTab(fileConflict.path)} className="font-medium underline underline-offset-2">
+            {t("Otwórz plik {0}", { 0: fileConflict.path })}
+          </button>
+        </div>
+      )}
       {fileConflict && fileConflict.path === activePath && (
         <div className="bg-amber-950/95 border-b-2 border-amber-500 px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200 z-30 shadow-lg">
           <div className="flex items-center gap-2">
