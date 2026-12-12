@@ -142,6 +142,24 @@ for (const timing of ['before hash verification', 'before renderer acknowledgeme
   assert.equal(f.ws.sent.some(message => message.type === 'STEP_RENDERED'), false);
   assert.equal(f.changes().length, 0);
 });
+test('a valid coach render preserves a newer workspace version from another file', {timeout:3000}, async t => {
+  const f = await fixture(); t.after(() => f.client.close());
+  f.receive('CONTROL_STATE', { writeOwner: 'COACH', controlEpoch: 2, coachMode: 'INTERVENING', cooldownAfterVeto: false, interventionId: 'intervention', purpose: 'demo' });
+  const received = new Promise<CoachEditStep>(resolve => f.client.subscribe('step', resolve));
+  f.receive('COACH_STEP_EDIT', { stepId: 'step', interventionId: 'intervention', controlEpoch: 2, path: 'solution.ts',
+    baseVersion: 1, version: 2, workspaceVersion: 2,
+    range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 6 }, textBlock: 'coach',
+    contentHash: document('coach').contentHash });
+  const step = await received;
+  const external = { ...document('# External update', 2), path: 'challenge.md', languageId: 'markdown' };
+  f.receive('EXTERNAL_FILE_SYNC', { operation: 'UPDATED', path: external.path, version: 2, workspaceVersion: 3, document: external });
+  f.client.stepRendered(step, 'coach');
+  const state = f.client.getState();
+  assert.equal(state.workspaceVersion, 3);
+  assert.equal(state.files.find(file => file.path === external.path)?.content, external.content);
+  assert.equal(state.files.find(file => file.path === 'solution.ts')?.content, 'coach');
+  assert.equal(f.ws.sent.filter(message => message.type === 'STEP_RENDERED').length, 1);
+});
 test('seq gap halts steps, disconnects and retains draft; duplicate seq does not apply', async t => {
   const f = await fixture(); t.after(() => f.client.close());
   f.receive('CHAT_REPLY', { replyTo: null, text: 'first' });

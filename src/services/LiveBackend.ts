@@ -1226,8 +1226,14 @@ export class LiveBackend {
     if (actualContent !== pending.content) { this.fail(new Error('Model edytora nie zgadza się z zapisanym krokiem.')); this.resync(); return; }
     this.invalidateEditorView();
     this.documents.set(p.path, { ...this.documents.get(p.path)!, content: pending.content, version: p.version, contentHash: p.contentHash });
-    if (this.project) { this.project.workspaceVersion = p.workspaceVersion; const f = this.project.files.find(f => f.path === p.path); if (f) f.version = p.version; this.projectState(this.project); }
-    this.pendingSteps.delete(p.stepId); this.state.workspaceVersion = p.workspaceVersion;
+    if (this.project) {
+      this.project.workspaceVersion = Math.max(this.project.workspaceVersion, p.workspaceVersion);
+      const file = this.project.files.find(file => file.path === p.path);
+      if (file) file.version = p.version;
+      this.projectState(this.project);
+    }
+    this.pendingSteps.delete(p.stepId);
+    this.state.workspaceVersion = Math.max(this.state.workspaceVersion, p.workspaceVersion);
     this.send('STEP_RENDERED', { stepId: p.stepId, interventionId: p.interventionId, documentVersion: p.version }); this.publish();
   }
   triggerVeto() {
