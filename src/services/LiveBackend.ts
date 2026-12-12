@@ -1414,13 +1414,25 @@ export class LiveBackend {
   closeDurableProject() {return this.projectCommand('close');}
   async saveProjectWorkspace(workspace:ProjectWorkspace):Promise<boolean> {
     if(!validProjectWorkspace(workspace)||!this.state.durableProject||this.projectCommandPending||this.openingProject)return false;
-    const projectId=this.state.durableProject.id,sessionId=this.session?.sessionId,requestGeneration=++this.workspaceSaveGeneration,languageGeneration=this.localeGeneration;
+    const projectId = this.state.durableProject.id, sessionId = this.session?.sessionId;
+    const requestGeneration = ++this.workspaceSaveGeneration;
+    const current = () => !this.stopped && this.state.durableProject?.id === projectId &&
+      this.session?.sessionId === sessionId && requestGeneration === this.workspaceSaveGeneration;
     try {
       const value=await this.http<DurableProjectState>('/api/durable-project/workspace','POST',this.durableBody({workspace}));
-      if(this.state.durableProject?.id!==projectId||this.session?.sessionId!==sessionId||requestGeneration!==this.workspaceSaveGeneration)return false;
-      if(languageGeneration!==this.localeGeneration){value.locale=this.state.locale;if(value.durableProject)value.durableProject.locale=this.state.locale;}
-      this.acceptDurableState(value);this.publish();return true;
-    }catch(error){this.state.projectError=error instanceof Error?error.message:String(error);this.publish();return false;}
+      if (!current()) return false;
+      if (!validateDurableProjectState(value) || value.durableProject?.id !== projectId)
+        throw new Error('Nie potwierdzono zapisu zakładek bieżącego projektu.');
+      this.state.durableProject = { ...this.state.durableProject!, workspace: value.durableProject.workspace };
+      this.publish();
+      return true;
+    } catch (error) {
+      if (current()) {
+        this.state.projectError = error instanceof Error ? error.message : String(error);
+        this.publish();
+      }
+      return false;
+    }
   }
   private acceptLocaleReadback(value: DurableProjectState): boolean {
     if (!validateDurableProjectState(value)) throw Error('INVALID_LOCALE');

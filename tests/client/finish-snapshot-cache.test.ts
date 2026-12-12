@@ -307,6 +307,19 @@ test('REAL delayed language response leaves the current exercise selected', { ti
   assert.equal(f.client.getState().locale, 'en');
 });
 
+test('REAL delayed workspace Save keeps the newer coach model selection', { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const held = f.hold('/api/durable-project/workspace');
+  const workspace = { ...f.client.getState().durableProject!.workspace, sidebarTab: 'chat' as const };
+  const saving = f.client.saveProjectWorkspace(workspace);
+  await held.arrived.promise;
+  assert.equal(await f.client.setCoachModelTier('luna'), true);
+  held.release.resolve();
+  assert.equal(await saving, true);
+  assert.equal(f.client.getState().durableProject?.workspace.sidebarTab, 'chat');
+  assert.equal(f.client.getState().coachModelTier, 'luna');
+});
+
 for (const dropOld of [false, true]) {
   test(`REAL close guard: delayed ${dropOld ? 'error' : 'success'} publishes nothing after disposal`, async t => {
     const f = await fixture(t), old = f.hold('/api/snapshots', dropOld), oldRead = f.client.refreshSnapshots(); await old.arrived.promise;
