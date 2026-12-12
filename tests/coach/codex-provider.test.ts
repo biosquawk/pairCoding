@@ -87,6 +87,41 @@ test('a resumed turn that has already started is accounted for and is not automa
   assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
 });
 
+test('a rollout first seen after resume cannot bill historical usage', async t => {
+  const f = await fake(t, `
+    const resume=argv.indexOf('resume');
+    if(resume===-1){
+      const id=require('node:crypto').randomUUID();
+      ${success.replace("'synthetic'", 'id')}
+    }else{
+      const id=argv[resume+1];
+      const dirs=require('node:path').join(process.env.CODEX_HOME,'sessions',id);
+      fs.mkdirSync(dirs,{recursive:true});
+      const stale={input_tokens:250000,output_tokens:100};
+      const receipt=[{type:'task_started'},{type:'token_count',info:{last_token_usage:stale,total_token_usage:stale}}];
+      fs.writeFileSync(require('node:path').join(dirs,'rollout-'+id+'.jsonl'),
+        receipt.map(payload=>JSON.stringify({type:'event_msg',payload})).join('\\n')+'\\n');
+      emit({type:'thread.started',thread_id:id});
+      emit({type:'turn.started'});
+      emit({type:'turn.failed',error:{message:'stream disconnected before completion'}});
+    }
+  `);
+  const previous = process.env.PAIRCOACH_CODEX_STATE;
+  process.env.PAIRCOACH_CODEX_STATE=path.join(f.base,'private-codex');
+  t.after(() => {
+    if (previous === undefined) delete process.env.PAIRCOACH_CODEX_STATE;
+    else process.env.PAIRCOACH_CODEX_STATE=previous;
+  });
+  const budget = new ModelBudget();
+  const provider = new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget);
+  const signal = new AbortController().signal;
+  await provider.decide(context,signal);
+  await assert.rejects(provider.decide(context,signal),{message:'COACH_CODEX_INCOMPLETE'});
+  assert.deepEqual(budget.snapshot(),{
+    calls:2,inputTokens:1,cachedInputTokens:0,outputTokens:1,unmeasuredAborts:1,
+  });
+});
+
 test('a growing exercise thread rotates before another expensive resume', async t => {
   const f = await fake(t, success.replace('input_tokens:1,output_tokens:1',
     "input_tokens:argv.includes('resume')?14000:10000,output_tokens:1"));

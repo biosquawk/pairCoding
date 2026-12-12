@@ -20,8 +20,18 @@ export async function locateRollout(home: string, threadId?: string) {
     .filter(file => file.isFile() && file.name.endsWith('-' + threadId + '.jsonl'));
   if (candidates.length !== 1) return;
   const file = path.join(candidates[0].parentPath, candidates[0].name);
-  const { size } = await fs.stat(file);
-  return { file, size };
+  const { size, dev, ino } = await fs.stat(file);
+  return { file, size, dev, ino };
+}
+
+type Rollout = NonNullable<Awaited<ReturnType<typeof locateRollout>>>;
+
+export function turnUsageOffset(rollout: Rollout, resumed: boolean, previous?: Rollout): number | undefined {
+  if (!resumed) return 0;
+  // A resumed thread can already contain other turns. Read an appended suffix
+  // only when the file has the same identity as before spawning the CLI.
+  if (previous?.file === rollout.file && previous.dev === rollout.dev && previous.ino === rollout.ino)
+    return previous.size;
 }
 
 /** Codex 0.174 emits thread totals to stdout on resume. The local rollout also

@@ -12,7 +12,7 @@ import {coachTokenReason, type ModelBudget} from './ModelBudget';
 import type {TokenUsageReason} from '../../shared/token-usage';
 import {coachFailureCodes, type CoachFailure, type CoachFailureCode} from '../../shared/coachFailure';
 import type {CoachModelTier} from '../../shared/coachModel';
-import { nativeUsage, locateRollout, readTurnUsage, type NativeUsage } from './CodexUsage';
+import { nativeUsage, locateRollout, readTurnUsage, turnUsageOffset, type NativeUsage } from './CodexUsage';
 import { journalCodexCall } from './CodexCallJournal';
 import { exerciseTurn, type ExerciseCheckpoint, type ExerciseContext } from './exerciseContext';
 import {COACH_DECISION_SCHEMA, codexDecisionContract} from './schema';
@@ -376,7 +376,8 @@ export class CodexCoachProvider implements CoachProvider {
           exitCode = code;
           try {
             const rollout = threadId && await locateRollout(codexHome, threadId).catch(() => undefined);
-            const fromRollout = rollout && await readTurnUsage(rollout.file, previousRollout?.size).catch(() => undefined);
+            const offset = rollout ? turnUsageOffset(rollout, !!resumeId, previousRollout) : undefined;
+            const fromRollout = rollout && offset !== undefined ? await readTurnUsage(rollout.file, offset).catch(() => undefined) : undefined;
             // Without a native rollout, a compatible wrapper may supply per-invocation JSONL.
             const measured = fromRollout || (completed && !rollout && !previousRollout ? stdoutUsage : undefined);
             if (measured || completed) dispatched();
