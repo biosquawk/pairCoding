@@ -45,6 +45,11 @@ function canPresentCoachOutput(message: ServerMessage, locale: Locale, switching
   return !switching && (!outputLocale || outputLocale === locale);
 }
 
+function isDocumentReadForPath(document: Wire.Document | null, path: string): document is Wire.Document {
+  return !!document && document.path === path && Number.isSafeInteger(document.version) &&
+    document.version >= 1 && typeof document.content === 'string' && typeof document.readOnly === 'boolean';
+}
+
 function matchesSettingsProject(value: ProjectV2, before: ProjectSnapshot, expectedVersion: number): boolean {
   return value.projectId === before.projectId && value.sessionId === before.sessionId &&
     value.rootPath === before.rootPath && value.workspaceVersion === expectedVersion &&
@@ -727,8 +732,7 @@ export class LiveBackend {
     let doc: Wire.Document;
     try {
       doc = await this.http<Wire.Document>(`/api/file?path=${encodeURIComponent(path)}`);
-      if (!doc || doc.path !== path || !Number.isSafeInteger(doc.version) || doc.version < 1 ||
-        typeof doc.content !== 'string' || typeof doc.readOnly !== 'boolean') {
+      if (!isDocumentReadForPath(doc, path)) {
         throw new Error('Dokument zmienił się podczas odczytu. Zachowano lokalną pracę.');
       }
     }
@@ -1272,9 +1276,9 @@ export class LiveBackend {
       const doc = await this.http<Wire.Document>(`/api/file?path=${encodeURIComponent(path)}`);
       if (!pending()) return; // Replacement, a fresh file publication, or deletion won the race.
       const known = listed.version;
-      if (this.session?.controlEpoch !== scope.controlEpoch || !doc || doc.path !== path ||
-          typeof known !== 'number' || !Number.isSafeInteger(doc.version) || doc.version < Math.max(known, previous.version) ||
-          typeof doc.content !== 'string' || typeof doc.readOnly !== 'boolean' || contentSha256(doc.content) !== doc.contentHash)
+      if (this.session?.controlEpoch !== scope.controlEpoch || !isDocumentReadForPath(doc, path) ||
+          typeof known !== 'number' || doc.version < Math.max(known, previous.version) ||
+          contentSha256(doc.content) !== doc.contentHash)
         throw new Error('Nie potwierdzono bieżącej treści dokumentu.');
       // Even identical bytes on disk are not proof of this old receipt or a choice to drop the draft.
       this.installDocument(doc, true, true); this.publish();
