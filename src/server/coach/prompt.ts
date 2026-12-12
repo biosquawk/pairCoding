@@ -28,6 +28,7 @@ export const DURABLE_COACH_RULES = '\nUse the latest durableProject rules, notes
 const FILE_HISTORY_RULES = '\nHistoria edycji aktywnego pliku jest niezależna od kopii ćwiczenia. Pole fileHistory zawiera liczbę dostępnych kroków undo i redo. Gdy bieżąca wiadomość prosi o cofnięcie ostatniej operacji lub ponowienie cofniętej operacji w aktywnym pliku, zwróć HISTORY_APPLY z action UNDO lub REDO, jeżeli właściwy licznik jest dodatni. Jeśli uczeń prosi o wgląd, porównanie lub opis poprzedniej wersji, zwróć HISTORY_READ z action UNDO (wstecz) lub REDO (naprzód) oraz steps licząc od aktualnej wersji. To nie zmienia pliku. Po otrzymaniu fileHistory.preview zwróć REPLY na podstawie odczytanej wersji. Jeżeli preview.truncated jest prawdą, zaznacz, że widzisz fragment. Nigdy nie twierdź, że zmiana została wykonana, zanim program ją potwierdzi. Nie proponuj przywrócenia kopii ćwiczenia dla zwykłego cofnięcia edycji.';
 
 export function coachTurnRules(context: Readonly<CoachContext>, editFormat: 'range' | 'lines' = 'range'): string {
+  if (context.fileHistory?.preview) return '\nOdpowiedz REPLY na bieżące pytanie o historię pliku na podstawie fileHistory.preview i aktualnego kodu. Jeżeli preview.truncated jest prawdą, zaznacz, że widzisz fragment. Odczyt historii nie zmienił pliku.';
   const request = context.editorRequest;
   const base = (context.fileHistory ? FILE_HISTORY_RULES : '') +
     (request ? editorRequestRules(request.intent, editFormat) : '');

@@ -14,6 +14,7 @@ import { acquireCodexHome, sharedCodexHome } from '../../src/server/coach/CodexH
 import { routeCodex } from '../../src/server/coach/codexConfig';
 import { codexDecisionContract } from '../../src/server/coach/schema';
 import { applyTextEdit } from '../../src/server/coach/edits';
+import { coachTurnRules } from '../../src/server/coach/prompt';
 
 const failed: CoachRunFacts = {
   runId: 'failed-run', mode: 'RUN_TESTS', status: 'FAILED', exitCode: 1, workspaceVersionAtStart: 1,
@@ -82,6 +83,44 @@ test('a large source is sent once with a compact numbered excerpt starting at th
   const resumed = exerciseTurn(edit, turn.state).input;
   assert.deepEqual(resumed.activeFileLines, turn.input.activeFileLines);
   assert.deepEqual((resumed as {changes?:object[]}).changes, []);
+});
+
+test('history follow-up reuses the current source on resume and retains both versions on a fresh thread', () => {
+  const path = 'main.py';
+  const content = 'current_value = 1\n'.repeat(1600);
+  const historical = 'previous_value = 0\n';
+  const chat: CoachContext = {
+    ...context, documents: [{ path, version: 2, content }],
+    messages: [{ messageId: 'compare', author: 'STUDENT', text: 'Compare this file with its previous version.',
+      createdAt: '2026-01-01T10:00:00Z' }],
+    trigger: { reason: 'CHAT', messageId: 'compare' },
+    fileHistory: { path, documentVersion: 2, undo: 1, redo: 0 },
+  };
+  const first = exerciseTurn(chat);
+  assert.ok(first.input.activeFileLines?.length);
+  assert.equal(first.state.sent.get(path)?.content, content);
+  const history: CoachContext = { ...chat, fileHistory: { ...chat.fileHistory!,
+    preview: { action: 'UNDO', steps: 1, content: historical, truncated: false },
+  } };
+
+  const resumed = exerciseTurn(history, first.state);
+  assert.equal(resumed.input.activeFileLines?.length ?? 0, 0);
+  assert.ok('changes' in resumed.input);
+  assert.deepEqual(resumed.input.changes, []);
+  assert.equal(resumed.input.request?.text, chat.messages[0].text);
+  assert.equal(resumed.input.fileHistory?.preview?.content, historical);
+  assert.ok(Buffer.byteLength(JSON.stringify(resumed.input)) < 1024);
+  assert.equal(resumed.state.sent.get(path)?.content, content);
+
+  const fresh = exerciseTurn(history);
+  assert.equal(fresh.input.activeFileLines, undefined);
+  assert.ok('documents' in fresh.input);
+  assert.deepEqual(fresh.input.documents, history.documents);
+  assert.equal(fresh.input.fileHistory?.preview?.content, historical);
+  assert.equal(fresh.state.sent.get(path)?.content, content);
+  assert.deepEqual(codexDecisionContract(history).schema.oneOf.map(branch => branch.properties?.kind.const), ['REPLY']);
+  assert.match(coachTurnRules(history), /fileHistory\.preview.*aktualnego kodu/);
+  assert.doesNotMatch(coachTurnRules(history), /HISTORY_READ|HISTORY_APPLY/);
 });
 
 test('identical compact schemas still bind hints to the evidence of each turn', () => {

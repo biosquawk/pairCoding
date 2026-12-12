@@ -141,7 +141,9 @@ function addChangedObservedDocuments(targets: Map<string, Document>, observed: M
 }
 
 function activeSourceView(context: Readonly<CoachContext>, active?: Document) {
-  if (!active) return undefined;
+  // The history follow-up can only reply. Current source is still available
+  // from the thread's document state or from the fresh turn's documents.
+  if (!active || context.fileHistory?.preview) return undefined;
   const showLineNumbers = context.editorRequest?.intent === 'EDIT' ||
     (context.trigger?.reason === 'CHAT' && !active.readOnly && isCoachWriteAllowed(active.path, context));
   return showLineNumbers
