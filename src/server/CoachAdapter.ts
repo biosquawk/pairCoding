@@ -619,23 +619,12 @@ export class CoachAdapter {
   private async applyHintDecision(decision: Extract<CoachDecision, { kind: 'HINT' }>, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
     this.assertHintEvidence(decision, context);
     if (Array.from(decision.text).length > 400) return this.replyToChat(decision.text, pending);
-    if (decision.path) {
-      const document = context.documents.find(doc => doc.path === decision.path);
-      if (!document) throw new Error('STALE_HINT');
-      const source = this.options.workspace.getDocument(decision.path);
-      if (document.version !== decision.documentVersion || source.version !== decision.documentVersion) throw new Error('STALE_HINT');
-      // A redacted view is not a coordinate system for the original document.
-      if (document.content !== source.content) throw new Error('UNMAPPED_HINT');
-      if (decision.range) {
-        try { viewOffsets(document.content, null, decision.range); }
-        catch (error) {
-          if (!(error instanceof AppError) || error.code !== 'INVALID_VIEW') throw error;
-          // Keep a valid hint's text without pointing at invalid coordinates.
-          this.clearPointer();
-          if (pending.reason === 'EDIT') return this.inlineHint(decision.text, document, decision.range.startLine);
-          return this.replyToChat(decision.text, pending);
-        }
-      }
+    const invalidAnchor = this.invalidHintAnchor(decision, context);
+    if (invalidAnchor) {
+      // Keep a valid hint's text without pointing at invalid coordinates.
+      this.clearPointer();
+      if (pending.reason === 'EDIT') return this.inlineHint(decision.text, invalidAnchor.document, invalidAnchor.line);
+      return this.replyToChat(decision.text, pending);
     }
     const id = randomUUID();
     this.clearPointer();
@@ -650,10 +639,28 @@ export class CoachAdapter {
     const citations=context.sprint?.sources.filter(s=>decision.evidenceIds.includes(s.id)).map(s=>
       s.sourceTitle+' / '+s.section+(s.quote?' — „'+s.quote+'”':''))??[];
 
-    this.options.emit('COACH_HINT_BUBBLE', { id, ...hint, text: redactSecrets(hint.text, this.sensitive) });
-    this.rememberReply(redactSecrets(hint.text, this.sensitive));
+    const text = redactSecrets(hint.text, this.sensitive);
+    this.options.emit('COACH_HINT_BUBBLE', { id, ...hint, text });
+    this.rememberReply(text);
     if(citations.length)this.options.emit('CHAT_REPLY',{replyTo:null,text:redactSecrets(citations.slice(0,2).join('\n'),this.sensitive)});
     await this.remember(decision.kind, decision.path, generation, signal);
+  }
+
+  private invalidHintAnchor(decision: Extract<CoachDecision, { kind: 'HINT' }>, context: CoachContext):
+    { document: CoachContext['documents'][number]; line: number } | undefined {
+    if (!decision.path) return;
+    const document = context.documents.find(doc => doc.path === decision.path);
+    if (!document) throw new Error('STALE_HINT');
+    const source = this.options.workspace.getDocument(decision.path);
+    if (document.version !== decision.documentVersion || source.version !== decision.documentVersion) throw new Error('STALE_HINT');
+    // A redacted view is not a coordinate system for the original document.
+    if (document.content !== source.content) throw new Error('UNMAPPED_HINT');
+    if (!decision.range) return;
+    try { viewOffsets(document.content, null, decision.range); }
+    catch (error) {
+      if (!(error instanceof AppError) || error.code !== 'INVALID_VIEW') throw error;
+      return { document, line: decision.range.startLine };
+    }
   }
 
   private async applyDecision(decision: CoachDecision, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
