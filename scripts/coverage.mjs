@@ -210,6 +210,24 @@ function createFixtureDirectory(root) {
   return fs.mkdtempSync(path.join(outside ? temporary : path.dirname(checkout), 'paircoach-fixtures-'));
 }
 
+function makeOwnedFixtureDirectoriesWritable(directory) {
+  const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+  if (!stat?.isDirectory() || stat.uid !== process.getuid?.()) return;
+  if ((stat.mode & 0o700) !== 0o700) fs.chmodSync(directory, 0o700);
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true }))
+    if (entry.isDirectory()) makeOwnedFixtureDirectoriesWritable(path.join(directory, entry.name));
+}
+
+function removeFixtureDirectory(directory) {
+  const remove = () => fs.rmSync(directory, { recursive: true, force: true });
+  try { remove(); }
+  catch (error) {
+    if (!['EACCES', 'EPERM'].includes(error.code)) throw error;
+    makeOwnedFixtureDirectoriesWritable(directory);
+    remove();
+  }
+}
+
 function summarizeCoverageFailure(file, lane) {
   // The witness emits one testcase per line with escaped attributes. Keep the
   // case identity short enough to survive a later lane and c8's output summary.
@@ -219,7 +237,7 @@ function summarizeCoverageFailure(file, lane) {
   return [`Coverage test failure in ${lane}`, ...cases.slice(0, 6)].join('\n');
 }
 
-export async function runCoverageGroups(root, groups) {
+export async function runCoverageGroups(root, groups, parentFixtureDirectory) {
   const target = path.join(root, 'target');
   const surefire = path.join(target, 'surefire-reports');
   const published = path.join(surefire, 'paircoach-coverage');
@@ -231,7 +249,7 @@ export async function runCoverageGroups(root, groups) {
   const reports = path.join(stage, 'paircoach-coverage', 'surefire-reports');
   let tmp;
   try {
-    tmp = createFixtureDirectory(root);
+    tmp = parentFixtureDirectory ?? createFixtureDirectory(root);
     fs.mkdirSync(reports, { recursive: true });
     // Run the two lanes together but keep batches within each lane sequential.
     // Case filters and command-line length limits can split a lane into batches.
@@ -284,14 +302,14 @@ export async function runCoverageGroups(root, groups) {
     if (results.every(result => result.status === 'fulfilled')) fs.renameSync(path.dirname(reports), published);
     if (failures.length) throw Error(failures.join('\n'));
   } finally {
-    try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); }
+    try { if (tmp && !parentFixtureDirectory) removeFixtureDirectory(tmp); }
     finally { fs.rmSync(stage, { recursive: true, force: true }); }
   }
 }
 async function tests() {
   const selection = boundedSelection(root);
   report(selection);
-  await runCoverageGroups(root, testArguments(selection));
+  await runCoverageGroups(root, testArguments(selection), process.env.PAIRCOACH_COVERAGE_FIXTURES);
 }
 async function coverage() {
   // Fail before measurement for an unclassified/missing source, never silently shrink scope.
@@ -301,11 +319,22 @@ async function coverage() {
   for (const name of ['lcov.info', 'coverage-summary.json', 'coverage-final.json', 'measurement.json']) {
     fs.rmSync(path.join(root, 'coverage', name), { force: true });
   }
+  // The c8 owner terminates its full process group before removing fixtures.
+  // Inner lanes may time out while their test children still hold immutable inputs.
+  const fixtures = createFixtureDirectory(root);
   let failure;
   try {
     await runBounded(process.execPath, [path.join(root, 'node_modules/c8/bin/c8.js'), '--config', '.c8rc.json',
-      process.execPath, 'scripts/coverage.mjs', '--tests'], { timeout: boundedCoverageMs, env: { ...process.env, PAIRCOACH_COVERAGE_OWNED_GROUP: '1' } });
+      process.execPath, 'scripts/coverage.mjs', '--tests'], { timeout: boundedCoverageMs,
+      env: { ...process.env, PAIRCOACH_COVERAGE_OWNED_GROUP: '1', PAIRCOACH_COVERAGE_FIXTURES: fixtures } });
   } catch (error) { failure = error; }
+  finally {
+    try { removeFixtureDirectory(fixtures); }
+    catch (error) {
+      if (failure) console.error('Coverage fixture cleanup also failed: ' + error.message);
+      else failure = error;
+    }
+  }
   const lcov = fs.readFileSync(path.join(root, 'coverage/lcov.info'), 'utf8');
   const match = assertLcovInventory(lcov, inventory, root);
   fs.writeFileSync(path.join(root, 'coverage/inventory.json'), JSON.stringify(inventory, null, 2) + '\n');

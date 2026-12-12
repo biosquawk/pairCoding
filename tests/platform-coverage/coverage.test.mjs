@@ -145,6 +145,36 @@ test('bounded coverage starts both lanes with temporary fixtures outside the che
   }
 });
 
+test('bounded coverage removes owned immutable inputs without following directory symlinks', { skip: process.platform === 'win32' }, async t => {
+  const { runCoverageGroups } = await import('../../scripts/coverage.mjs');
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-immutable-'));
+  t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
+  const external = path.join(checkout, 'external');
+  fs.mkdirSync(external, { mode: 0o500 });
+  const lanes = ['tsx', 'nativeMjs'].map(lane => {
+    const file = `tests/${lane}.test.mjs`;
+    write(checkout, file, `import test from 'node:test';
+      import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+      test('leave an immutable input like the executor after a premature exit', () => {
+        const dir=fs.mkdtempSync(path.join(os.tmpdir(),'${lane}-'));
+        fs.writeFileSync(path.join(dir,'source'), 'read-only input');
+        fs.symlinkSync(${JSON.stringify(external)}, path.join(dir,'external'), 'dir');
+        fs.chmodSync(dir, 0o500);
+        fs.writeFileSync(${JSON.stringify(lane + '.tmp')}, dir);
+      });`);
+    return { lane, args: ['--test', file] };
+  });
+  const context = process.env.NODE_TEST_CONTEXT;
+  delete process.env.NODE_TEST_CONTEXT;
+  try { await runCoverageGroups(checkout, lanes); }
+  finally { if (context !== undefined) process.env.NODE_TEST_CONTEXT = context; }
+  for (const { lane } of lanes) {
+    const dir = fs.readFileSync(path.join(checkout, lane + '.tmp'), 'utf8');
+    assert.equal(fs.existsSync(dir), false, dir);
+  }
+  assert.equal(fs.statSync(external).mode & 0o777, 0o500);
+});
+
 test('bounded coverage publishes an additional batch without dropping its lane or test filter', async t => {
   const { runCoverageGroups } = await import('../../scripts/coverage.mjs');
   const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-batches-'));
