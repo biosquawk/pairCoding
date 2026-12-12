@@ -15,6 +15,7 @@ import type { CoachContext } from '../../src/server/coach/context';
 import type { ChatEntry, CoachDecision, Run, TextEdit } from '../../src/shared/protocol';
 import { codexDecisionContract } from '../../src/server/coach/schema';
 import { applyTextEdit } from '../../src/server/coach/edits';
+import { exerciseTurn } from '../../src/server/coach/exerciseContext';
 import { applyWireEdit } from '../../src/services/LiveBackend';
 import { validateV2WireShape } from '../../src/shared/validation-v2';
 
@@ -735,6 +736,44 @@ test('TEST-008 real WriteGate commits one step then waits for exact STEP_RENDERE
   f.adapter.stepRendered({ stepId: second.stepId, interventionId: second.interventionId, documentVersion: second.version });
   await until(() => f.session.getSession().writeOwner === 'STUDENT');
   assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'xxa\n');
+});
+
+test('a follow-up chat sees the actual committed edit span after a veto between steps', async t => {
+  const original = 'def example():\n    return -1\n\ndef target():\n    return -2\n';
+  const corrected = original.replace('return -2', 'return -3');
+  const contexts: CoachContext[] = [];
+  const f = fixture(t, {name:'fixture', mode:'CODEX', async decide(context) {
+    contexts.push(context);
+    if (context.trigger?.messageId !== 'apply') return {kind:'REPLY', text:'I checked the saved changes.'};
+    return plan(context, [
+      {range:{startLine:1,startColumn:1,endLine:6,endColumn:1},textBlock:corrected},
+      insertion,
+    ]);
+  }});
+  f.session.state.activeFilePath = 'main.py';
+  const before = f.studentWrite(original);
+  f.controls.autoRender = false;
+  f.adapter.trigger('CHAT', chat('apply','Correct target.'));
+  await until(() => f.events.some(event => event.type === 'COACH_STEP_EDIT'));
+  f.session.veto();
+  const saved = f.workspace.getDocument('main.py');
+  assert.equal(saved.content, corrected);
+  assert.equal(f.events.filter(event => event.type === 'COACH_STEP_EDIT').length, 1);
+  f.adapter.trigger('CHAT', chat('explain','Which part changed?'));
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'explain'));
+  const after = contexts[1];
+  assert.deepEqual(exerciseTurn(after).input.recentCoachEdits, [{
+    path:'main.py', fromVersion:before.version, toVersion:saved.version,
+    startLine:5, endBeforeLine:5, endAfterLine:5, current:true,
+  }]);
+
+  f.studentWrite(corrected + '# Student note\n');
+  f.adapter.trigger('CHAT', chat('explain-again','Which edit is still current?'));
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'explain-again'));
+  const newer = contexts[2];
+  assert.equal(exerciseTurn(newer).input.recentCoachEdits?.[0].current, false);
+  const excluded = {...newer, documents:newer.documents.filter(document => document.path !== 'main.py')};
+  assert.equal(exerciseTurn(excluded).input.recentCoachEdits, undefined);
 });
 
 test('TEST-007 CONTROL_READY rejects changed workspace and missing ACK timeout unlocks', async t => {

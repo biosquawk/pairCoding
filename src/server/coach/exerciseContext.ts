@@ -208,6 +208,15 @@ function runProjection(run: CoachContext['lastRun'], workspaceVersion: number, p
   };
 }
 
+function recentCoachEdits(context: Readonly<CoachContext>, observed: Map<string, Document>) {
+  if (context.trigger?.reason !== 'CHAT') return;
+  const entries = context.previousInterventions.flatMap(({ path, edit }) => {
+    const document = path && observed.get(path);
+    return document && edit ? [{ path: document.path, ...edit, current: document.version === edit.toVersion }] : [];
+  }).slice(-3);
+  return entries.length ? entries : undefined;
+}
+
 export function exerciseTurn(context: Readonly<CoachContext>, previous?: ExerciseContext) {
   const observed = new Map(context.documents.map(document => [document.path, document]));
   const active = observed.get(context.editorRequest?.path ?? context.activeFilePath ?? '');
@@ -233,6 +242,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     view: editorView(context.view),
     ...(includeRun && runProjection(run, context.workspaceVersion, previous?.runId)),
     fileHistory: context.fileHistory,
+    recentCoachEdits: recentCoachEdits(context, observed),
     sprint: sprint.snapshot,
     evidence: context.allowedEvidenceIds?.flatMap((id, index) =>
       !includeRun && id === context.lastRun?.runId ? [] : [{ index, id }]),

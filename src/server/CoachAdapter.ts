@@ -7,6 +7,7 @@ import type { SessionController } from './SessionController';
 import type { WriteGate } from './WriteGate';
 import { viewOffsets } from './EditorView';
 import { AppError } from './errors';
+import { patchBetween } from './EditHistory';
 import { buildContext, CoachContextTooLarge, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, matchesContextPattern, redactSecrets } from './coach/context';
 import type { CoachContext, EditorRequest } from './coach/context';
 import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, editorRequestMatches, repeatsCommentRequest, requestedCommentText } from './coach/editorRequest';
@@ -911,10 +912,12 @@ export class CoachAdapter {
           (request && state.activeFilePath !== request.path) ||
           session.leaseClientId !== lease || !isCoachWriteAllowed(plan.path, workspace.settings)) throw new Error('CONTROL_REVOKED');
         const content = applyTextEdit(document.content, step);
-        const baseVersion = document.version;
+        const before = document;
+        const baseVersion = before.version;
         // Synchronous auth+disk validation+atomic rename: no await before commit.
         document = gate.write({ clientId: lease, sessionId: state.sessionId, controlEpoch: epoch, actor: 'COACH',
           path: plan.path, baseVersion, content });
+        this.recordCoachEdit(before, document);
         const stepId = randomUUID();
         const remaining = Math.ceil(deadline - performance.now());
         const rendered = this.waitRendered(stepId, id, document.version, Math.min(2000, Math.max(1, remaining)), signal);
@@ -923,7 +926,7 @@ export class CoachAdapter {
           range: step.range, textBlock: step.textBlock.replace(/\r\n?/g, '\n'), contentHash: document.contentHash });
         if (!await rendered) return;
       }
-      await this.remember('EDIT', plan.path, generation, signal);
+      await this.refreshFingerprint(generation, signal);
     } finally {
       clearTimeout(cutoff);
       this.releaseOwned();
@@ -969,9 +972,28 @@ export class CoachAdapter {
     if (payload.stepId === this.renderedWaiter?.stepId) this.renderedWaiter.accept(payload);
   }
 
-  private async remember(kind: string, path: string | null, generation: number, signal: AbortSignal): Promise<void> {
-    this.interventions.push({ kind, path, workspaceVersion: this.options.workspace.workspaceVersion });
+  private recordCoachEdit(before: Document, after: Document): void {
+    if (before.content === after.content) return;
+    const { offset, removed, inserted } = patchBetween(before.content, after.content);
+    const startLine = before.content.slice(0, offset).split('\n').length;
+    this.recordIntervention('EDIT', after.path, {
+      fromVersion: before.version, toVersion: after.version, startLine,
+      endBeforeLine: startLine + removed.split('\n').length - 1,
+      endAfterLine: startLine + inserted.split('\n').length - 1,
+    });
+  }
+
+  private recordIntervention(kind: string, path: string | null, edit?: CoachContext['previousInterventions'][number]['edit']): void {
+    this.interventions.push({ kind, path, workspaceVersion: this.options.workspace.workspaceVersion, edit });
     if (this.interventions.length > 20) this.interventions.shift();
+  }
+
+  private async remember(kind: string, path: string | null, generation: number, signal: AbortSignal): Promise<void> {
+    this.recordIntervention(kind, path);
+    await this.refreshFingerprint(generation, signal);
+  }
+
+  private async refreshFingerprint(generation: number, signal: AbortSignal): Promise<void> {
     if (this.explicitOnly) return;
     // Optional postdecision dedup uses the SAME admission, never an unguarded file read.
     // A failed/unavailable recomputation cannot undo an emitted decision or certify analysis.

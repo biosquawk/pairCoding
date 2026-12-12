@@ -8,7 +8,7 @@ type EditCommand = { patch: Patch; group: Group | undefined; at: number; last: P
 type FileHistory = { version: number; undo: EditCommand[]; redo: EditCommand[] };
 const TYPING_IDLE_MS = 850;
 
-function patchBetween(before: string, after: string): Patch {
+export function patchBetween(before: string, after: string): Patch {
   let offset = 0;
   const length = Math.min(before.length, after.length);
   while (offset < length && before[offset] === after[offset]) offset++;

@@ -41,7 +41,12 @@ export interface CoachContext {
   };
   messages: ChatEntry[];
   lastRun: CoachRunFacts | null;
-  previousInterventions: { kind: string; path: string | null; workspaceVersion: number }[];
+  previousInterventions: {
+    kind: string;
+    path: string | null;
+    workspaceVersion: number;
+    edit?: { fromVersion: number; toVersion: number; startLine: number; endBeforeLine: number; endAfterLine: number };
+  }[];
 }
 
 // Deny before any file read. Case-insensitive on every host, not just Windows.
@@ -177,7 +182,7 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
     documents, omittedPaths, view: !request || view?.path === request.path ? projectView(view, workspace, session, rawDocuments, sensitiveValues) : null,
     messages: messages.slice(-20).map(message => ({ ...message, text: redact(message.text) })),
     lastRun: lastRun ? projectCoachRunFacts(lastRun, redact) : null,
-    previousInterventions: previousInterventions.slice(-20),
+    previousInterventions: previousInterventions.slice(-20).filter(item => !item.edit || allowed(item.path)),
   };
   // Metadata can also contain a pasted token (filename/message ID), not just code.
   const safe = JSON.parse(JSON.stringify(context, (_key, value) => typeof value === 'string' ? redactSecrets(value, sensitiveValues) : value)) as CoachContext;
