@@ -392,7 +392,7 @@ export class CoachAdapter {
       const raw = local ?? await this.invokeProvider(context, pending, controller.signal);
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
       let decision = parseCoachDecision(raw);
-      if (decision.kind === 'HISTORY_READ' && currentForEffects(context)) {
+      if (decision.kind === 'HISTORY_READ' && this.historyContextIsCurrent(context)) {
         const unavailable = this.historyPreview(context, pending, decision);
         if (unavailable) decision = unavailable;
         else {
@@ -459,6 +459,13 @@ export class CoachAdapter {
   private canDeliverChat(context: CoachContext, generation: number, signal: AbortSignal): boolean {
     return !signal.aborted && generation === this.generation && this.canDiscuss(false, !!this.chatAnalysis) &&
       context.controlEpoch === this.options.session.getSession().controlEpoch;
+  }
+
+  private historyContextIsCurrent(context: CoachContext): boolean {
+    const { session, workspace } = this.options;
+    const history = context.fileHistory;
+    return !!history && session.state.presence !== 'HIDDEN' && session.state.activeFilePath === history.path &&
+      workspace.workspaceVersion === context.workspaceVersion;
   }
 
   private deliverChatOnly(decision: CoachDecision, context: CoachContext, pending: Pending): void {

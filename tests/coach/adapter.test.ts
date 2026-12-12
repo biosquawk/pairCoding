@@ -470,6 +470,48 @@ test('history preview receives a fresh 30-second deadline on the same permitted 
   assert.equal(f.workspace.getDocument('main.py').content,'new content\n');
 });
 
+test('a chat history lookup still answers after blur when the saved file stayed current', async t => {
+  const calls: { context: Readonly<CoachContext>; respond: (decision: CoachDecision) => void }[] = [];
+  const f = fixture(t, {name:'synthetic Codex',mode:'CODEX', decide: context =>
+    new Promise(respond => calls.push({context,respond}))});
+  f.session.state.activeFilePath = 'main.py';
+  f.studentWrite('new content\n');
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  f.adapter.trigger('CHAT', chat('history-blur', 'Pokaż poprzednią wersję.'));
+  assert.equal(calls.length, 1);
+  f.session.setPresence('BLURRED');
+  calls[0].respond({kind:'HISTORY_READ', action:'UNDO', steps:1});
+  await flush();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].context.fileHistory?.preview?.content, 'a\n');
+  calls[1].respond({kind:'REPLY',text:'Previous code was a.'});
+  await flush();
+  assert.ok(f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'history-blur' && event.payload.text === 'Previous code was a.'));
+  assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'), false);
+  assert.equal(f.workspace.getDocument('main.py').content, 'new content\n');
+});
+
+test('a chat history lookup after blur reads no stale preview after another saved edit', async t => {
+  let respond!: (decision: CoachDecision) => void;
+  let calls = 0;
+  const f = fixture(t, {name:'synthetic Codex',mode:'CODEX', decide: () => {
+    calls++;
+    return new Promise(resolve => { respond = resolve; });
+  }});
+  f.session.state.activeFilePath = 'main.py';
+  f.studentWrite('new content\n');
+  f.adapter.trigger('CHAT', chat('history-blur-stale', 'Pokaż poprzednią wersję.'));
+  assert.equal(calls, 1);
+  f.session.setPresence('BLURRED');
+  f.studentWrite('changed again\n');
+  respond({kind:'HISTORY_READ', action:'UNDO', steps:1});
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  assert.ok(f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'history-blur-stale'));
+  assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'), false);
+  assert.equal(f.workspace.getDocument('main.py').content, 'changed again\n');
+});
+
 test('passive EDIT cadence keeps sent work alive and enforces the full 8s start interval', async t => {
   assert.equal(PASSIVE_EDIT_INTERVAL_MS,8000);
   assert.equal(passiveEditWaitMs(7999,0),1);
