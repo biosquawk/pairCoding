@@ -6,6 +6,8 @@ import { WorkspaceService } from './WorkspaceService';
 import { AppError, validId } from './errors';
 import { viewOffsets, type EditorViewPayload, type VersionedEditorView } from './EditorView';
 
+const vetoEditCooldownMs = 2000;
+
 export class SessionController extends EventEmitter {
   readonly state: Session;
   leaseClientId: string | null = null;
@@ -302,15 +304,23 @@ export class SessionController extends EventEmitter {
   noteStudentEdit(relative: string, content: string): void {
     if (!this.state.cooldownAfterVeto) return;
     this.cooldownEdits.set(relative, this.workspace._signature(content));
+    const deadline = performance.now() + vetoEditCooldownMs;
     if (this.cooldownTimer) clearTimeout(this.cooldownTimer);
-    this.cooldownTimer = setTimeout(() => {
+    const check = () => {
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining > 0) {
+        this.cooldownTimer = setTimeout(check, remaining);
+        this.cooldownTimer.unref();
+        return;
+      }
       this.cooldownTimer = null;
       const current = this.workspace._baseline();
       const changed = [...this.cooldownEdits].some(([p, signature]) =>
         signature === (current.get(p) ?? this.workspace._signature('')) &&
         signature !== (this.baseline.get(p) ?? this.workspace._signature('')));
       if (changed) this.unlockCooldown();
-    }, 2000);
+    };
+    this.cooldownTimer = setTimeout(check, vetoEditCooldownMs);
     this.cooldownTimer.unref();
   }
 

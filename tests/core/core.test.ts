@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { tmpdir } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { WorkspaceService } from '../../src/server/WorkspaceService';
 import { SessionController } from '../../src/server/SessionController';
@@ -10,7 +11,7 @@ import { AppError } from '../../src/server/errors';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 function fixture(files: Record<string, string | Buffer> = { 'challenge.md': 'Task', 'main.ts': 'let x = 1;\n' }) {
-  const parent = fs.mkdtempSync(path.join(process.cwd(), '.paircoach-test-'));
+  const parent = fs.mkdtempSync(path.join(tmpdir(), 'paircoach-core-'));
   const root = path.join(parent, 'project');
   fs.mkdirSync(root);
   for (const [file, content] of Object.entries(files)) {
@@ -261,6 +262,20 @@ test('AC012: waiting/whitespace do not unlock; current differing code + >=2s pau
   } finally { f.close(); }
 });
 
+test('AC012: an early timer callback cannot release the veto before the monotonic deadline', t => {
+  const f = fixture();
+  t.after(f.close);
+  f.coach();
+  f.session.veto();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  write(f, 'let x = 2;\n');
+
+  // Advance the timer scheduler while the monotonic clock still shows less than 2 s.
+  t.mock.timers.tick(2000);
+  assert.equal(f.session.state.cooldownAfterVeto, true);
+  assert.equal(f.session.canCoach(), false);
+});
+
 test('AC012: edit then undo to baseline does not unlock; explicit chat/run do, but manual mute remains', async () => {
   const f = fixture();
   try {
@@ -458,7 +473,7 @@ test('Settings validation is atomic; no timers/watchers remain after idempotent 
 });
 
 test('Workspace count limit: exactly 1000 files opens, next CREATE and 1001-file open reject', () => {
-  const parent = fs.mkdtempSync(path.join(process.cwd(), '.paircoach-test-'));
+  const parent = fs.mkdtempSync(path.join(tmpdir(), 'paircoach-core-'));
   const root = path.join(parent, 'project'); fs.mkdirSync(root);
   let workspace: WorkspaceService | null = null;
   let session: SessionController | null = null;

@@ -93,10 +93,11 @@ test('G2 probe TEST012: actual veto cooldown rejects wait/VIEW/whitespace; code+
   await delay(2200); assert.equal(provider.calls.length, count); assert(f.app.session.getSession().cooldownAfterVeto);
   await f.write(seed + '   \n'); await delay(2200);
   assert.equal(provider.calls.length, count); assert(f.app.session.getSession().cooldownAfterVeto);
-  const ackAt = Date.now(); await f.write(seed + '   \n# new_fact\n');
+  const editRequestedAt = performance.now(); await f.write(seed + '   \n# new_fact\n');
   await delay(1500); assert.equal(provider.calls.length, count); assert(f.app.session.getSession().cooldownAfterVeto);
   await until(() => provider.calls.length === count + 1, 'confirmed substantive edit must resume automatically');
-  assert(Date.now() - ackAt >= 2000); assert.equal(f.app.session.getSession().cooldownAfterVeto, false);
+  assert(provider.calls[count].startedAt - editRequestedAt >= 2000);
+  assert.equal(f.app.session.getSession().cooldownAfterVeto, false);
   await veto(); await f.chat('Explicit new fact');
   await until(() => provider.calls.length === count + 2, 'explicit CHAT must unlock cooldown');
   assert.equal(f.app.session.getSession().cooldownAfterVeto, false); assert.equal(f.app.session.getSession().writeOwner, 'STUDENT');
