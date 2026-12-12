@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MOCK_SCENARIOS } from '../../src/data/mockScenarios';
 import { MockBackendSimulator } from '../../src/services/simulator';
+import type { CoachEditStep } from '../../src/types/paircoach';
 
 test('changing one demo exercise preserves the original and the other open demo', () => {
   const template = structuredClone(MOCK_SCENARIOS[0]);
@@ -80,4 +81,28 @@ test('switching demo exercises discards a pending suggestion to finish the previ
   simulator.loadScenario(MOCK_SCENARIOS[1]);
   t.mock.timers.tick(1000);
   assert.equal(simulator.getFullState().activeProposal, null);
+});
+
+test('the default review demonstration selects the notes and releases the editor after both steps', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const simulator = new MockBackendSimulator();
+  const scenario = MOCK_SCENARIOS[1];
+  simulator.loadScenario(scenario);
+  simulator.setActivePath(scenario.taskFilePath);
+  const steps: CoachEditStep[] = [];
+  t.after(simulator.subscribe('COACH_STEP', (_, step) => steps.push(step)));
+
+  const demo = simulator.startCoachDemonstration();
+  assert.equal(simulator.getFullState().activePath, scenario.reviewNotesPath);
+  assert.equal(simulator.getFullState().writeOwner, 'COACH');
+  t.mock.timers.tick(1400);
+  await Promise.resolve();
+  t.mock.timers.tick(1600);
+  await demo;
+
+  assert.deepEqual(steps.map(step => [step.path, step.stepIndex]), [
+    [scenario.reviewNotesPath, 1],
+    [scenario.reviewNotesPath, 2],
+  ]);
+  assert.equal(simulator.getFullState().writeOwner, 'STUDENT');
 });

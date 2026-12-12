@@ -428,35 +428,7 @@ export class MockBackendSimulator {
     }
 
     const scenario = this.currentScenario;
-    // DEC-004 & Requirement 3: Automatic file selection before coach demo
-    if (this.currentScenario.taskMode === 'CODE_REVIEW') {
-      const reviewPath = this.currentScenario.reviewNotesPath || 'review.md';
-      if (this.activePath !== reviewPath) {
-        this.setActivePath(reviewPath);
-      }
-    } else {
-      const isTaskOrTest =
-        this.activePath === this.currentScenario.taskFilePath ||
-        this.activePath.includes('test') ||
-        this.activePath.includes('.test.') ||
-        this.activePath.startsWith('test_');
-      if (isTaskOrTest) {
-        const mainImpl =
-          this.currentScenario.files.find(
-            (f) =>
-              (f.path.endsWith('.ts') || f.path.endsWith('.py') || f.path.endsWith('.js')) &&
-              !f.path.includes('test') &&
-              f.path !== this.currentScenario.taskFilePath
-          ) ||
-          this.currentScenario.files.find(
-            (f) => f.path !== this.currentScenario.taskFilePath && f.path !== this.currentScenario.reviewNotesPath
-          );
-        if (mainImpl && this.activePath !== mainImpl.path) {
-          this.setActivePath(mainImpl.path);
-        }
-      }
-    }
-
+    this.selectCoachDemoPath();
     if (this.currentScenario !== scenario) return;
     const interventionId = `interv-${Date.now()}`;
     const isCurrent = () => this.currentScenario === scenario &&
@@ -487,13 +459,69 @@ export class MockBackendSimulator {
     this.emit('COACH_DEMO_STARTED', { interventionId, path: this.activePath, controlEpoch: this.controlEpoch });
     this.emit('STATE_CHANGED', this.getFullState());
 
-    // Prepare steps depending on active file and scenario
-    let steps: CoachEditStep[] = [];
-    if (stepsOverride && stepsOverride.length > 0) {
-      steps = stepsOverride;
-    } else if (this.currentScenario.taskMode === 'CODE_REVIEW') {
+    const steps = stepsOverride?.length ? stepsOverride : this.defaultCoachDemoSteps(interventionId);
+
+    // Apply steps sequentially with delay
+    for (const step of steps) {
+      step.controlEpoch = this.controlEpoch;
+
+      if (!isCurrent()) break;
+
+      await new Promise((resolve) => setTimeout(resolve, step.delayMs || 1200));
+
+      if (!isCurrent()) break;
+
+      // Emit step to client
+      this.emit('COACH_STEP', step);
+    }
+
+    // Finished or aborted
+    if (isCurrent()) {
+      this.writeOwner = 'STUDENT';
+      this.coachMode = this.projectSettings.aiConsent ? 'ACTIVE_WATCHING' : 'UNAVAILABLE';
+      this.aiStatus = this.projectSettings.aiConsent ? 'READY' : 'OFF';
+      this.currentInterventionId = null;
+      this.addChatMessage('COACH', '🏁 Zakończyłem pokaz. Oddaję Ci kontrolę nad edytorem. Sprawdź testy!');
+      this.emit('COACH_DEMO_FINISHED', { interventionId });
+      this.emit('STATE_CHANGED', this.getFullState());
+    }
+  }
+
+  private selectCoachDemoPath() {
+    // DEC-004 & Requirement 3: Automatic file selection before coach demo
+    if (this.currentScenario.taskMode === 'CODE_REVIEW') {
+      const reviewPath = this.currentScenario.reviewNotesPath || 'review.md';
+      if (this.activePath !== reviewPath) {
+        this.setActivePath(reviewPath);
+      }
+    } else {
+      const isTaskOrTest =
+        this.activePath === this.currentScenario.taskFilePath ||
+        this.activePath.includes('test') ||
+        this.activePath.includes('.test.') ||
+        this.activePath.startsWith('test_');
+      if (isTaskOrTest) {
+        const mainImpl =
+          this.currentScenario.files.find(
+            (f) =>
+              (f.path.endsWith('.ts') || f.path.endsWith('.py') || f.path.endsWith('.js')) &&
+              !f.path.includes('test') &&
+              f.path !== this.currentScenario.taskFilePath
+          ) ||
+          this.currentScenario.files.find(
+            (f) => f.path !== this.currentScenario.taskFilePath && f.path !== this.currentScenario.reviewNotesPath
+          );
+        if (mainImpl && this.activePath !== mainImpl.path) {
+          this.setActivePath(mainImpl.path);
+        }
+      }
+    }
+  }
+
+  private defaultCoachDemoSteps(interventionId: string): CoachEditStep[] {
+    if (this.currentScenario.taskMode === 'CODE_REVIEW') {
       // In CODE_REVIEW, coach notes are added strictly to reviewNotesPath (review.md)
-      steps = [
+      return [
         {
           path: this.activePath,
           interventionId,
@@ -517,8 +545,9 @@ export class MockBackendSimulator {
           delayMs: 1600,
         },
       ];
-    } else if (this.activePath.endsWith('solution.ts')) {
-      steps = [
+    }
+    if (this.activePath.endsWith('solution.ts')) {
+      return [
         {
           path: this.activePath,
           interventionId,
@@ -562,8 +591,9 @@ export class MockBackendSimulator {
           delayMs: 1200,
         },
       ];
-    } else if (this.activePath.endsWith('.py')) {
-      steps = [
+    }
+    if (this.activePath.endsWith('.py')) {
+      return [
         {
           path: this.activePath,
           interventionId,
@@ -595,46 +625,21 @@ export class MockBackendSimulator {
           delayMs: 1600,
         },
       ];
-    } else {
-      steps = [
-        {
-          path: this.activePath,
-          interventionId,
-          controlEpoch: this.controlEpoch,
-          stepIndex: 1,
-          totalSteps: 2,
-          range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 1 },
-          text: `// [Komentarz trenera: Pamiętaj o obsłudze sytuacji brzegowych!]\n`,
-          explanation: 'Wskazówka trenera dodana na początku pliku',
-          delayMs: 1200,
-        },
-      ];
     }
 
-    // Apply steps sequentially with delay
-    for (const step of steps) {
-      step.controlEpoch = this.controlEpoch;
-
-      if (!isCurrent()) break;
-
-      await new Promise((resolve) => setTimeout(resolve, step.delayMs || 1200));
-
-      if (!isCurrent()) break;
-
-      // Emit step to client
-      this.emit('COACH_STEP', step);
-    }
-
-    // Finished or aborted
-    if (isCurrent()) {
-      this.writeOwner = 'STUDENT';
-      this.coachMode = this.projectSettings.aiConsent ? 'ACTIVE_WATCHING' : 'UNAVAILABLE';
-      this.aiStatus = this.projectSettings.aiConsent ? 'READY' : 'OFF';
-      this.currentInterventionId = null;
-      this.addChatMessage('COACH', '🏁 Zakończyłem pokaz. Oddaję Ci kontrolę nad edytorem. Sprawdź testy!');
-      this.emit('COACH_DEMO_FINISHED', { interventionId });
-      this.emit('STATE_CHANGED', this.getFullState());
-    }
+    return [
+      {
+        path: this.activePath,
+        interventionId,
+        controlEpoch: this.controlEpoch,
+        stepIndex: 1,
+        totalSteps: 2,
+        range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 1 },
+        text: `// [Komentarz trenera: Pamiętaj o obsłudze sytuacji brzegowych!]\n`,
+        explanation: 'Wskazówka trenera dodana na początku pliku',
+        delayMs: 1200,
+      },
+    ];
   }
 
   // VETO Action (< 100ms response)
