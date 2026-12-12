@@ -57,7 +57,7 @@ test('durable receipts deduplicate, recover interrupted calls, and accept a late
   fs.writeFileSync(result.file,bytes);
 });
 
-test('live token readings include measured receipts waiting for the ledger lock', t=>{
+test('live token readings persist a buffered receipt after the ledger lock clears, without a new call', t=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-usage-locked-'));
   t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
   const project=randomUUID(), measurement=randomUUID();
@@ -77,6 +77,12 @@ test('live token readings include measured receipts waiting for the ledger lock'
     assert.equal(store.snapshot(measurement).storageError,true);
     assert.deepEqual(fs.readFileSync(store.file),persisted);
   } finally { lease.close(); }
+
+  const recovered=store.snapshot(measurement);
+  assert.equal(recovered.storageError,false);
+  assert.equal(recovered.session.calls,1);
+  assert.equal(recovered.session.totalTokens,107);
+  assert.deepEqual(new TokenUsageStore(directory,project).snapshot(measurement).session,recovered.session);
 
   const next=start();
   next.markStarted();

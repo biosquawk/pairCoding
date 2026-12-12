@@ -139,6 +139,11 @@ export class TokenUsageStore {
       this.unwritten.delete(this.unwritten.keys().next().value!);
       this.lostReceipts = true;
     }
+    this.flushBufferedReceipts();
+  }
+
+  private flushBufferedReceipts(): void {
+    if (!this.unwritten.size) return;
     this.update(state => this.applyBufferedReceipts(state.entries));
     if (!this.storageError) this.unwritten.clear();
   }
@@ -162,6 +167,8 @@ export class TokenUsageStore {
   }
 
   snapshot(measurementId: string): TokenUsageView {
+    // A client reconnect can persist existing receipts even when the coach is idle.
+    this.flushBufferedReceipts();
     if (this.summary?.measurementId !== measurementId) {
       const { revision, startedAt } = this.current;
       let entries = this.current.entries;
