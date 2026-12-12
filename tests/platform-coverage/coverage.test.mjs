@@ -124,6 +124,25 @@ test('a failed c8 start preserves its cause and removes reports from the previou
   assert.equal(fs.readFileSync(path.join(dir, 'target/surefire-reports/TEST-java.xml'), 'utf8'), 'previous report');
 });
 
+test('a malformed JUnit event invalidates the witness while leaving the shared test stream draining', async t => {
+  const { writeJunitWitness } = await import('../../scripts/coverage.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-invalid-reporter-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const invalid of [null, { type: 'test:start', data: null }, { type: 'test:summary', data: { file: 42 } }]) {
+    let drained = false;
+    async function* events() {
+      yield invalid;
+      yield { type: 'test:diagnostic', data: { message: 'after malformed event' } };
+      drained = true;
+    }
+    for await (const _ of writeJunitWitness(events(), {
+      lane: 'invalid', files: [path.join(dir, 'fixture.test.mjs')], output: path.join(dir, 'witness'),
+    })) { assert.fail('The witness must not write to the test stream'); }
+    assert.equal(drained, true);
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
 test('JUnit also records the real programmatic Node test stream in the instrumented process', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-programmatic-reporter-'));
   t.after(() => fs.rmSync(dir, {recursive:true,force:true}));

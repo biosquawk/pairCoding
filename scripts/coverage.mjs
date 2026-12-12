@@ -124,8 +124,7 @@ function caseXml(data, result, name, tag) {
 }
 
 function recordSummary(state, data) {
-  if (state.summary) return false;
-  if (data.file !== undefined) return state.missing.delete(path.resolve(data.file));
+  if (data.file !== undefined) return typeof data.file === 'string' && state.missing.delete(path.resolve(data.file));
   state.summary = data;
   return true;
 }
@@ -168,6 +167,18 @@ function matchingSummary({ missing, ancestry, summary, counts, problems }) {
     summary.success === (problems.failure + problems.error === 0);
 }
 
+const witnessEventTypes = new Set(['test:summary', 'test:start', 'test:pass', 'test:fail']);
+
+function recordWitnessEvent(state, event) {
+  if (!event || typeof event !== 'object') return false;
+  const { type, data } = event;
+  if (!witnessEventTypes.has(type)) return true;
+  if (state.summary || !data || typeof data !== 'object') return false;
+  if (type === 'test:summary') return recordSummary(state, data);
+  if (type === 'test:start') return recordTestStart(state.ancestry, data);
+  return recordTestEnd(state, type, data);
+}
+
 // The CLI loads this secondary native reporter alongside the built-in TAP.
 // No output goes to TAP; the parent rejects incomplete/missing staging files.
 export default async function* junitWitness(events) {
@@ -181,18 +192,12 @@ export async function* writeJunitWitness(events, config) {
     const counts = { tests: 0, suites: 0, topLevel: 0, passed: 0, failed: 0, cancelled: 0, skipped: 0, todo: 0 };
     const state = { missing, counts, cases: [], ancestry: [], summary: undefined, problems: { failure: 0, error: 0 } };
     let valid = missing.size > 0 && missing.size === files.length;
-    for await (const { type, data } of events) {
+    for await (const event of events) {
       // Drain even an invalid stream: returning early would abort Node's shared TAP stream.
-      if (!valid) continue;
       // Node's reporting order (test:start, descendants, test:pass/fail)
       // is depth-first even when tests execute concurrently. Execution-order
       // events such as test:enqueue/complete aren't suitable for this stack.
-      switch (type) {
-        case 'test:summary': valid = recordSummary(state, data); break;
-        case 'test:start': valid = !state.summary && recordTestStart(state.ancestry, data); break;
-        case 'test:pass':
-        case 'test:fail': valid = !state.summary && recordTestEnd(state, type, data); break;
-      }
+      if (valid) valid = recordWitnessEvent(state, event);
     }
     if (!valid || !matchingSummary(state)) return;
     const { summary, cases, problems } = state;
