@@ -33,12 +33,23 @@ test('a relocated workspace safely re-anchors only after unresolved Run reservat
 });
 const command=(p:any)=>({requestId:randomUUID(),clientId:'tab',sessionId:p.sessionId});
 const finish=(p:any)=>({...command(p),expectedWorkspaceVersion:p.workspaceVersion,reason:'COMPLETED'});
+// Allow a cold tsx load on WSL before timing the crash and recovery steps.
+const childStartupTimeoutMs = 15_000;
+
 async function crashed(t:any,boundary:string) {
   const f=await httpRunFixture(t),marker=path.join(f.root,'boundary'),daemonFile=path.join(f.root,'fake-daemon.json');
   const child=fork(new URL('./http-run-recovery-child.ts',import.meta.url),[],{execArgv:['--import','tsx'],stdio:['ignore','ignore','pipe','ipc'],
     env:{...process.env,RUN_RECOVERY_CHILD:JSON.stringify({project:f.project,config:f.config,prepared:f.prepared,token:f.token,boundary,marker,daemonFile})}});
-  let stderr='';child.stderr!.on('data',b=>stderr+=b.toString());t.after(()=>{if(child.exitCode===null)child.kill('SIGKILL');});
-  const ready=await Promise.race([once(child,'message').then(([m])=>m as {port:number}),once(child,'exit').then(()=>{throw Error('Child exited before ready: '+stderr);}),new Promise<never>((_,reject)=>{const timer=setTimeout(()=>reject(Error('Child timeout: '+stderr)),5000);timer.unref();})]);
+  let stderr='';child.stderr!.on('data',b=>stderr+=b.toString());
+  t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');});
+  const ready=await Promise.race([
+    once(child,'message').then(([m])=>m as {port:number}),
+    once(child,'exit').then(()=>{throw Error('Child exited before ready: '+stderr);}),
+    new Promise<never>((_,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Child startup timeout at '+boundary+': '+stderr)),childStartupTimeoutMs);
+      timer.unref();
+    }),
+  ]);
   const p=(await f.http(ready.port,'GET','/api/project')).body;await f.connect(ready.port,p.sessionId);
   const request=f.runRequest(p,'RUN_MAIN');
   let accepted:any, pending:Promise<any>|undefined;
