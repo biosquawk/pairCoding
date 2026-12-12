@@ -386,7 +386,7 @@ export class CodexCoachProvider implements CoachProvider {
           try {
             const rollout = threadId && await locateRollout(codexHome, threadId).catch(() => undefined);
             const offset = rollout ? turnUsageOffset(rollout, !!resumeId, previousRollout) : undefined;
-            const fromRollout = rollout && offset !== undefined ? await readTurnUsage(rollout.file, offset).catch(() => undefined) : undefined;
+            const fromRollout = rollout && offset !== undefined ? await readTurnUsage(rollout, offset).catch(() => undefined) : undefined;
             // Without a native rollout, a compatible wrapper may supply per-invocation JSONL.
             const measured = fromRollout || (completed && !rollout && !previousRollout ? stdoutUsage : undefined);
             if (measured || completed) dispatched();

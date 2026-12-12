@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdtemp, rename, rm, stat, writeFile, readFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { exerciseTurn } from '../../src/server/coach/exerciseContext';
@@ -160,14 +160,20 @@ test('rollout sums current-turn receipts and ignores previous cumulative totals'
   t.after(() => rm(root,{recursive:true,force:true}));
   const file = path.join(root,'rollout.jsonl');
   const line = (payload: object) => JSON.stringify({type:'event_msg',payload}) + '\n';
-  const receipt = (total: number) => line({type:'token_count',info:{
-    total_token_usage:{input_tokens:total},last_token_usage:{input_tokens:111,input_tokens_details:{cached_tokens:64},
+  const receipt = (total: number, inputTokens = 111) => line({type:'token_count',info:{
+    total_token_usage:{input_tokens:total},last_token_usage:{input_tokens:inputTokens,input_tokens_details:{cached_tokens:64},
       output_tokens:9,output_tokens_details:{reasoning_tokens:2}},
   }});
   const earlier = line({type:'task_started'}) + receipt(111) + line({type:'task_complete'});
   await writeFile(file, earlier + line({type:'task_started'}) + receipt(222) + receipt(222));
-  assert.deepEqual(await readTurnUsage(file, Buffer.byteLength(earlier)),
+  const { size, dev, ino } = await stat(file);
+  const captured = { file, size, dev, ino };
+  await appendFile(file, line({type:'task_started'}) + receipt(22000, 21778));
+  assert.deepEqual(await readTurnUsage(captured, Buffer.byteLength(earlier)),
     {inputTokens:111,cachedInputTokens:64,outputTokens:9,reasoningTokens:2});
+  await rename(file, path.join(root, 'rotated.jsonl'));
+  await writeFile(file, line({type:'task_started'}) + receipt(250000, 250000).repeat(10));
+  assert.equal(await readTurnUsage(captured, Buffer.byteLength(earlier)), undefined);
 });
 
 test('startup recovers measured Codex calls and retains subtotals across missing cache receipts', async t => {

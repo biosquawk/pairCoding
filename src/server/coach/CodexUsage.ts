@@ -36,15 +36,18 @@ export function turnUsageOffset(rollout: Rollout, resumed: boolean, previous?: R
 
 /** Codex 0.174 emits thread totals to stdout on resume. The local rollout also
  * records response-level receipts, so prior turns never enter the calculation. */
-export async function readTurnUsage(file: string, previousSize = 0): Promise<NativeUsage | undefined> {
+export async function readTurnUsage(rollout: Rollout, previousSize = 0): Promise<NativeUsage | undefined> {
+  const { file, size } = rollout;
   const handle = await fs.open(file, 'r');
   try {
-    const { size } = await handle.stat();
+    const opened = await handle.stat();
+    if (opened.dev !== rollout.dev || opened.ino !== rollout.ino || opened.size < size) return;
     const start = Math.max(previousSize, size - 2 * 1024 * 1024);
     if (start >= size) return;
     const bytes = Buffer.alloc(size - start);
     const {bytesRead} = await handle.read(bytes, 0, bytes.length, start);
-    const lines = bytes.subarray(0, bytesRead).toString('utf8').split('\n');
+    if (bytesRead !== bytes.length) return;
+    const lines = bytes.toString('utf8').split('\n');
     lines.pop();
     if (start > previousSize) lines.shift();
     let active = false;
