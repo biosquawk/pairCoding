@@ -1,7 +1,7 @@
 import { t } from '../i18n';
 import {isLocale,validProjectWorkspace,type DurableProjectState,type Locale,type ProjectWorkspace} from '../shared/durable-project';
 import { ServicePreparationV2 } from './ServicePreparationV2';
-import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type RunV2, type SettingsV2, type RunRequestV2, type UpdateSettingsRequestV2 } from '../shared/runtime-v2';
+import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ProjectV2, type RunV2, type SettingsV2, type RunRequestV2, type UpdateSettingsRequestV2 } from '../shared/runtime-v2';
 import type { MutationIdentity } from '../shared/runtime-mutation-v2';
 import type { LanguageAuthorityV2, AutosaveAckEnvelope } from './runtimeWiringV2';
 import { validateDurableProjectState, validateMutationOutcomeV2, validateReconcileMutationRequestV2, validateLanguageView, validateExecutionView, validateRunV2, validateV2WireShape, validateLanguageServerMessage } from '../shared/validation-v2';
@@ -38,6 +38,21 @@ function canPresentCoachOutput(message: ServerMessage, locale: Locale, switching
   // Some legacy payload types omit this server-stamped field; absence remains valid.
   const { locale: outputLocale } = message.payload as { locale?: Locale };
   return !switching && (!outputLocale || outputLocale === locale);
+}
+
+function matchesSettingsProject(value: ProjectV2, before: ProjectSnapshot, expectedVersion: number): boolean {
+  return value.projectId === before.projectId && value.sessionId === before.sessionId &&
+    value.rootPath === before.rootPath && value.workspaceVersion === expectedVersion &&
+    sameJSON(value.settings, before.settings);
+}
+
+function matchesSettingsRuntime(value: ProjectV2, before: ProjectSnapshot): boolean {
+  const capabilities = before.capabilities;
+  if (!('execution' in capabilities) || !('language' in capabilities)) return false;
+  const runtime = value.capabilities.execution.runtime;
+  return runtime.configurationGeneration === capabilities.execution.runtime.configurationGeneration &&
+    runtime.profileId === capabilities.execution.runtime.profileId &&
+    value.capabilities.language.providerGeneration === capabilities.language.providerGeneration;
 }
 
 type Socket = Pick<WebSocket, 'readyState' | 'send' | 'close' | 'onopen' | 'onmessage' | 'onerror' | 'onclose'>;
@@ -1718,6 +1733,15 @@ export class LiveBackend {
   }
   async prepareRuntimeEnvironment(reconcile=false):Promise<boolean> { return this.servicePreparation.perform(reconcile); }
   async stopExecution() { await this.wiring.runtime.stop(); }
+  private canReadSettingsProject(before: ProjectSnapshot, expectedVersion: number): boolean {
+    if (!this.synced || this.stopped || this.ws?.readyState !== 1) return false;
+    const session = this.session;
+    if (session?.writeOwner !== 'STUDENT' || !session.cooldownAfterVeto ||
+      session.projectId !== before.projectId || session.sessionId !== before.sessionId ||
+      session.workspaceVersion !== expectedVersion) return false;
+    return !this.preparing && !this.vetoPending && !this.saves.size && !this.pendingSteps.size &&
+      !this.savesHasConflict() && !this.state.fileConflict;
+  }
   async saveRuntimeSettings(settings:SettingsV2,expectedWorkspaceVersion:number):Promise<SettingsSaveResultV2> {
     if(this.wiring.runtime.snapshot().pending||this.servicePreparation.snapshot().blocked)return {ok:false,message:'Operacja trwa lub przygotowanie wymaga uzgodnienia. Zachowano formularz.'};
     const scope=this.getReportHistoryScope();
@@ -1729,22 +1753,14 @@ export class LiveBackend {
         // ACK/session version alone cannot supply its Project/files or rebind runtime.
         // Read current metadata once; never render that late step or replay a SAVE.
         const before=this.project, runtime=this.wiring.runtime.snapshot();
-        const allowed=()=>this.synced&&!this.stopped&&this.ws?.readyState===1&&
-          this.session?.writeOwner==='STUDENT'&&this.session.cooldownAfterVeto&&this.session.projectId===before.projectId&&this.session.sessionId===before.sessionId&&
-          this.session.workspaceVersion===expectedWorkspaceVersion&&!this.preparing&&!this.vetoPending&&
-          !this.saves.size&&!this.pendingSteps.size&&!this.savesHasConflict()&&!this.state.fileConflict;
+        const allowed=()=>this.canReadSettingsProject(before, expectedWorkspaceVersion);
         if(!allowed()||runtime.pending||runtime.reconciliationRequired||before.workspaceVersion>=expectedWorkspaceVersion||
           expectedWorkspaceVersion!==this.state.workspaceVersion)throw new Error('Stan projektu wymaga synchronizacji. Zachowano formularz.');
         const stamp=this.maintenanceStamp(), generation=this.generation;
         const current=()=>allowed()&&generation===this.generation&&stamp===this.maintenanceStamp();
-        const value=await this.http<import('../shared/runtime-v2').ProjectV2>('/api/project');
+        const value=await this.http<ProjectV2>('/api/project');
         if(!current()||!validateV2WireShape('Project',value)||
-          value.projectId!==before.projectId||value.sessionId!==before.sessionId||value.rootPath!==before.rootPath||
-          value.workspaceVersion!==expectedWorkspaceVersion||!sameJSON(value.settings,before.settings)||
-          !('execution' in before.capabilities)||!('language' in before.capabilities)||
-          value.capabilities.execution.runtime.configurationGeneration!==before.capabilities.execution.runtime.configurationGeneration||
-          value.capabilities.execution.runtime.profileId!==before.capabilities.execution.runtime.profileId||
-          value.capabilities.language.providerGeneration!==before.capabilities.language.providerGeneration||
+          !matchesSettingsProject(value,before,expectedWorkspaceVersion)||!matchesSettingsRuntime(value,before)||
           !this.wiring.runtime.applyProject(value,runtime.run)||!current())throw new Error('Odczyt projektu nie potwierdził bieżącej sesji i wersji. Zachowano formularz.');
         this.invalidateEditorView();
         if(sameJSON(value.files,before.files))this.wiring.sourceChanged();
