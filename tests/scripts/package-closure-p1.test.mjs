@@ -145,6 +145,26 @@ test('dry-run keeps byte hashes for binary members and an individually large blo
       {path:member, bytes:content.length, sha256:hash(content)});
   }
 });
+test('a large source closure stays within the Windows Git argument limit', t => {
+  const f = fixture(t);
+  const members = Array.from({ length: 420 }, (_, index) =>
+    `src/bulk/${String(index).padStart(3, '0')}-${'entry'.repeat(16)}.ts`);
+  assert.ok(members.reduce((length, member) => length + member.length + 1, 0) > 32767);
+  for (const member of members) write(f.root, member, '// included\n');
+  write(f.root, 'src/bulk/.env', 'excluded\n');
+  const revision = f.commit(), output = path.join(f.base, 'windows-size');
+  const trace = path.join(f.base, 'archive.trace');
+  const archive = spawnSync(process.execPath, [path.join(f.root, 'scripts/package-windows.mjs'), '--commit', revision, '--output', output],
+    { cwd: f.root, encoding: 'utf8', env: { ...process.env, GIT_TRACE: trace } });
+  assert.equal(archive.status, 0, archive.stderr);
+  const command = fs.readFileSync(trace, 'utf8').split('\n').find(line => line.includes('built-in: git') && line.includes(' archive --format=zip'));
+  assert.ok(command);
+  assert.ok(command.length < 32767, `git archive invocation used ${command.length} characters`);
+  const manifest = JSON.parse(fs.readFileSync(path.join(output, 'manifest.json'), 'utf8'));
+  const entries = zipFiles(fs.readFileSync(path.join(output, manifest.archive.name)));
+  for (const member of members) assert.equal(entries.get(manifest.prefix + member)?.toString(), '// included\n');
+  assert.equal(entries.has(manifest.prefix + 'src/bulk/.env'), false);
+});
 test('current docs agree on Codex trainer/report, model/effort, ephemeral, ComputerUse and pending QA', () => {
   for (const name of ['README.md', 'docs/windows-start.md', 'docs/windows-coach-report-solarized.md']) {
     const body = fs.readFileSync(path.join(repo, name), 'utf8');

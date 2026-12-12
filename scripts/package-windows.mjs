@@ -223,6 +223,36 @@ function reserveWindowsPath(name, paths) {
   return true;
 }
 
+function archivePathspecs(entries, selected) {
+  const selectedPaths = new Set(selected.map(entry => entry.path));
+  const selectedParents = new Set();
+  const groups = new Map();
+  const topFiles = [];
+  for (const { path: name } of selected) {
+    const root = name.split('/', 1)[0];
+    if (root === name) { topFiles.push(name); continue; }
+    if (!groups.has(root)) groups.set(root, { files: [], excluded: [] });
+    groups.get(root).files.push(name);
+    for (let parent = path.posix.dirname(name); parent !== '.' && !selectedParents.has(parent); parent = path.posix.dirname(parent)) {
+      selectedParents.add(parent);
+    }
+  }
+  // Exclude the largest unselected subtrees. Keeping full tree entries also
+  // excludes empty Git trees when a parent is selected as a directory.
+  for (const { path: name } of entries) {
+    if (selectedPaths.has(name) || selectedParents.has(name) || !selectedParents.has(path.posix.dirname(name))) continue;
+    groups.get(name.split('/', 1)[0]).excluded.push(name);
+  }
+  const commandLength = args => args.reduce((length, arg) => length + arg.length + 1, 0);
+  for (const [root, { files, excluded }] of groups) {
+    const compact = [root, ...excluded.map(name => `:(exclude,literal)${name}`)];
+    // A name that could not be decoded exactly cannot be forwarded as an exclusion.
+    const portableExclusions = excluded.every(name => /^[A-Za-z0-9._/-]+$/.test(name));
+    topFiles.push(...(portableExclusions && commandLength(compact) < commandLength(files) ? compact : files));
+  }
+  return topFiles;
+}
+
 export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
   if (args.length === 1 && args[0] === '--help') return help;
   let commit, output, mode;
@@ -242,12 +272,12 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
   if (!checkoutEol(fs.readFileSync(scriptPath)).equals(checkoutEol(git(root, ['show', `${commit}:scripts/package-windows.mjs`])))) {
     throw new Error('Skrypt musi być zgodny ze wskazanym commitem (dopuszczalne wyłącznie LF/CRLF).');
   }
-  const entries = git(root, ['ls-tree', '-r', '-l', '-z', commit]).toString('utf8').split('\0').filter(Boolean).map(row => {
+  const entries = git(root, ['ls-tree', '-r', '-t', '-l', '-z', commit]).toString('utf8').split('\0').filter(Boolean).map(row => {
     const match = /^(\d+) (\w+) ([a-f0-9]+) +(-|\d+)\t([\s\S]+)$/.exec(row);
     if (!match) throw new Error('Nierozpoznany wpis git tree.');
     return { mode:match[1], type:match[2], oid:match[3], bytes:Number(match[4]), path:match[5] };
   });
-  const selected = entries.filter(e => allowed(e.path)).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  const selected = entries.filter(e => e.type !== 'tree' && allowed(e.path)).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   const portablePaths = new Map();
   for (const e of selected) {
     if (!['100644', '100755'].includes(e.mode) || e.type !== 'blob' || !Number.isSafeInteger(e.bytes) ||
@@ -292,7 +322,7 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
   const realRoot = fs.realpathSync(root);
   if (target === realRoot || target.startsWith(realRoot + path.sep)) throw new Error('Wynik musi być poza repo.');
   if (fs.existsSync(target)) throw new Error('Katalog wyniku już istnieje; nie nadpisano. Odczytaj i uzgodnij poprzedni wynik.');
-  const archive = git(root, ['-c', 'core.attributesFile=', '-c', 'core.autocrlf=false', 'archive', '--format=zip', '-0', `--prefix=${plan.prefix}`, commit, '--', ...selected.map(e => e.path)]);
+  const archive = git(root, ['-c', 'core.attributesFile=', '-c', 'core.autocrlf=false', 'archive', '--format=zip', '-0', `--prefix=${plan.prefix}`, commit, '--', ...archivePathspecs(entries, selected)]);
   verifyArchive(archive, plan.prefix, files);
   const archiveName = `${packageId}.zip`;
   const manifest = { ...plan, archive: { name: archiveName, bytes: archive.length, sha256: sha256(archive) },
