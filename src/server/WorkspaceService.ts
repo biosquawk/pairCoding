@@ -27,6 +27,30 @@ const lf = (value: string) => value.replace(/\r\n?/g, '\n');
 const textSignature = (value: string) => hash(value.replace(/\s/g, ''));
 const isMissing = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
 
+function boundedText(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= limit;
+}
+
+function validLegacySettings(settings: Settings | null | undefined): settings is Settings {
+  return !!settings && ['IMPLEMENTATION', 'CODE_REVIEW'].includes(settings.taskMode) &&
+    typeof settings.aiConsent === 'boolean' && Array.isArray(settings.runProfiles) && settings.runProfiles.length <= 2 &&
+    Array.isArray(settings.contextPatterns) && settings.contextPatterns.length <= 100 &&
+    settings.contextPatterns.every(pattern => boundedText(pattern, 1024));
+}
+
+function validLegacyRunProfile(profile: Settings['runProfiles'][number] | null | undefined): boolean {
+  if (!profile || !['RUN_MAIN', 'RUN_TESTS'].includes(profile.kind)) return false;
+  const { executable, args, cwd, timeoutMs, testReportFormat, testReportGlob } = profile;
+  const validCommand = boundedText(executable, 1024) && !/[\0\r\n]/.test(executable) &&
+    boundedText(cwd, 1024) && !cwd.includes('\0') &&
+    Array.isArray(args) && args.length <= 100 &&
+    args.every(arg => typeof arg === 'string' && arg.length <= 4096 && !arg.includes('\0'));
+  const validTimeout = Number.isInteger(timeoutMs) && timeoutMs >= 1000 && timeoutMs <= 300000;
+  const validReport = ['NONE', 'JUNIT_XML'].includes(testReportFormat) &&
+    (testReportGlob === null || boundedText(testReportGlob, 1024));
+  return validCommand && validTimeout && validReport;
+}
+
 type DiskFile = { stamp: string; raw: Buffer | null; document: Document | null; error: AppError | null };
 type Tracked = DiskFile & { version: number; signature: string };
 export type ExternalSync = { operation: 'CREATED' | 'UPDATED' | 'DELETED'; path: string;
@@ -438,22 +462,14 @@ export class WorkspaceService extends EventEmitter {
     if (this.versionStore) throw new AppError(409, 'V2_SETTINGS_REQUIRED', 'Use explicit V2 settings persistence, never legacy executable settings.');
     if (this.mutationBusy || activeRoots.has(this.rootPath) || queuedRoots.has(this.rootPath)) throw new AppError(409, 'WORKSPACE_BUSY', 'Another workspace operation is in progress.');
     this._assertWritable();
-    if (!settings || !['IMPLEMENTATION', 'CODE_REVIEW'].includes(settings.taskMode) || typeof settings.aiConsent !== 'boolean' ||
-        !Array.isArray(settings.runProfiles) || settings.runProfiles.length > 2 || !Array.isArray(settings.contextPatterns) ||
-        settings.contextPatterns.length > 100 || settings.contextPatterns.some(p => typeof p !== 'string' || !p || p.length > 1024)) {
+    if (!validLegacySettings(settings)) {
       throw new AppError(400, 'INVALID_SETTINGS', 'Invalid project settings.');
     }
     if (settings.taskFilePath !== null) this._safePath(settings.taskFilePath, true);
     this._safePath(settings.reviewNotesPath, true);
     const kinds = new Set<string>();
     for (const profile of settings.runProfiles) {
-      if (!profile || !['RUN_MAIN', 'RUN_TESTS'].includes(profile.kind) || kinds.has(profile.kind) ||
-          typeof profile.executable !== 'string' || !profile.executable || profile.executable.length > 1024 || /[\0\r\n]/.test(profile.executable) ||
-          !Array.isArray(profile.args) || profile.args.length > 100 || profile.args.some(a => typeof a !== 'string' || a.length > 4096 || a.includes('\0')) ||
-          typeof profile.cwd !== 'string' || !profile.cwd || profile.cwd.length > 1024 || profile.cwd.includes('\0') ||
-          !Number.isInteger(profile.timeoutMs) || profile.timeoutMs < 1000 || profile.timeoutMs > 300000 ||
-          !['NONE', 'JUNIT_XML'].includes(profile.testReportFormat) ||
-          !(profile.testReportGlob === null || (typeof profile.testReportGlob === 'string' && profile.testReportGlob.length > 0 && profile.testReportGlob.length <= 1024))) {
+      if (!validLegacyRunProfile(profile) || kinds.has(profile.kind)) {
         throw new AppError(400, 'INVALID_SETTINGS', 'Invalid or duplicate approved run profile.');
       }
       kinds.add(profile.kind);

@@ -459,10 +459,16 @@ test('Settings validation is atomic; no timers/watchers remain after idempotent 
   const f = fixture();
   try {
     const settings = structuredClone(f.workspace.settings);
+    const approvedMain = { kind: 'RUN_MAIN' as const, executable: 'node', args: [''], cwd: '.',
+      timeoutMs: 1000, testReportFormat: 'NONE' as const, testReportGlob: null };
     assert.throws(() => f.workspace.updateSettings({ ...settings, taskFilePath: '../bad' }), error('UNSAFE_PATH', 403));
-    assert.throws(() => f.workspace.updateSettings({ ...settings, runProfiles: [{ kind: 'RUN_MAIN', executable: 'node', args: [], cwd: '.', timeoutMs: 999, testReportFormat: 'NONE', testReportGlob: null }] }), error('INVALID_SETTINGS', 400));
+    assert.throws(() => f.workspace.updateSettings({ ...settings, runProfiles: [{ ...approvedMain, timeoutMs: 999 }] }), error('INVALID_SETTINGS', 400));
+    assert.throws(() => f.workspace.updateSettings({ ...settings, runProfiles: [approvedMain, approvedMain] }), error('INVALID_SETTINGS', 400));
     assert.deepEqual(f.workspace.settings, settings);
     assert.equal(f.workspace.workspaceVersion, 0);
+    f.workspace.updateSettings({ ...settings, runProfiles: [approvedMain] });
+    assert.deepEqual(f.workspace.settings.runProfiles, [approvedMain]);
+    assert.equal(f.workspace.workspaceVersion, 1);
     f.coach(); f.session.veto(); write(f, 'different code'); f.session.mute(1);
     f.session.close(); f.session.close(); f.workspace.close(); f.workspace.close();
     assert.equal(f.session.leaseClientId, null);
