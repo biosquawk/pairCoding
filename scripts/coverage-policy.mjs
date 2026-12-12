@@ -20,6 +20,7 @@ export const boundedFiles = [
   'tests/backend-cutover/execution-composition.test.ts',
   'tests/backend-cutover/http-coach-context-admission.test.ts',
   'tests/backend-cutover/http-execution-defaults.test.ts',
+  'tests/backend-cutover/http-network-prepare.test.ts',
   'tests/backend-cutover/prepared-runtime.test.ts',
   'tests/backend-cutover/runner.test.ts',
   'tests/backend-cutover/startup-cleanup-errors.test.ts',
