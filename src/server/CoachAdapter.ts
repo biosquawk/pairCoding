@@ -230,7 +230,7 @@ export class CoachAdapter {
     this.trigger('RUN');
   }
 
-  private async pump(): Promise<void> {
+  private takeRequest(): Pending | undefined {
     if (this.active || !this.canPump()) return;
     const pending = this.nextRequest()!;
     if (pending.reason === 'EDIT' && !pending.editorRequest && this.lastPassiveStart !== null) {
@@ -242,6 +242,81 @@ export class CoachAdapter {
     }
     if (pending === this.pending || pending.editorRequest && this.pending?.reason === 'EDIT') this.pending = null;
     if (pending.editorRequest) this.editorRequest = undefined;
+    return pending;
+  }
+
+  private attachRequest(context: CoachContext, pending: Pending): boolean {
+    context.trigger = { reason: pending.reason, messageId: pending.message?.messageId ?? null };
+    if (pending.reason === 'CHAT') {
+      const document = context.documents.find(doc => doc.path === context.activeFilePath);
+      if (document) {
+        const history = this.options.gate.historyStatus(document.path);
+        if (history.documentVersion === document.version && (history.undo > 0 || history.redo > 0)) context.fileHistory = history;
+      }
+    }
+    if (!pending.editorRequest) return true;
+    const request = pending.editorRequest;
+    const document = context.documents.find(doc => doc.path === request.path);
+    const match = document && editorRequestMatches(document.content, request.text, /\.py$/i.test(request.path))[0];
+    if (!document || !match) return false;
+    context.editorRequest = { ...request, line: match.line, documentVersion: document.version };
+    context.allowedProposalKinds = [];
+    return true;
+  }
+
+  private historyPreview(context: CoachContext, pending: Pending, decision: Extract<CoachDecision, { kind: 'HISTORY_READ' }>) {
+    const history = context.fileHistory;
+    if (!history || pending.reason !== 'CHAT' || !pending.message) throw new CoachResponseRejected('EDITOR_SCOPE');
+    const { action, steps } = decision;
+    if (steps > (action === 'UNDO' ? history.undo : history.redo)) {
+      return { kind: 'REPLY' as const, text: context.locale === 'en'
+        ? 'That version is unavailable in the active file’s edit history.'
+        : 'Tej wersji nie ma w historii edycji aktywnego pliku.' };
+    }
+    const previous = redactSecrets(this.options.gate.readHistory(history.path, history.documentVersion, action, steps), this.sensitive);
+    const truncated = Buffer.byteLength(previous, 'utf8') > CONTEXT_DOCUMENT_BYTES;
+    const excerpt = truncated ? previous.slice(0, CONTEXT_DOCUMENT_BYTES / 4) : previous;
+    // A bounded preview must not end on half of a Unicode character.
+    const content = excerpt.replace(/[\uD800-\uDBFF]$/u, '');
+    context.fileHistory = { ...history, preview: { action, steps, content, truncated } };
+  }
+
+  private rememberCompletedTurn(context: CoachContext, pending: Pending, fingerprint: string, signal: AbortSignal): void {
+    // Plain edits deduplicate on domain facts. Editor questions use commit deltas.
+    if (pending.editorRequest || signal.aborted) return;
+    if (pending.reason === 'CHAT') this.fingerprints.add(contextFingerprint(context));
+    this.fingerprints.add(fingerprint);
+    while (this.fingerprints.size > 200) this.fingerprints.delete(this.fingerprints.values().next().value!);
+  }
+
+  private reportAnalysisFailure(error: unknown, pending: Pending, capturing: boolean): void {
+    // Provider error bodies can include private request content or keys.
+    if (error instanceof CoachContextTooLarge) {
+      const text = this.options.contextExtras?.().locale === 'en'
+        ? 'The coach request is too large. Shorten it or narrow the file context.'
+        : 'Żądanie do trenera jest za duże. Skróć je lub zawęź kontekst plików.';
+      if (pending.message) this.replyToChat(text, pending);
+      else this.error(error.message, text);
+      return;
+    }
+    if (error instanceof CodexFailure) {
+      this.failStatus('PROVIDER_FAILURE', error.diagnostic);
+      const code = error.diagnostic.code;
+      const message = localizeDiagnostic(code, this.options.contextExtras?.().locale ?? 'pl');
+      this.error(code, message.startsWith(code + ': ') ? message.slice(code.length + 2) : message);
+      return;
+    }
+    const code = capturing ? 'COACH_CONTEXT_UNAVAILABLE' : 'COACH_RESPONSE_REJECTED';
+    const text = capturing ? 'Kontekst trenera jest obecnie niedostępny; zachowano pracę w edytorze.' :
+      error instanceof CoachResponseRejected ? error.safeMessage :
+      'Odpowiedź trenera jest nieprawidłowa lub nieaktualna; zachowano pracę.';
+    this.failStatus(capturing ? 'CONTEXT_UNAVAILABLE' : 'PROVIDER_FAILURE', { code });
+    this.error(code, text);
+  }
+
+  private async pump(): Promise<void> {
+    const pending = this.takeRequest();
+    if (!pending) return;
     const generation = this.generation;
     const controller = new AbortController();
     this.controller = controller;
@@ -267,22 +342,7 @@ export class CoachAdapter {
       const context = this.options.readContext ? await this.options.readContext(read, controller.signal) : read();
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) :
           !this.fresh(context, generation, controller.signal)) return;
-      context.trigger = { reason: pending.reason, messageId: pending.message?.messageId ?? null };
-      if (pending.reason === 'CHAT') {
-        const document = context.documents.find(doc => doc.path === context.activeFilePath);
-        if (document) {
-          const history = this.options.gate.historyStatus(document.path);
-          if (history.documentVersion === document.version && (history.undo > 0 || history.redo > 0)) context.fileHistory = history;
-        }
-      }
-      if (pending.editorRequest) {
-        const request = pending.editorRequest;
-        const doc = context.documents.find(document => document.path === request.path);
-        const match = doc && editorRequestMatches(doc.content, request.text, /\.py$/i.test(request.path))[0];
-        if (!doc || !match) return;
-        context.editorRequest = { ...request, line: match.line, documentVersion: doc.version };
-        context.allowedProposalKinds = [];
-      }
+      if (!this.attachRequest(context, pending)) return;
       const fingerprint = pending.reason === 'CHAT' && pending.message
         ? 'CHAT:' + pending.message.messageId : contextFingerprint(context);
       if (!pending.editorRequest && this.fingerprints.has(fingerprint)) return;
@@ -300,20 +360,9 @@ export class CoachAdapter {
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
       let decision = parseCoachDecision(raw);
       if (decision.kind === 'HISTORY_READ' && currentForEffects(context)) {
-        const history = context.fileHistory;
-        if (!history || pending.reason !== 'CHAT' || !pending.message) throw new CoachResponseRejected('EDITOR_SCOPE');
-        const { action, steps } = decision;
-        if (steps > (action === 'UNDO' ? history.undo : history.redo)) {
-          decision = { kind: 'REPLY', text: context.locale === 'en'
-            ? 'That version is unavailable in the active file’s edit history.'
-            : 'Tej wersji nie ma w historii edycji aktywnego pliku.' };
-        } else {
-          const previous = redactSecrets(this.options.gate.readHistory(history.path, history.documentVersion, action, steps), this.sensitive);
-          const truncated = Buffer.byteLength(previous, 'utf8') > CONTEXT_DOCUMENT_BYTES;
-          let content = truncated ? previous.slice(0, CONTEXT_DOCUMENT_BYTES / 4) : previous;
-          // A bounded preview must not end on half of a Unicode character.
-          content = content.replace(/[\uD800-\uDBFF]$/u, '');
-          context.fileHistory = { ...history, preview: { action, steps, content, truncated } };
+        const unavailable = this.historyPreview(context, pending, decision);
+        if (unavailable) decision = unavailable;
+        else {
           clearTimeout(analysisTimeout);
           analysisTimeout = setTimeout(expireAnalysis, 30000);
           this.analysisTimer = analysisTimeout;
@@ -329,37 +378,10 @@ export class CoachAdapter {
       this.setStatus('READY');
       if (pending.reason === 'CHAT' && !currentForEffects(context) && decision.kind !== 'MUTE') this.deliverChatOnly(decision, context, pending);
       else await this.applyDecision(decision, context, pending, generation, controller.signal);
-      // An aborted turn must not fingerprint a question as answered. Plain EDIT
-      // still deduplicates on domain facts; editor questions use commit deltas.
-      if (!pending.editorRequest && !controller.signal.aborted) {
-        if (pending.reason === 'CHAT') this.fingerprints.add(contextFingerprint(context));
-        this.fingerprints.add(fingerprint);
-        while (this.fingerprints.size > 200) this.fingerprints.delete(this.fingerprints.values().next().value!);
-      }
+      this.rememberCompletedTurn(context, pending, fingerprint, controller.signal);
     } catch (error) {
-      // Never log provider error/message/body: these can include request content or keys.
-      if (!controller.signal.aborted && generation === this.generation && !this.closed && this.options.canAnalyze?.() !== false) {
-        if (error instanceof CoachContextTooLarge) {
-          const english = this.options.contextExtras?.().locale === 'en';
-          const text = english ? 'The coach request is too large. Shorten it or narrow the file context.' : 'Żądanie do trenera jest za duże. Skróć je lub zawęź kontekst plików.';
-          if (pending.message) this.replyToChat(text, pending);
-          else this.error(error.message, text);
-          return;
-        }
-        if (error instanceof CodexFailure) {
-          this.failStatus('PROVIDER_FAILURE', error.diagnostic);
-          const code = error.diagnostic.code;
-          const message = localizeDiagnostic(code, this.options.contextExtras?.().locale ?? 'pl');
-          this.error(code, message.startsWith(code + ': ') ? message.slice(code.length + 2) : message);
-          return;
-        }
-        this.failStatus(capturing ? 'CONTEXT_UNAVAILABLE' : 'PROVIDER_FAILURE',
-          { code: capturing ? 'COACH_CONTEXT_UNAVAILABLE' : 'COACH_RESPONSE_REJECTED' });
-        this.error(capturing ? 'COACH_CONTEXT_UNAVAILABLE' : 'COACH_RESPONSE_REJECTED', capturing ?
-          'Kontekst trenera jest obecnie niedostępny; zachowano pracę w edytorze.' :
-          error instanceof CoachResponseRejected ? error.safeMessage :
-          'Odpowiedź trenera jest nieprawidłowa lub nieaktualna; zachowano pracę.');
-      }
+      if (!controller.signal.aborted && generation === this.generation && !this.closed && this.options.canAnalyze?.() !== false)
+        this.reportAnalysisFailure(error, pending, capturing);
     } finally {
       clearTimeout(analysisTimeout);
       if (this.analysisTimer === analysisTimeout) this.analysisTimer = null;
