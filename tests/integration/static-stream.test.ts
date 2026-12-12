@@ -19,7 +19,7 @@ class Events {
   private waiters = new Set<() => void>();
   add(value: any) { this.values.push(value); for (const wake of this.waiters) wake(); }
   fail(error: Error) { this.failure = error; for (const wake of this.waiters) wake(); }
-  take(match: (value: any) => boolean, label: string): Promise<any> {
+  take(match: (value: any) => boolean, label: string, timeoutMs = DEADLINE): Promise<any> {
     return new Promise((resolve, reject) => {
       const finish = (error?: Error, value?: any) => {
         clearTimeout(timer); this.waiters.delete(check);
@@ -30,7 +30,7 @@ class Events {
         if (index >= 0) finish(undefined, this.values.splice(index, 1)[0]);
         else if (this.failure) finish(this.failure);
       };
-      const timer = setTimeout(() => finish(new Error(`Timed out: ${label}`)), DEADLINE);
+      const timer = setTimeout(() => finish(new Error(`Timed out: ${label}`)), timeoutMs);
       this.waiters.add(check); check();
     });
   }
@@ -68,7 +68,8 @@ async function fixture(t: TestContext) {
     t.diagnostic(JSON.stringify({ childExit: child.exitCode, childSignal: child.signalCode, stdout, stderr }));
     fs.rmSync(base, { recursive: true, force: true });
   });
-  const { port } = await events.take(e => e.event === 'ready', 'real listener ready');
+  // Loading the cold instrumented server is independent of the I/O deadlines.
+  const { port } = await events.take(e => e.event === 'ready', 'real listener ready', 15_000);
   assert(![8080, 8081, 8765, 8766, 8767, 8768].includes(port), `unexpected ephemeral port ${port}`);
 
   type Reply = { status?: number; body: Buffer; complete: boolean; error?: string; headers?: http.IncomingHttpHeaders };

@@ -35,7 +35,8 @@ test('ledger REST/WS: concurrent CODE_CHANGED, failed replay, conflicts, cross-t
   assert.equal((await f.http('GET','/api/file?path=solution.js')).body.content,'second\n');p.assertProtocol();
 });
 
-test('ledger REST/WS: 1100 autosaves with PING and view history do not hit an arbitrary 500/1000 cutoff',{timeout:90000},async t=>{
+// Allow durable writes on WSL while keeping the short per-command ACK deadline.
+test('ledger REST/WS: 1100 autosaves with PING and view history do not hit an arbitrary 500/1000 cutoff',{timeout:180000},async t=>{
   const f=await serverFixture(t,{'solution.js':'start\n'}),p=await connected(t,f);
   let version=(await f.http('GET','/api/file?path=solution.js')).body.version;
   const firstKey=id(),first={path:'solution.js',baseVersion:version,controlEpoch:f.state.controlEpoch,content:'edit0\n',editKind:'TYPING'};
