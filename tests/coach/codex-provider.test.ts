@@ -23,6 +23,17 @@ async function fake(t:TestContext,body:string,timeoutMs=5000) {
 }
 const scratchOf = (record: {argv:string[]}) => path.dirname(record.argv[record.argv.indexOf('--output-schema')+1]);
 const success=`emit({type:'thread.started',thread_id:'synthetic'});emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'preview_sum odejmuje zamiast dodawać.'}})}});emit({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}});`;
+
+async function fixtureRuntimeArguments(base: string): Promise<string[]> {
+  // Execution retains installation identity next to the runtime configuration.
+  // Keep that generated identity with this test's disposable project.
+  await fs.mkdir(path.join(base, 'runtimes'));
+  for (const relative of ['paircoach.runtime.json', 'runtimes/catalog.json', 'runtimes/images.lock.json']) {
+    await fs.copyFile(new URL('../../' + relative, import.meta.url), path.join(base, relative));
+  }
+  return ['--runtime-config', path.join(base, 'paircoach.runtime.json')];
+}
+
 test('Codex reconnect notice lets an editor presence question finish, but an exhausted retry still fails', async t => {
   const notice = `emit({type:'error',message:'Reconnecting... 1/1 (stream disconnected before completion: stream closed before response.completed)'});`;
   const request: CoachContext = { ...context, trigger:{reason:'EDITOR_REQUEST',messageId:null},
@@ -417,6 +428,7 @@ test('public Finish report source and projection: '+mode,async t=>{
     return '# Synthetic injected report';
   }} : mock;
   const app=createPairCoachServer({...f,dataDir:path.join(f.rootPath,'.paircoach'),port:0,token,enableCoach:mode!=='disabled',enableExecution:true,
+    runtimeArguments:await fixtureRuntimeArguments(f.base),
     ...(mode.startsWith('injected') ? {coachProvider:custom} : {}),
     ...(mode === 'factory' ? {coachFactory: (options: ConstructorParameters<typeof CoachAdapter>[0]) => new CoachAdapter({...options,provider:mock})} : {}),
   });
@@ -572,7 +584,8 @@ test('invalid selected Codex configuration leaves editor open and diagnosis fail
     const previous=process.env[key];process.env[key]=value;
     t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
   }
-  const app=createPairCoachServer({port:0,rootPath:f.rootPath,enableCoach:true,enableExecution:true});
+  const app=createPairCoachServer({port:0,rootPath:f.rootPath,enableCoach:true,enableExecution:true,
+    runtimeArguments:await fixtureRuntimeArguments(f.base)});
   f.closeBeforeCleanup(()=>app.close());
   await app.listen();
   const state=app.session.getSession();
