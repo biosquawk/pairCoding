@@ -1662,21 +1662,29 @@ export class LiveBackend {
   openDurableProject(projectFile:string) {return this.projectCommand('open',{projectFile});}
   closeDurableProject() {return this.projectCommand('close');}
   async saveProjectWorkspace(workspace:ProjectWorkspace):Promise<boolean> {
-    if(!validProjectWorkspace(workspace)||!this.state.durableProject||this.projectCommandPending||this.openingProject)return false;
-    const projectId = this.state.durableProject.id, sessionId = this.session?.sessionId;
+    const before = this.state.durableProject;
+    if (!before || this.projectCommandPending || this.openingProject || !validProjectWorkspace(workspace)) return false;
+    const sessionId = this.session?.sessionId;
     const requestGeneration = ++this.workspaceSaveGeneration;
-    const current = () => !this.stopped && this.state.durableProject?.id === projectId &&
-      this.session?.sessionId === sessionId && requestGeneration === this.workspaceSaveGeneration;
+    const current = () => {
+      const selected = this.state.durableProject;
+      return !this.stopped && selected?.id === before.id && this.session?.sessionId === sessionId &&
+        requestGeneration === this.workspaceSaveGeneration ? selected : null;
+    };
     try {
       const value=await this.http<DurableProjectState>('/api/durable-project/workspace','POST',this.durableBody({workspace}));
-      if (!current()) return false;
-      if (!validateDurableProjectState(value) || value.durableProject?.id !== projectId)
+      const selected = current();
+      if (!selected) return false;
+      if (!validateDurableProjectState(value) || value.durableProject?.id !== selected.id)
         throw new Error('Nie potwierdzono zapisu zakładek bieżącego projektu.');
-      this.state.durableProject = { ...this.state.durableProject!, workspace: value.durableProject.workspace };
+      const saved = value.durableProject.workspace;
+      // The WebSocket may already have published a later layout, including a return to the original tabs.
+      if (selected.workspace !== before.workspace) return sameJSON(selected.workspace, saved);
+      this.state.durableProject = { ...selected, workspace: saved };
       this.publish();
       return true;
     } catch (error) {
-      if (current()) {
+      if (current()?.workspace === before.workspace) {
         this.state.projectError = error instanceof Error ? error.message : String(error);
         this.publish();
       }

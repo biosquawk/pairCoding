@@ -116,14 +116,14 @@ async function fixture(t: TestContext, withTrainingProject = false) {
       body: JSON.stringify({ requestId: crypto.randomUUID(), clientId: 'cache-tab', rootPath, settings }) });
     assert.equal(response.status, 201, await response.text());
   };
-  const setModelOnServer = async (tier: 'luna' | 'terra') => {
-    const response = await fetch(baseUrl + '/api/durable-project/coach-model-tier', {method:'POST',
+  const updateDurableOnServer = async (route: 'coach-model-tier' | 'workspace', payload: object) => {
+    const response = await fetch(baseUrl + '/api/durable-project/' + route, {method:'POST',
       headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
-      body:JSON.stringify({requestId:crypto.randomUUID(),clientId:'cache-tab',projectId:client.getState().durableProject?.id,
-        sessionId:app.session.state.sessionId,tier})});
+      body:JSON.stringify({...payload,requestId:crypto.randomUUID(),clientId:'cache-tab',projectId:client.getState().durableProject?.id,
+        sessionId:app.session.state.sessionId})});
     assert.equal(response.status, 200, await response.text());
   };
-  return { app, client, root, other, requests, frames, hold, posts, lists, ids, actual, finished, cached, finish, setModelOnServer,
+  return { app, client, root, other, requests, frames, hold, posts, lists, ids, actual, finished, cached, finish, updateDurableOnServer,
     openOnServer, holdSaves: () => heldSaveSessions.add(app.session.state.sessionId),
     suppressVetoFrame: () => { suppressVetoFrame = true; } };
 }
@@ -356,7 +356,7 @@ test('REAL an older model confirmation cannot restore a replaced model in the UI
   const changing = f.client.setCoachModelTier('luna');
   await held.arrived.promise;
   await until(() => f.client.getState().coachModelTier === 'luna', 'first model acknowledged through WebSocket');
-  await f.setModelOnServer('terra');
+  await f.updateDurableOnServer('coach-model-tier', { tier: 'terra' });
   await until(() => f.client.getState().coachModelTier === 'terra', 'newer model acknowledged through WebSocket');
   held.release.resolve();
   assert.equal(await changing, false);
@@ -390,6 +390,28 @@ test('REAL delayed workspace Save keeps the newer coach model selection', { time
   assert.equal(await saving, true);
   assert.equal(f.client.getState().durableProject?.workspace.sidebarTab, 'chat');
   assert.equal(f.client.getState().coachModelTier, 'luna');
+});
+
+for (const drop of [false, true]) test(`REAL workspace Save with a delayed ${drop ? 'failure' : 'response'} preserves the newer tab selection`, { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const original = structuredClone(f.client.getState().durableProject!.workspace);
+  const held = f.hold('/api/durable-project/workspace', drop);
+  const saving = f.client.saveProjectWorkspace({ ...original, sidebarTab: 'chat' });
+  await held.arrived.promise;
+  await until(() => f.client.getState().durableProject?.workspace.sidebarTab === 'chat', 'first save broadcast');
+
+  await f.updateDurableOnServer('workspace', { workspace: original });
+  await until(() => f.client.getState().durableProject?.workspace.sidebarTab === original.sidebarTab, 'restored selection broadcast');
+  const subsequent: (string | undefined)[] = [];
+  const unsubscribe = f.client.subscribe('state', state => subsequent.push(state.durableProject?.workspace.sidebarTab));
+  t.after(unsubscribe);
+  held.release.resolve();
+  const result = await saving;
+
+  assert.deepEqual(f.client.getState().durableProject?.workspace, original);
+  assert.equal(f.client.getState().projectError, null);
+  assert.equal(subsequent.includes('chat'), false);
+  assert.equal(result, false);
 });
 
 test('REAL delayed file creation keeps the newer workspace and its file selection', { timeout: 15000 }, async t => {
