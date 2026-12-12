@@ -76,6 +76,7 @@ export const boundedFiles = [
   'tests/execution/report-attempt-p1.test.ts',
   'tests/execution/report-temp-cleanup-p1.test.ts',
   'tests/integration/coach-http.test.ts',
+  'tests/integration/static-stream.test.ts',
   'tests/integration/g3-corrections.test.ts',
   'tests/integration/ledger-budget-p1.test.ts',
   'tests/language-adapters/livebackend-neutral-local-request.test.ts',
