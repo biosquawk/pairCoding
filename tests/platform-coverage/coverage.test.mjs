@@ -103,6 +103,41 @@ test('independent test runner removes inherited NODE_TEST_CONTEXT, failures are 
   await assert.rejects(runBounded(process.execPath, [], { timeout: 0 }), /Positive execution timeout/);
 });
 
+test('bounded coverage puts test fixtures outside the checkout even with an internal TMPDIR', async t => {
+  const { runCoverageGroups } = await import('../../scripts/coverage.mjs');
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-checkout-'));
+  t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
+  const internal = path.join(checkout, 'target', 'quality-tmp');
+  fs.mkdirSync(internal, { recursive: true });
+  const existing = new Map(['TMPDIR', 'TMP', 'TEMP', 'NODE_TEST_CONTEXT'].map(name => [name, process.env[name]]));
+  Object.assign(process.env, { TMPDIR: internal, TMP: internal, TEMP: internal });
+  delete process.env.NODE_TEST_CONTEXT;
+  try {
+    const groups = ['tsx', 'nativeMjs'].map(lane => {
+      const file = `tests/${lane}.test.mjs`;
+      write(checkout, file, `import test from 'node:test';
+        import {writeFileSync, realpathSync} from 'node:fs';
+        import {isAbsolute, relative, sep} from 'node:path';
+        import {tmpdir} from 'node:os';
+        import assert from 'node:assert/strict';
+        test('fixture directory outside the package', () => {
+          const dir = realpathSync(tmpdir());
+          const path = relative(realpathSync(process.cwd()), dir);
+          assert.ok(isAbsolute(path) || path.startsWith('..' + sep));
+          writeFileSync(${JSON.stringify(lane + '.tmp')}, dir);
+        });`);
+      return { lane, args: ['--test', file] };
+    });
+    await runCoverageGroups(checkout, groups);
+    for (const { lane } of groups) assert.equal(fs.existsSync(fs.readFileSync(path.join(checkout, lane + '.tmp'), 'utf8')), false);
+  } finally {
+    for (const [name, value] of existing) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 test('timeout kills the owned SIGTERM-resistant child and grandchild; success also cleans orphan', { skip: process.platform === 'win32' }, async t => {
   const { runBounded } = await import('../../scripts/coverage.mjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-timeout-'));

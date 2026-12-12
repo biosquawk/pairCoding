@@ -1,5 +1,6 @@
 /** Bounded c8/V8 coverage with TS/TSX source maps; never invokes full npm test. */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -178,19 +179,29 @@ export default async function* junitWitness(events) {
   } catch { /* A reporter fault must not replace the Node test result. Parent fails closed. */ }
 }
 
+function createFixtureDirectory(root) {
+  const checkout = fs.realpathSync(root);
+  const temporary = fs.realpathSync(os.tmpdir());
+  const relative = path.relative(checkout, temporary);
+  const outside = path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep);
+  // Prepare tests reject outputs inside the installed package. The coverage
+  // launcher may itself inherit TMPDIR from the checkout's ignored target/.
+  return fs.mkdtempSync(path.join(outside ? temporary : path.dirname(checkout), 'paircoach-fixtures-'));
+}
+
 export async function runCoverageGroups(root, groups) {
   const target = path.join(root, 'target');
   const surefire = path.join(target, 'surefire-reports');
   const published = path.join(surefire, 'paircoach-coverage');
-  const tmp = path.join(target, 'coverage-test-tmp');
   fs.mkdirSync(surefire, { recursive: true });
   fs.rmSync(published, { recursive: true, force: true });
   if (groups.length !== 2 || new Set(groups.map(group => group.lane)).size !== 2 ||
       !groups.every(group => ['tsx', 'nativeMjs'].includes(group.lane))) throw Error('Expected both bounded coverage lanes');
-  fs.mkdirSync(tmp, { recursive: true });
   const stage = fs.mkdtempSync(path.join(target, 'coverage-witness-'));
   const reports = path.join(stage, 'paircoach-coverage', 'surefire-reports');
+  let tmp;
   try {
+    tmp = createFixtureDirectory(root);
     fs.mkdirSync(reports, { recursive: true });
     const deadline = Date.now() + boundedTestMs;
     const failures = [], incomplete = [];
@@ -225,7 +236,10 @@ export async function runCoverageGroups(root, groups) {
     // The extra standard reports directory makes both files discoverable by Surefire readers.
     if (!incomplete.length) fs.renameSync(path.dirname(reports), published);
     if (failures.length) throw Error(failures.join('\n'));
-  } finally { fs.rmSync(stage, { recursive: true, force: true }); }
+  } finally {
+    try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); }
+    finally { fs.rmSync(stage, { recursive: true, force: true }); }
+  }
 }
 async function tests() {
   const selection = boundedSelection(root);
