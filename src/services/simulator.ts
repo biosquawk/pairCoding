@@ -32,6 +32,7 @@ import {
 import { MOCK_SCENARIOS } from '../data/mockScenarios';
 
 export type SimulatorEventCallback = (eventName: string, payload: any) => void;
+type SimulatedRunInput = { workspaceVersion: number; testSolution: string | null };
 
 export class MockBackendSimulator {
   private listeners: Map<string, Set<SimulatorEventCallback>> = new Map();
@@ -302,6 +303,7 @@ export class MockBackendSimulator {
       content,
     };
     this.files.set(path, newFile);
+    this.workspaceVersion += 1;
     this.setActivePath(path);
     this.emit('STATE_CHANGED', this.getFullState());
   }
@@ -313,6 +315,7 @@ export class MockBackendSimulator {
     file.path = newPath;
     file.version += 1;
     this.files.set(newPath, file);
+    this.workspaceVersion += 1;
     if (this.activePath === oldPath) {
       this.activePath = newPath;
     }
@@ -323,7 +326,8 @@ export class MockBackendSimulator {
     if (path === this.currentScenario.taskFilePath || path === this.currentScenario.reviewNotesPath) {
       throw new Error('Nie można usunąć pliku systemowego zadania ani notatek.');
     }
-    this.files.delete(path);
+    if (!this.files.delete(path)) return;
+    this.workspaceVersion += 1;
     if (this.activePath === path) {
       const remaining = Array.from(this.files.keys())[0] || '';
       this.activePath = remaining;
@@ -869,12 +873,16 @@ export class MockBackendSimulator {
     };
     this.activeRun = run;
 
+    const input = {
+      workspaceVersion: this.workspaceVersion,
+      testSolution: isTest ? this.files.get('src/solution.ts')?.content ?? '' : null,
+    };
     if (isTest) this.testRunsCount += 1;
-    this.executionTimer = setTimeout(() => this.startQueuedRun(run, isTest), 400);
+    this.executionTimer = setTimeout(() => this.startQueuedRun(run, input), 400);
     this.emit('STATE_CHANGED', this.getFullState());
   }
 
-  private startQueuedRun(run: ExecutionRun, isTest: boolean) {
+  private startQueuedRun(run: ExecutionRun, input: SimulatedRunInput) {
     if (this.activeRun !== run || run.status !== 'QUEUED') return;
     run.status = 'RUNNING';
     run.logs.push({
@@ -886,56 +894,17 @@ export class MockBackendSimulator {
     this.emit('STATE_CHANGED', this.getFullState());
 
     if (this.activeRun !== run || run.status !== 'RUNNING') return;
-    this.executionTimer = setTimeout(() => this.completeSimulatedRun(run, isTest), 1800);
+    this.executionTimer = setTimeout(() => this.completeSimulatedRun(run, input), 1800);
   }
 
-  private completeSimulatedRun(run: ExecutionRun, isTest: boolean) {
+  private completeSimulatedRun(run: ExecutionRun, input: SimulatedRunInput) {
     if (this.activeRun !== run || run.status !== 'RUNNING') return;
     this.executionTimer = null;
+    run.workspaceChangedDuringRun = this.workspaceVersion !== input.workspaceVersion;
 
-    if (isTest) {
-      // Check solution content to see if it's O(N) or O(N^2)
-      const solContent = this.files.get('src/solution.ts')?.content || '';
-      const hasMap = solContent.includes('Map') || solContent.includes('map.set') || solContent.includes('dict');
-      const hasBruteForce = solContent.includes('for (let j = i + 1') || solContent.includes('j in range');
-
-      if (hasMap) {
-        run.status = 'SUCCEEDED';
-        run.exitCode = 0;
-        run.testOutcome = 'PASSED';
-        run.logs.push(
-          { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 1: [2, 7, 11, 15] target 9 (PASSED 1.2ms)` },
-          { id: `log-t2`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 2: [3, 2, 4] target 6 (PASSED 0.8ms)` },
-          { id: `log-t3`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 3: [3, 3] target 6 (PASSED 0.7ms)` },
-          { id: `log-t4`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 4: Wydajność 10k elementów < 50ms (PASSED 4.12ms - Złożoność O(N) potwierdzona!)` },
-          { id: `log-t5`, timestamp: Date.now(), type: 'SYSTEM', text: `\n4 testy zakończone sukcesem (100% zaliczone). Kod wyjścia: 0.` }
-        );
-
-        // Propose finish
-        setTimeout(() => {
-          if (this.activeRun === run && run.status === 'SUCCEEDED') this.triggerProposal('FINISH_EXERCISE');
-        }, 1000);
-      } else if (hasBruteForce) {
-        run.status = 'FAILED';
-        run.exitCode = 1;
-        run.testOutcome = 'FAILED';
-        run.logs.push(
-          { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 1: [2, 7, 11, 15] target 9 (PASSED 1.4ms)` },
-          { id: `log-t2`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 2: [3, 2, 4] target 6 (PASSED 0.9ms)` },
-          { id: `log-t3`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 3: [3, 3] target 6 (PASSED 0.7ms)` },
-          { id: `log-t4`, timestamp: Date.now(), type: 'STDERR', text: `✗ Test 4: Wydajność 10k elementów (FAILED: Timeout 248ms > 50ms - O(N^2) jest zbyt wolne!)` },
-          { id: `log-t5`, timestamp: Date.now(), type: 'SYSTEM', text: `\nZakończono: 3 przeszły, 1 niepowodzenie. Kod wyjścia: 1.` }
-        );
-      } else {
-        run.status = 'SUCCEEDED';
-        run.exitCode = 0;
-        run.testOutcome = 'PASSED';
-        run.logs.push(
-          { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Wszystkie asercje programu zostały spełnione.` }
-        );
-      }
+    if (input.testSolution !== null) {
+      this.completeSimulatedTests(run, input.testSolution, input.workspaceVersion);
     } else {
-      // Main program run
       run.status = 'SUCCEEDED';
       run.exitCode = 0;
       run.testOutcome = 'NOT_APPLICABLE';
@@ -947,6 +916,49 @@ export class MockBackendSimulator {
     }
 
     this.emit('STATE_CHANGED', this.getFullState());
+  }
+
+  private completeSimulatedTests(run: ExecutionRun, solContent: string, inputVersion: number) {
+    const hasMap = solContent.includes('Map') || solContent.includes('map.set') || solContent.includes('dict');
+    const hasBruteForce = solContent.includes('for (let j = i + 1') || solContent.includes('j in range');
+
+    if (hasMap) {
+      run.status = 'SUCCEEDED';
+      run.exitCode = 0;
+      run.testOutcome = 'PASSED';
+      run.logs.push(
+        { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 1: [2, 7, 11, 15] target 9 (PASSED 1.2ms)` },
+        { id: `log-t2`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 2: [3, 2, 4] target 6 (PASSED 0.8ms)` },
+        { id: `log-t3`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 3: [3, 3] target 6 (PASSED 0.7ms)` },
+        { id: `log-t4`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 4: Wydajność 10k elementów < 50ms (PASSED 4.12ms - Złożoność O(N) potwierdzona!)` },
+        { id: `log-t5`, timestamp: Date.now(), type: 'SYSTEM', text: `\n4 testy zakończone sukcesem (100% zaliczone). Kod wyjścia: 0.` }
+      );
+
+      // Propose finish
+      setTimeout(() => {
+        if (this.activeRun === run && run.status === 'SUCCEEDED' && this.workspaceVersion === inputVersion) {
+          this.triggerProposal('FINISH_EXERCISE');
+        }
+      }, 1000);
+    } else if (hasBruteForce) {
+      run.status = 'FAILED';
+      run.exitCode = 1;
+      run.testOutcome = 'FAILED';
+      run.logs.push(
+        { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 1: [2, 7, 11, 15] target 9 (PASSED 1.4ms)` },
+        { id: `log-t2`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 2: [3, 2, 4] target 6 (PASSED 0.9ms)` },
+        { id: `log-t3`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Test 3: [3, 3] target 6 (PASSED 0.7ms)` },
+        { id: `log-t4`, timestamp: Date.now(), type: 'STDERR', text: `✗ Test 4: Wydajność 10k elementów (FAILED: Timeout 248ms > 50ms - O(N^2) jest zbyt wolne!)` },
+        { id: `log-t5`, timestamp: Date.now(), type: 'SYSTEM', text: `\nZakończono: 3 przeszły, 1 niepowodzenie. Kod wyjścia: 1.` }
+      );
+    } else {
+      run.status = 'SUCCEEDED';
+      run.exitCode = 0;
+      run.testOutcome = 'PASSED';
+      run.logs.push(
+        { id: `log-t1`, timestamp: Date.now(), type: 'STDOUT', text: `✓ Wszystkie asercje programu zostały spełnione.` }
+      );
+    }
   }
 
   public stopExecution() {

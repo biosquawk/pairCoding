@@ -70,6 +70,28 @@ test('a queued demo run remains cancelled after its start callback', t => {
   assert.equal(simulator.getFullState().activeRun?.status, 'CANCELLED');
 });
 
+test('a demo run reports on the solution present when it was queued', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const simulator = new MockBackendSimulator();
+  const file = 'src/solution.ts';
+  simulator.updateFileContent(file, 'for (let j = i + 1; j < length; j++) {}');
+  simulator.runProgram(true);
+  t.mock.timers.tick(400);
+  simulator.updateFileContent(file, 'const index = new Map();');
+  t.mock.timers.tick(1800);
+  assert.equal(simulator.getFullState().activeRun?.testOutcome, 'FAILED');
+  assert.equal(simulator.getFullState().activeRun?.workspaceChangedDuringRun, true);
+
+  simulator.runProgram(true);
+  t.mock.timers.tick(400);
+  t.mock.timers.tick(1800);
+  assert.equal(simulator.getFullState().activeRun?.testOutcome, 'PASSED');
+  assert.equal(simulator.getFullState().activeRun?.workspaceChangedDuringRun, false);
+  simulator.renameFile(file, 'src/solution-draft.ts');
+  t.mock.timers.tick(1000);
+  assert.equal(simulator.getFullState().activeProposal, null);
+});
+
 test('switching demo exercises discards a pending suggestion to finish the previous one', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const simulator = new MockBackendSimulator();
