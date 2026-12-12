@@ -315,24 +315,44 @@ export class CoachAdapter {
   private historyPreview(context: CoachContext, history: NonNullable<CoachContext['fileHistory']>,
       decision: Extract<CoachDecision, { kind: 'HISTORY_READ' }>) {
     const { session, workspace, gate } = this.options;
+    const changed = () => ({ kind: 'REPLY' as const, text: context.locale === 'en'
+      ? 'The file view changed during the history lookup. Open the file and ask again.'
+      : 'Widok pliku zmienił się podczas odczytu historii. Otwórz plik i zapytaj ponownie.' });
     if (session.state.presence === 'HIDDEN' || session.state.activeFilePath !== history.path ||
-        workspace.workspaceVersion !== context.workspaceVersion) {
-      return { kind: 'REPLY' as const, text: context.locale === 'en'
-        ? 'The file view changed during the history lookup. Open the file and ask again.'
-        : 'Widok pliku zmienił się podczas odczytu historii. Otwórz plik i zapytaj ponownie.' };
-    }
+        workspace.workspaceVersion !== context.workspaceVersion) return changed();
     const { action, steps } = decision;
     if (steps > (action === 'UNDO' ? history.undo : history.redo)) {
       return { kind: 'REPLY' as const, text: context.locale === 'en'
         ? 'That version is unavailable in the active file’s edit history.'
         : 'Tej wersji nie ma w historii edycji aktywnego pliku.' };
     }
-    const previous = redactSecrets(gate.readHistory(history.path, history.documentVersion, action, steps), this.sensitive);
+    let source: string;
+    try { source = gate.readHistory(history.path, history.documentVersion, action, steps); }
+    catch (error) {
+      // The pinned read can discover a filesystem edit before the watcher does.
+      if (error instanceof AppError && ['VERSION_CONFLICT', 'FILE_NOT_FOUND', 'DISK_CONFLICT'].includes(error.code))
+        return changed();
+      throw error;
+    }
+    const previous = redactSecrets(source, this.sensitive);
     const truncated = Buffer.byteLength(previous, 'utf8') > CONTEXT_DOCUMENT_BYTES;
     const excerpt = truncated ? previous.slice(0, CONTEXT_DOCUMENT_BYTES / 4) : previous;
     // A bounded preview must not end on half of a Unicode character.
     const content = excerpt.replace(/[\uD800-\uDBFF]$/u, '');
     context.fileHistory = { ...history, preview: { action, steps, content, truncated } };
+  }
+
+  private async answerHistory(context: CoachContext, pending: Pending, decision: Extract<CoachDecision, { kind: 'HISTORY_READ' }>,
+    signal: AbortSignal, renewDeadline: () => void, current: () => boolean): Promise<CoachDecision | undefined> {
+    if (!context.fileHistory || pending.reason !== 'CHAT' || !pending.message) return decision;
+    const unavailable = this.historyPreview(context, context.fileHistory, decision);
+    if (!current()) return;
+    if (unavailable) return unavailable;
+    renewDeadline();
+    const reply = parseCoachDecision(await this.invokeProvider(context, pending, signal));
+    if (!current()) return;
+    if (reply.kind !== 'REPLY') throw new CoachResponseRejected('EDITOR_SCOPE');
+    return reply;
   }
 
   private rememberCompletedTurn(context: CoachContext, pending: Pending, fingerprint: string | undefined, signal: AbortSignal): void {
@@ -409,6 +429,11 @@ export class CoachAdapter {
     };
     let analysisTimeout = setTimeout(expireAnalysis, 30000);
     this.analysisTimer = analysisTimeout;
+    const renewDeadline = () => {
+      clearTimeout(analysisTimeout);
+      analysisTimeout = setTimeout(expireAnalysis, 30000);
+      this.analysisTimer = analysisTimeout;
+    };
     const chatAnalysis = this.explicitOnly && pending.reason === 'CHAT' && pending.message?.author === 'STUDENT'
       ? { lostFocus: false } : null;
     this.chatAnalysis = chatAnalysis;
@@ -435,17 +460,11 @@ export class CoachAdapter {
       const raw = local ?? await this.invokeProvider(context, pending, controller.signal);
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
       let decision = parseCoachDecision(raw);
-      if (decision.kind === 'HISTORY_READ' && context.fileHistory && pending.reason === 'CHAT' && pending.message) {
-        const unavailable = this.historyPreview(context, context.fileHistory, decision);
-        if (unavailable) decision = unavailable;
-        else {
-          clearTimeout(analysisTimeout);
-          analysisTimeout = setTimeout(expireAnalysis, 30000);
-          this.analysisTimer = analysisTimeout;
-          decision = parseCoachDecision(await this.provider.decide(structuredClone(context), controller.signal));
-          if (chatAnalysis ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
-          if (decision.kind !== 'REPLY') throw new CoachResponseRejected('EDITOR_SCOPE');
-        }
+      if (decision.kind === 'HISTORY_READ') {
+        const historyCurrent = () => chatAnalysis ? this.canDeliverChat(context, generation, controller.signal) : currentForEffects(context);
+        const reply = await this.answerHistory(context, pending, decision, controller.signal, renewDeadline, historyCurrent);
+        if (!reply || !historyCurrent()) return;
+        decision = reply;
       }
       clearTimeout(analysisTimeout);
       this.chatAnalysis = null;

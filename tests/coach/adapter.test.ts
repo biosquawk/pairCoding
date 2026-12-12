@@ -651,6 +651,32 @@ test('switching files before a history lookup stops the preview without failing 
   assert.equal(f.workspace.getDocument('main.py').content, 'new content\n');
 });
 
+test('a disk edit discovered during a history lookup replies locally without a second model call', async t => {
+  const calls: { context: Readonly<CoachContext>; respond: (decision: CoachDecision) => void }[] = [];
+  const f = fixture(t, { name: 'synthetic Codex', mode: 'CODEX', decide: context =>
+    new Promise(respond => calls.push({ context, respond })) });
+  f.session.noteCommittedEditorPath('main.py');
+  f.studentWrite('new content\n');
+  f.adapter.trigger('CHAT', chat('history-external', 'Pokaż poprzednią wersję.'));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].context.fileHistory?.undo, 1);
+
+  const baseVersion = f.workspace.workspaceVersion;
+  writeFileSync(join(f.root, 'main.py'), 'changed on disk\n');
+  assert.equal(f.workspace.workspaceVersion, baseVersion, 'the history lookup has not observed the change yet');
+  calls[0].respond({ kind: 'HISTORY_READ', action: 'UNDO', steps: 1 });
+  await new Promise<void>(resolve => setImmediate(resolve));
+
+  assert.equal(f.workspace.workspaceVersion, baseVersion + 1);
+  assert.equal(calls.length, 1);
+  assert.equal(f.session.state.aiStatus, 'READY');
+  const replies = f.events.filter(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'history-external');
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].payload.text, /Widok pliku zmienił się/);
+  assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE' || event.type === 'ERROR'), false);
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'changed on disk\n');
+});
+
 test('passive EDIT cadence keeps sent work alive and enforces the full 8s start interval', async t => {
   assert.equal(PASSIVE_EDIT_INTERVAL_MS,8000);
   assert.equal(passiveEditWaitMs(7999,0),1);
