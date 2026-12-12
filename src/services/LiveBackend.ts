@@ -1753,8 +1753,7 @@ export class LiveBackend {
     if (session?.writeOwner !== 'STUDENT' || !session.cooldownAfterVeto ||
       session.projectId !== before.projectId || session.sessionId !== before.sessionId ||
       session.workspaceVersion !== expectedVersion) return false;
-    return !this.preparing && !this.vetoPending && !this.saves.size && !this.pendingSteps.size &&
-      !this.savesHasConflict() && !this.state.fileConflict;
+    return !this.preparing && !this.vetoPending && !this.saves.size && !this.pendingSteps.size && !this.state.fileConflict;
   }
   async saveRuntimeSettings(settings:SettingsV2,expectedWorkspaceVersion:number):Promise<SettingsSaveResultV2> {
     if(this.wiring.runtime.snapshot().pending||this.servicePreparation.snapshot().blocked)return {ok:false,message:'Operacja trwa lub przygotowanie wymaga uzgodnienia. Zachowano formularz.'};
