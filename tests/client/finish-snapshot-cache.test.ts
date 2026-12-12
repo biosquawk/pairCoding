@@ -32,6 +32,7 @@ async function fixture(t: TestContext, withTrainingProject = false) {
   const port = await app.listen(), baseUrl = `http://127.0.0.1:${port}`;
   const gates: Gate[] = [], allGates: Gate[] = [], requests: { path: string; method: string; body: any; status?: number; value?: any; done?: boolean }[] = [];
   const frames: { direction: string; type: string; payload: any }[] = [];
+  const heldSaveSessions = new Set<string>();
   const client = new LiveBackend({ baseUrl, token, clientId: 'cache-tab',
     fetch: async (url, options) => {
       assert.equal(new Headers(options?.headers).get('Authorization'), `Bearer ${token}`);
@@ -57,7 +58,11 @@ async function fixture(t: TestContext, withTrainingProject = false) {
     },
     socket: url => {
       const ws = new WebSocket(url), proxy: any = { get readyState() { return ws.readyState; },
-        send: (raw: string) => { const m = JSON.parse(raw); frames.push({ direction: 'out', type: m.type, payload: m.payload }); ws.send(raw); }, close: () => ws.close() };
+        send: (raw: string) => {
+          const m = JSON.parse(raw);
+          frames.push({ direction: 'out', type: m.type, payload: m.payload });
+          if (m.type !== 'CODE_CHANGED' || !heldSaveSessions.has(m.sessionId)) ws.send(raw);
+        }, close: () => ws.close() };
       ws.addEventListener('open', e => proxy.onopen?.(e));
       ws.addEventListener('message', e => { const m = JSON.parse(String(e.data)); frames.push({ direction: 'in', type: m.type, payload: m.payload }); proxy.onmessage?.(e); });
       ws.addEventListener('error', e => proxy.onerror?.(e)); ws.addEventListener('close', e => proxy.onclose?.(e)); return proxy;
@@ -95,7 +100,16 @@ async function fixture(t: TestContext, withTrainingProject = false) {
   await until(() => !client.getState().isOffline && lists().some(r => r.done), 'real HELLO snapshot and initial empty list');
   assert.deepEqual(ids(), []);
   assert.ok(frames.some(f => f.direction === 'out' && f.type === 'HELLO'));
-  return { app, client, root, other, requests, frames, hold, posts, lists, ids, actual, finished, cached, finish };
+  const openOnServer = async (rootPath: string) => {
+    const settings = client.getState().projectSettings.runtimeSettings;
+    assert.ok(settings);
+    const response = await fetch(baseUrl + '/api/project/open', { method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: crypto.randomUUID(), clientId: 'cache-tab', rootPath, settings }) });
+    assert.equal(response.status, 201, await response.text());
+  };
+  return { app, client, root, other, requests, frames, hold, posts, lists, ids, actual, finished, cached, finish,
+    openOnServer, holdSaves: () => heldSaveSessions.add(app.session.state.sessionId) };
 }
 
 for (const mode of ['normal', 'loss', 'timeout'] as const) {
@@ -193,6 +207,30 @@ for (const dropOld of [false, true]) {
     assert.deepEqual(await f.actual(), []); assert.deepEqual(leaked, [], 'no published new-project state exposes old copies/errors');
   });
 }
+
+test('REAL reconnect to another exercise preserves unsent edits only for their original folder', { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const file = 'main.py', draft = 'print("first exercise draft")\n';
+  await f.client.selectFile(file);
+  f.holdSaves();
+  f.client.saveFileContent(file, draft);
+  await until(() => f.frames.some(frame => frame.direction === 'out' && frame.type === 'CODE_CHANGED'), 'old draft submitted but withheld');
+  assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), 'print("first")\n');
+
+  await f.openOnServer(f.other);
+  await until(() => !f.client.getState().isOffline && f.client.getState().scenario.title === f.other, 'connected to second exercise');
+  await f.client.selectFile(file);
+  assert.equal(f.client.getState().files.find(item => item.path === file)?.content, 'print("second")\n');
+  await f.client.flushAll();
+  assert.equal(fs.readFileSync(path.join(f.other, file), 'utf8'), 'print("second")\n');
+
+  await f.openOnServer(f.root);
+  await until(() => !f.client.getState().isOffline && f.client.getState().scenario.title === f.root, 'reconnected to original exercise');
+  await f.client.selectFile(file);
+  assert.equal(f.client.getState().files.find(item => item.path === file)?.content, draft);
+  await f.client.flushAll();
+  assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), draft);
+});
 
 for (const dropOld of [false, true]) {
   test(`REAL close guard: delayed ${dropOld ? 'error' : 'success'} publishes nothing after disposal`, async t => {
