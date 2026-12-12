@@ -90,29 +90,35 @@ function linePatch(content: string, patch: LinePatch): TextEdit {
   };
 }
 
-export function codexDecisionContract(context: Readonly<CoachContext>) {
-  const request = context.editorRequest;
-  const message = context.messages.find(entry => entry.author === 'STUDENT' && entry.messageId === context.trigger?.messageId);
-  const document = context.documents.find(item => item.path === (request?.path ?? context.activeFilePath));
-  const writable = !!document && !document.readOnly && isCoachWriteAllowed(document.path, context);
+function codexDecisionBranches(context: Readonly<CoachContext>, writable: boolean, message?: CoachContext['messages'][number]): Schema[] {
   const history = context.fileHistory;
-  const action = message && requestedHistoryAction(message.text);
-  const historyQuestion = !!message && /\b(?:history|previous|older|compare|before|histori\w*|poprzedni\w*|wcze[sś]niejsz\w*|por[oó]wnaj)\b/iu.test(message.text);
-  const branches = [request?.intent === 'EDIT' && writable ? compactEdit : COACH_REPLY_SCHEMA];
+  if (history?.preview) return [COACH_REPLY_SCHEMA];
+  const intent = context.editorRequest?.intent;
+  if (intent === 'EDIT' && writable) return [compactEdit];
+  if (intent === 'COMMENT' && writable) return [COACH_REPLY_SCHEMA];
+
+  const branches = [COACH_REPLY_SCHEMA, compactHint];
+  if (intent) return branches;
   const base = (kind: string) => COACH_DECISION_SCHEMA.oneOf!.find(branch => branch.properties?.kind.const === kind)!;
-  if (!history?.preview && !(writable && (request?.intent === 'EDIT' || request?.intent === 'COMMENT'))) {
-    branches.push(compactHint);
-    if (!message) branches.push(base('SILENT'));
-    if (writable && !request) branches.push(compactEdit);
-    if (!request && context.allowedProposalKinds?.length) branches.push(compactProposal(context.allowedProposalKinds));
-    if (message && hasDirectMuteRequest(message.text)) branches.push(compactMute);
-    if (history && message && (history.undo > 0 || history.redo > 0)) {
-      if (action && (action === 'UNDO' ? history.undo : history.redo) > 0)
-        branches.push(object({ kind: { const: 'HISTORY_APPLY' }, action: choices(action) }));
-      if (historyQuestion) branches.push(base('HISTORY_READ'));
-    }
+  if (!message) branches.push(base('SILENT'));
+  if (writable) branches.push(compactEdit);
+  if (context.allowedProposalKinds?.length) branches.push(compactProposal(context.allowedProposalKinds));
+  if (message && hasDirectMuteRequest(message.text)) branches.push(compactMute);
+  if (history && message && (history.undo > 0 || history.redo > 0)) {
+    const action = requestedHistoryAction(message.text);
+    if (action && (action === 'UNDO' ? history.undo : history.redo) > 0)
+      branches.push(object({ kind: { const: 'HISTORY_APPLY' }, action: choices(action) }));
+    if (/\b(?:history|previous|older|compare|before|histori\w*|poprzedni\w*|wcze[sś]niejsz\w*|por[oó]wnaj)\b/iu.test(message.text))
+      branches.push(base('HISTORY_READ'));
   }
-  const schema = { oneOf: branches };
+  return branches;
+}
+
+export function codexDecisionContract(context: Readonly<CoachContext>) {
+  const message = context.messages.find(entry => entry.author === 'STUDENT' && entry.messageId === context.trigger?.messageId);
+  const document = context.documents.find(item => item.path === (context.editorRequest?.path ?? context.activeFilePath));
+  const writable = !!document && !document.readOnly && isCoachWriteAllowed(document.path, context);
+  const schema = { oneOf: codexDecisionBranches(context, writable, message) };
   // The variants contain only fixed schema branches. Cache their validator
   // while keeping the evidence, document and action checks scoped to this turn.
   const key = JSON.stringify(schema);
@@ -162,7 +168,7 @@ const chatWithoutHistory = {
 
 export function coachResponseSchema(context: Readonly<CoachContext>): Schema {
   if (context.editorRequest) return { oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch =>
-    ['SILENT','HINT','REPLY',...(context.editorRequest!.intent === 'EDIT' ? ['EDIT'] : [])].includes(String(branch.properties?.kind.const))) };
+    ['HINT','REPLY',...(context.editorRequest!.intent === 'EDIT' ? ['EDIT'] : [])].includes(String(branch.properties?.kind.const))) };
   if (context.fileHistory?.preview) return COACH_REPLY_SCHEMA;
   if (context.trigger?.reason === 'CHAT') {
     const history = context.fileHistory;

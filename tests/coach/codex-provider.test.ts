@@ -712,7 +712,7 @@ test('chat and editor share a managed Codex home and thread across tab switches,
   assert.ok(one.argv.includes('skills.include_instructions=false'));
   assert.ok(one.argv.includes('model_reasoning_effort="low"'));
   assert.ok(one.argv.some((arg:string)=>arg.startsWith('model_instructions_file=')));
-  assert.deepEqual(one.schema.properties.decision.anyOf.map((item:any)=>item.properties.kind.const).sort(),['HINT','REPLY','SILENT']);
+  assert.deepEqual(one.schema.properties.decision.anyOf.map((item:any)=>item.properties.kind.const).sort(),['HINT','REPLY']);
   await provider.decide(request(first+'# second\n'),signal);
   const two=await f.read();
   assert.ok(two.argv.includes('resume'));assert.equal(two.env.CODEX_HOME,one.env.CODEX_HOME);
@@ -1089,7 +1089,7 @@ test('plain saves skip Codex, an editor question produces a bubble, and chat ope
   const first=await f.read();
   assert.equal(first.argv.includes('resume'),false);
   assert.deepEqual(first.schema.required,['decision','memoryNote']);
-  assert.deepEqual(first.schema.properties.decision.anyOf.map((branch:any)=>branch.properties.kind.const).sort(),['HINT','REPLY','SILENT']);
+  assert.deepEqual(first.schema.properties.decision.anyOf.map((branch:any)=>branch.properties.kind.const).sort(),['HINT','REPLY']);
   assert.equal(first.argv.includes('--ephemeral'),false);
   assert.equal((await savedState()).nativeSessions['default:exercise:latest'],thread);
   const editorInput=JSON.parse(first.input);

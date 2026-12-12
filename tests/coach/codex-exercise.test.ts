@@ -12,7 +12,7 @@ import { journalCodexCall, recoverCalls } from '../../src/server/coach/CodexCall
 import { TokenUsageStore } from '../../src/server/coach/TokenUsageStore';
 import { acquireCodexHome, sharedCodexHome } from '../../src/server/coach/CodexHome';
 import { routeCodex } from '../../src/server/coach/codexConfig';
-import { codexDecisionContract } from '../../src/server/coach/schema';
+import { codexDecisionContract, coachResponseSchema } from '../../src/server/coach/schema';
 import { applyTextEdit } from '../../src/server/coach/edits';
 import { coachTurnRules } from '../../src/server/coach/prompt';
 
@@ -32,6 +32,18 @@ const context: CoachContext = {
     { path: 'tests/test_main.py', version: 1, content: 'assert 2 == 3\n' },
   ], omittedPaths: [], messages: [], lastRun: null, previousInterventions: [],
 };
+
+test('explicit editor questions require an answer while background analysis can be silent', () => {
+  const editorContext: CoachContext = { ...context, trigger: { reason: 'EDITOR_REQUEST', messageId: null },
+    editorRequest: { intent: 'HINT', path: 'main.py', documentVersion: 1, line: 1, text: 'What does this print?' } };
+  const silent = { kind: 'SILENT', reason: 'No unsolicited suggestion.' };
+  const contract = codexDecisionContract(editorContext);
+  assert.throws(() => contract.parse(silent), /COACH_INVALID_COMPACT_DECISION/);
+  assert.deepEqual(contract.parse({kind:'REPLY',text:'It prints 1.'}), {kind:'REPLY',text:'It prints 1.'});
+  assert.ok(!coachResponseSchema(editorContext).oneOf?.some(branch => branch.properties?.kind.const === 'SILENT'));
+  assert.deepEqual(codexDecisionContract(context).parse(silent), silent);
+  assert.ok(coachResponseSchema(context).oneOf?.some(branch => branch.properties?.kind.const === 'SILENT'));
+});
 
 test('Codex accepts only line patches for writable editor edits and refreshes the numbered file after a change', () => {
   const file = 'ArrayProcessorTest.java';
