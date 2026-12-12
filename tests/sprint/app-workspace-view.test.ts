@@ -92,11 +92,12 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     const listeners=new Set(), writes=[];
     function publish(patch){state={...state,...patch};for(const listener of listeners)listener(state);}
     function confirm(project){publish({durableProject:project,locale:project.locale,activePath:project.workspace.activePath,workspaceVersion:0,coachSessionLifecycle:'READY',isOffline:false});}
-    let finish=null, holdNext=false, rejectNext=false, closeCalls=0, holdClose=false, finishClose=null;
+    let finish=null, holdNext=false, rejectNext=false, closeCalls=0, holdClose=false, finishClose=null, folderUnavailable=false;
     globalThis.workspaceClient={transportMode:'LIVE_BACKEND',getState:()=>state,onStateChanged:cb=>{listeners.add(cb);return()=>listeners.delete(cb);},
       openDurableProject:async path=>{if(path.endsWith('/unavailable.paircoding.json'))return false;confirm(ordinary);return true;},
       listFolders:async path=>{
         if(path==='/missing')throw Error('Missing fixture folder.');
+        if(path==='/fixture' && folderUnavailable)throw Error('This folder is no longer available.');
         return {path:'/fixture',parent:null,directories:[],projectFiles:[{name:'unavailable.paircoding.json',path:'/fixture/unavailable.paircoding.json'}]};
       },
       listProjectFiles:async()=>({path:'/fixture',parent:null,directories:[]}),
@@ -116,6 +117,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     globalThis.workspaceFixture={
       mount:()=>act(async()=>{window.localStorage.setItem('paircoach:recent-projects:v1',JSON.stringify([{name:'ordinary',projectFile:ordinary.projectFile}]));root.render(React.createElement(App));}),
       start:()=>act(async()=>confirm(start)),next:()=>act(async()=>confirm(next)),
+      setFolderUnavailable:value=>{folderUnavailable=value;},
       hold:()=>{holdNext=true;},reject:()=>{rejectNext=true;},closeCalls:()=>closeCalls,release:()=>act(async()=>{finish(true);}),
       holdClose:()=>{holdClose=true;},releaseClose:()=>act(async()=>{finishClose(false);}),
       offline:()=>act(async()=>publish({isOffline:true,workspaceVersion:0,files:[]})),
@@ -175,6 +177,14 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await expect(projectFile).toBeDisabled();
   await pathInput.fill('/fixture');
   await expect(projectFile).toBeEnabled();
+  await run('workspaceFixture.setFolderUnavailable(true)');
+  await pathInput.press('Enter');
+  await expect(picker.getByRole('alert')).toContainText('This folder is no longer available.');
+  await expect(projectFile).toBeDisabled();
+  await run('workspaceFixture.setFolderUnavailable(false)');
+  await pathInput.press('Enter');
+  await expect(projectFile).toBeEnabled();
+  await expect(picker.getByRole('alert')).toHaveCount(0);
   await projectFile.click();
   await expect(picker.getByRole('alert')).toBeVisible();
   await expect(picker.getByRole('alert')).not.toContainText('Missing fixture folder.');

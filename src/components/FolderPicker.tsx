@@ -14,18 +14,30 @@ interface Props {
 
 export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,actionError}:Props) {
   const [name,setName]=useState(t('Mój projekt'));
-  const [folder,setFolder]=useState<FolderListing|null>(null);
+  const [location,setLocation]=useState<{listing:FolderListing; verified:boolean}|null>(null);
   const [pathInput,setPathInput]=useState('');
   const [loading,setLoading]=useState(true),[opening,setOpening]=useState(false),[error,setError]=useState('');
   const dialog=useRef<HTMLDivElement>(null),request=useRef<AbortController|null>(null),alive=useRef(true);
   const openingRef=useRef(false);
-  const canChoose=folder!==null&&pathInput===folder.path&&!loading&&!opening&&!blocked;
+  const folder=location?.listing;
+  const canChoose=location?.verified===true&&pathInput===location.listing.path&&!loading&&!opening&&!blocked;
   const projectFiles=folder?.projectFiles??[];
   async function browse(path?:string) {
     request.current?.abort();const controller=new AbortController();request.current=controller;
     setLoading(true);setError('');
-    try {const next=await list(path,controller.signal);if(alive.current&&!controller.signal.aborted){setFolder(next);setPathInput(next.path);}}
-    catch(e) {if(alive.current&&!controller.signal.aborted)setError(e instanceof Error?e.message:String(e));}
+    try {
+      const next=await list(path,controller.signal);
+      if(alive.current&&!controller.signal.aborted){
+        setLocation({listing:next,verified:true});
+        setPathInput(next.path);
+      }
+    } catch(e) {
+      if(alive.current&&!controller.signal.aborted){
+        setLocation(current=>current && current.listing.path===path
+          ? {...current,verified:false} : current);
+        setError(e instanceof Error?e.message:String(e));
+      }
+    }
     finally {if(alive.current&&!controller.signal.aborted)setLoading(false);}
   }
   useEffect(()=>{
@@ -82,7 +94,7 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
       {mode==='project' && <div className="overflow-y-auto min-h-16 border border-zinc-700 rounded" aria-label={t('Plik projektu')}>
         {projectFiles.length
           ? projectFiles.map(file=><button type="button" key={file.path} disabled={!canChoose}
-            className="block w-full text-left px-3 py-2 hover:bg-zinc-800 break-all" onClick={()=>void choose(file.path)}>📄 {file.name}</button>)
+            className="block w-full text-left px-3 py-2 hover:bg-zinc-800 break-all disabled:opacity-50" onClick={()=>void choose(file.path)}>📄 {file.name}</button>)
           : <p className="p-2 text-zinc-400 text-xs">{t('Brak plików projektu w tym folderze.')}</p>}
       </div>}
       {(actionError||error||blocked)&&<p role="alert" className="text-amber-300 text-sm">{problemText(actionError||error||blocked)}</p>}
