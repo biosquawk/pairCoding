@@ -285,7 +285,7 @@ test('a stale editor plan goes to chat with a bubble at the current or original 
   }
 });
 
-test('a coach edit plan reaches chat when a concurrent workspace operation owns the read guard', async t => {
+for (const timing of ['while the model replies', 'after control preparation'] as const) test(`a coach edit plan reaches chat when workspace reads are busy ${timing}`, async t => {
   let finish!: () => void;
   const f = fixture(t, {name:'editor plan while workspace is busy', mode:'CODEX', decide(context) {
     return new Promise(resolve => {
@@ -293,18 +293,28 @@ test('a coach edit plan reaches chat when a concurrent workspace operation owns 
     });
   }});
   f.session.state.activeFilePath = 'main.py';
+  f.controls.autoReady = false;
   const source = 'a\n# popraw tę metodę\n';
   f.adapter.savedEdit(f.studentWrite(source), 'a\n');
   await until(() => !!finish);
+  let preparation: {requestId: string; basedOnWorkspaceVersion: number} | undefined;
+  if (timing === 'after control preparation') {
+    finish();
+    await until(() => f.events.some(event => event.type === 'CONTROL_PREPARE'));
+    preparation = f.events.find(event => event.type === 'CONTROL_PREPARE')!.payload;
+  }
   let release!: () => void;
   const held = f.workspace._withMutationAsync(() => new Promise<void>(resolve => { release = resolve; }));
   try {
     assert.throws(() => f.workspace.getDocument('main.py'), {code:'WORKSPACE_BUSY'});
-    finish();
+    if (preparation) f.adapter.controlReady({requestId:preparation.requestId,
+      workspaceVersion:preparation.basedOnWorkspaceVersion,ready:true});
+    else finish();
     await new Promise<void>(resolve => setImmediate(resolve));
     const preview = f.events.find(event => event.type === 'CHAT_REPLY' && event.payload.text.includes('print("proposed")'));
     assert.equal(preview?.payload.source, 'EDITOR_REQUEST');
-    assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE' || event.type === 'ERROR'), false);
+    assert.equal(f.events.filter(event => event.type === 'CONTROL_PREPARE').length, preparation ? 1 : 0);
+    assert.equal(f.events.some(event => event.type === 'COACH_STEP_EDIT' || event.type === 'ERROR'), false);
     assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), source);
   } finally { release(); await held; }
 });

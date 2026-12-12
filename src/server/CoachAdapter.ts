@@ -506,9 +506,13 @@ export class CoachAdapter {
   }
 
   private visibleEditorDocument(path: string): Document | undefined {
-    const { session, workspace } = this.options;
+    const { session } = this.options;
     if (session.state.activeFilePath !== path || session.state.presence === 'HIDDEN') return;
-    try { return workspace.getDocument(path); }
+    return this.readDocumentIfAvailable(path);
+  }
+
+  private readDocumentIfAvailable(path: string): Document | undefined {
+    try { return this.options.workspace.getDocument(path); }
     catch (error) {
       if (!(error instanceof AppError) || (error.code !== 'FILE_NOT_FOUND' && error.code !== 'WORKSPACE_BUSY')) throw error;
     }
@@ -814,7 +818,7 @@ export class CoachAdapter {
     const readiness = await ready;
     if (readiness !== 'READY' || signal.aborted || !this.allowed(false, explicitEditor) || workspace.workspaceVersion !== plan.workspaceVersion ||
       (request && session.getSession().activeFilePath !== request.path) ||
-      session.getSession().controlEpoch !== context.controlEpoch || workspace.getDocument(plan.path).version !== plan.documentVersion) {
+      session.getSession().controlEpoch !== context.controlEpoch || this.readDocumentIfAvailable(plan.path)?.version !== plan.documentVersion) {
       if (!signal.aborted) offerInChat?.(readiness !== 'READY');
       return;
     }
