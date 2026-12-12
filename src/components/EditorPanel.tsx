@@ -105,6 +105,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   const editorRef = useRef<monacoType.editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
   const isApplyingCoachStepRef = useRef(false);
+  const publishedModelVersions = useRef(new WeakMap<monacoType.editor.ITextModel, number>());
   const [editorGeneration, setEditorGeneration] = useState(0);
   const interventionModelsRef = useRef(new Map<string, monacoType.editor.ITextModel>());
   const decorationsRef = useRef<string[]>([]);
@@ -781,12 +782,16 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
             theme={monacoThemeName(theme)}
             onMount={handleEditorMount}
             onChange={(newVal) => {
-              if (!isApplyingCoachStepRef.current && newVal !== undefined) {
-                const model = editorRef.current?.getModel();
-                const path=pathForModel(model ?? null,client.getState().scenario.id);
-                if (!path) return;
-                onContentChange(path, normalizeContent(newVal));
-              }
+              if (isApplyingCoachStepRef.current || newVal === undefined) return;
+              const model = editorRef.current?.getModel();
+              if (!model) return;
+              const version = model.getVersionId();
+              if (publishedModelVersions.current.get(model) === version) return;
+              const path = pathForModel(model, client.getState().scenario.id);
+              if (!path) return;
+              // Batched Monaco events can all report the same current text and model version.
+              publishedModelVersions.current.set(model, version);
+              onContentChange(path, normalizeContent(newVal));
             }}
             options={{
               ...SAFE_SUGGEST_OPTIONS,

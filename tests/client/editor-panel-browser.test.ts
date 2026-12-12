@@ -95,17 +95,18 @@ test('Monaco locks student edits during coach control and renders the current fi
   await input.focus();
   await page.keyboard.press('Control+End');
   await page.keyboard.insertText(' live');
-  await expect.poll(() => page.evaluate('editorFixture.changes().at(-1)')).toEqual({filePath:'main.txt', content:'student live'});
-  const callsBeforeLock = await page.evaluate('editorFixture.changes().length');
+  await expect.poll(() => page.evaluate('editorFixture.changes()')).toEqual([{filePath:'main.txt', content:'student live'}]);
   await page.evaluate('editorFixture.setOwner("COACH")');
   await page.keyboard.insertText(' blocked');
   await expect(lines).toContainText('student live');
-  assert.equal(await page.evaluate('editorFixture.changes().length'), callsBeforeLock);
+  assert.equal(await page.evaluate('editorFixture.changes().length'), 1);
   await page.evaluate('editorFixture.setOwner("STUDENT"); editorFixture.showHint()');
   await expect(page.getByText('Sprawdź wartość.', { exact: true })).toBeVisible();
   await input.focus();
   await page.keyboard.insertText(' again');
-  await expect.poll(() => page.evaluate('editorFixture.changes().at(-1)?.content')).toBe('student live again');
+  await expect.poll(() => page.evaluate('editorFixture.changes()')).toEqual([
+    {filePath:'main.txt', content:'student live'}, {filePath:'main.txt', content:'student live again'},
+  ]);
   assert.deepEqual(errors, []);
 
   if (coverage) {
