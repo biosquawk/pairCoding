@@ -695,6 +695,49 @@ export class DockerExecutor implements ExecutionPort {
   async readUnstartedCancellation(handle:ExecutionHandle):Promise<DurableUnstartedCancellationReceipt> {
     const r=await this.record(handle);await this.verifyUnstartedEvidence(r);return this.journal.cancellationReceipt(r);
   }
+
+  private async confirmUnstartedRemoval(r: JournalRecord, save: () => Promise<void>) {
+    r.unstartedCancellation!.confirmedAt = new Date(this.now()).toISOString();
+    r.phase = 'REMOVED';
+    await save();
+    await this.verifyUnstartedEvidence(r);
+    return { confirmed: true as const, receipt: await this.journal.cancellationReceipt(r) };
+  }
+
+  private async recoverAbsentIntent(r: JournalRecord, save: () => Promise<void>) {
+    requireThat(['INTENT','STOP_UNCONFIRMED'].includes(r.phase) && !r.exit && !r.collection && !r.outcome,
+      'Absent recovery requires original unstarted intent');
+    if (r.startDispatch === 'NOT_DISPATCHED') { r.startDispatch = 'REVOKED'; await save(); }
+    this.requireAbsentIntent(r);
+    if (!r.unstartedCancellation) { r.unstartedCancellation = await this.collectAbsentIntent(r); await save(); }
+    await this.verifyUnstartedEvidence(r);
+    requireThat(await this.inspect(r) === null, 'Named container appeared after revocation');
+    await this.unchanged(r);
+    return this.confirmUnstartedRemoval(r, save);
+  }
+
+  private async recoverCreatedUnstarted(r: JournalRecord, observed: Inspection | null, save: () => Promise<void>) {
+    requireThat(r.unstartedCancellation?.kind !== 'ABSENT_INTENT', 'Container appeared after absent intent revocation');
+    if (!r.unstartedCancellation || observed) {
+      this.requireUnstarted(r, observed);
+      if (r.containerId) requireThat(r.containerId === observed.Id, 'Unstarted container ID changed');
+      r.containerId = observed.Id;
+      if (r.startDispatch === 'NOT_DISPATCHED') { r.startDispatch = 'REVOKED'; await save(); }
+      if (!r.unstartedCancellation) { r.unstartedCancellation = await this.collectUnstarted(r, observed); await save(); }
+    }
+    // Missing containers are reconciled from the persisted cancellation intent.
+    await this.verifyUnstartedEvidence(r);
+    if (observed) {
+      const current = await this.inspect(r);
+      this.requireUnstarted(r, current);
+      await this.unchanged(r);
+      requireThat(r.startDispatch === 'REVOKED' && r.containerId === current.Id, 'Revocation/identity changed before removal');
+      try { await this.checked(['rm', current.Id]); } catch { /* Reconcile same-engine ID and name absence below. */ }
+    }
+    await this.unstartedAbsent(r);
+    return this.confirmUnstartedRemoval(r, save);
+  }
+
   async recoverUnstarted(handle:ExecutionHandle):Promise<UnstartedRecoveryConfirmation> {
     return this.exclusive(async()=>{
       try {
@@ -703,38 +746,12 @@ export class DockerExecutor implements ExecutionPort {
           'Recovery engine/installation differs from original owner');
         if(r.phase==='REMOVED')return {confirmed:true,receipt:await this.readUnstartedCancellation(handle)};
         return await this.journal.withUnstartedRecovery(r,async save=>{
-          // MAY/legacy was rejected under native exclusion BEFORE any evidence/mutation.
-          let v=await this.inspect(r);await this.unchanged(r);
-          if(!v && r.containerId===null && (!r.unstartedCancellation || r.unstartedCancellation.kind==='ABSENT_INTENT')) {
-            requireThat(['INTENT','STOP_UNCONFIRMED'].includes(r.phase) && !r.exit && !r.collection && !r.outcome,'Absent recovery requires original unstarted intent');
-            if(r.startDispatch==='NOT_DISPATCHED'){r.startDispatch='REVOKED';await save();}
-            this.requireAbsentIntent(r);
-            if(!r.unstartedCancellation){r.unstartedCancellation=await this.collectAbsentIntent(r);await save();}
-            await this.verifyUnstartedEvidence(r);
-            requireThat(await this.inspect(r)===null,'Named container appeared after revocation');await this.unchanged(r);
-            r.unstartedCancellation!.confirmedAt=new Date(this.now()).toISOString();r.phase='REMOVED';await save();
-            await this.verifyUnstartedEvidence(r);
-            return {confirmed:true as const,receipt:await this.journal.cancellationReceipt(r)};
-          }
-          requireThat(r.unstartedCancellation?.kind!=='ABSENT_INTENT','Container appeared after absent intent revocation');
-          if(!r.unstartedCancellation || v) {
-            this.requireUnstarted(r,v);
-            if(r.containerId)requireThat(r.containerId===v.Id,'Unstarted container ID changed');
-            r.containerId=v.Id;
-            if(r.startDispatch==='NOT_DISPATCHED'){r.startDispatch='REVOKED';await save();}
-            if(!r.unstartedCancellation){r.unstartedCancellation=await this.collectUnstarted(r,v);await save();}
-          }
-          // A missing object is reconcilable ONLY from the previously durable cancellation intent.
-          await this.verifyUnstartedEvidence(r);
-          if(v) {
-            v=await this.inspect(r);this.requireUnstarted(r,v);await this.unchanged(r);
-            requireThat(r.startDispatch==='REVOKED' && r.containerId===v.Id,'Revocation/identity changed before removal');
-            try {await this.checked(['rm',v.Id]);} catch { /* Reconcile actual same-engine ID+name absence, never blind retry here. */ }
-          }
-          await this.unstartedAbsent(r);
-          r.unstartedCancellation!.confirmedAt=new Date(this.now()).toISOString();r.phase='REMOVED';await save();
-          await this.verifyUnstartedEvidence(r);
-          return {confirmed:true as const,receipt:await this.journal.cancellationReceipt(r)};
+          // The journal holds native exclusion and rejects possible prior starts.
+          const observed = await this.inspect(r);
+          await this.unchanged(r);
+          if (!observed && r.containerId === null && (!r.unstartedCancellation || r.unstartedCancellation.kind === 'ABSENT_INTENT'))
+            return this.recoverAbsentIntent(r, save);
+          return this.recoverCreatedUnstarted(r, observed, save);
         });
       } catch(error) {
         return {confirmed:false,handle:{...handle},problem:problem('PROCESS_STOP_UNCONFIRMED','Unstarted cancellation/removal unconfirmed: '+String(error).slice(0,512))};
