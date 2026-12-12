@@ -1175,47 +1175,69 @@ export class LiveBackend {
     if(verifiedEnvelope)this.wiring.prepareAutosaveAck(envelope);
     else this.wiring.cancelAutosave(p.replyTo); // Legacy negative VIEW handling is not language-ACK proof.
     if (this.settleSaveAck(envelope, verifiedEnvelope, p.error)) return;
-    const viewFlight = this.viewFlight;
-    if (viewFlight?.messageId === p.replyTo) {
-      clearTimeout(viewFlight.timer); this.viewFlight = null;
-      const ok = p.status !== 'REJECTED' && p.documentVersion === viewFlight.version;
-      const sameScope = viewFlight.scope === this.getEditorViewScope();
-      if (sameScope) {
-        if (ok) this.editorViewAck = { view: viewFlight.view, version: viewFlight.version };
-        else { this.editorViewAck = null; this.fail(new Error(`${p.error?.code ?? 'VIEW_REJECTED'}: ${p.error?.message ?? 'Nie potwierdzono kontekstu edytora. Pytanie nie zostało wysłane.'}`)); }
-      }
-      viewFlight.done(ok && sameScope);
-      if ((ok || !sameScope) && this.editorView && this.editorView !== viewFlight.view) {
-        // New path-only selection is not cursor motion. Release it on the next
-        // transport tick, not reentrantly in an old ACK and not after 120ms.
-        if (!this.editorView.cursor && !this.editorView.selection) this.schedulePathOnlyView();
-        else this.viewThrottle.schedule();
-      }
-    }
+
+    this.settleViewAck(p);
     this.state.workspaceVersion = Math.max(this.state.workspaceVersion, p.workspaceVersion);
-    const decision = this.proposalDecision;
-    if (decision?.messageId === p.replyTo && decision.sessionId === this.session?.sessionId && decision.clientId === this.clientId) {
-      clearTimeout(decision.timer); this.proposalDecision = null; decision.done();
-      this.proposals.delete(decision.proposalId);
-      if (this.state.activeProposal?.id === decision.proposalId) this.state.activeProposal = null;
-      this.state.chatEntries = this.state.chatEntries.map(c => c.proposal?.id === decision.proposalId ? { ...c, proposal: undefined } : c);
-      if (p.status === 'REJECTED') {
-        // Cached rejection is still rejection, including RECOVERY_REQUIRED.
-        this.decisionResultError = `${p.error?.code ?? 'PROPOSAL_REJECTED'}: ${p.error?.message ?? 'Decyzja odrzucona.'}`;
-        this.fail(new Error(this.decisionResultError));
-      } else {
-        if (decision.notice && this.state.connectionError === decision.notice) this.state.connectionError = this.decisionResultError;
-        else if (this.state.connectionError) this.decisionResultError = this.state.connectionError;
-        if (decision.accepted) this.resync();
+    this.settleProposalAck(p);
+    this.settleVetoAck(p);
+  }
+
+  private settleViewAck(ack: ServerPayloads['ACK']) {
+    const viewFlight = this.viewFlight;
+    if (viewFlight?.messageId !== ack.replyTo) return;
+    clearTimeout(viewFlight.timer);
+    this.viewFlight = null;
+    const confirmed = ack.status !== 'REJECTED' && ack.documentVersion === viewFlight.version;
+    const sameScope = viewFlight.scope === this.getEditorViewScope();
+    if (sameScope) {
+      if (confirmed) this.editorViewAck = { view: viewFlight.view, version: viewFlight.version };
+      else {
+        this.editorViewAck = null;
+        this.fail(new Error(`${ack.error?.code ?? 'VIEW_REJECTED'}: ${ack.error?.message ?? 'Nie potwierdzono kontekstu edytora. Pytanie nie zostało wysłane.'}`));
       }
     }
-    if (p.replyTo === this.vetoPending && p.status !== 'REJECTED') {
-      this.vetoPending = null; this.vetoCutoff = null; clearTimeout(this.vetoTimer);
-      if (this.session) { this.session.controlEpoch = p.controlEpoch; this.session.writeOwner = 'STUDENT'; }
-      this.state.controlEpoch = p.controlEpoch;
-      this.wiring.authoritativeState(p.controlEpoch);
-      this.saves.forEach((_, path) => this.schedule(path));
+    viewFlight.done(confirmed && sameScope);
+    if ((confirmed || !sameScope) && this.editorView && this.editorView !== viewFlight.view) {
+      // A file selection waits for the next transport tick. Cursor movement is throttled.
+      if (!this.editorView.cursor && !this.editorView.selection) this.schedulePathOnlyView();
+      else this.viewThrottle.schedule();
     }
+  }
+
+  private settleProposalAck(ack: ServerPayloads['ACK']) {
+    const decision = this.proposalDecision;
+    if (decision?.messageId !== ack.replyTo || decision.sessionId !== this.session?.sessionId ||
+      decision.clientId !== this.clientId) return;
+    clearTimeout(decision.timer);
+    this.proposalDecision = null;
+    decision.done();
+    this.proposals.delete(decision.proposalId);
+    if (this.state.activeProposal?.id === decision.proposalId) this.state.activeProposal = null;
+    this.state.chatEntries = this.state.chatEntries.map(entry =>
+      entry.proposal?.id === decision.proposalId ? { ...entry, proposal: undefined } : entry);
+    if (ack.status === 'REJECTED') {
+      // A replay can repeat a terminal rejection, including RECOVERY_REQUIRED.
+      this.decisionResultError = `${ack.error?.code ?? 'PROPOSAL_REJECTED'}: ${ack.error?.message ?? 'Decyzja odrzucona.'}`;
+      this.fail(new Error(this.decisionResultError));
+      return;
+    }
+    if (decision.notice && this.state.connectionError === decision.notice) this.state.connectionError = this.decisionResultError;
+    else if (this.state.connectionError) this.decisionResultError = this.state.connectionError;
+    if (decision.accepted) this.resync();
+  }
+
+  private settleVetoAck(ack: ServerPayloads['ACK']) {
+    if (ack.replyTo !== this.vetoPending || ack.status === 'REJECTED') return;
+    this.vetoPending = null;
+    this.vetoCutoff = null;
+    clearTimeout(this.vetoTimer);
+    if (this.session) {
+      this.session.controlEpoch = ack.controlEpoch;
+      this.session.writeOwner = 'STUDENT';
+    }
+    this.state.controlEpoch = ack.controlEpoch;
+    this.wiring.authoritativeState(ack.controlEpoch);
+    this.saves.forEach((_, path) => this.schedule(path));
   }
   private settleSaveAck(ack: AutosaveAckEnvelope, verified: boolean, error: Wire.ApiError | null): boolean {
     for (const [path, save] of this.saves) {
