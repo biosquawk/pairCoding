@@ -378,6 +378,42 @@ test('Codex records completed usage and counts unmeasured aborts only after disp
   });
 });
 
+for (const stage of ['start receipt', 'completion receipt']) test(`an audit write failure at ${stage} preserves the dispatched charge`, async t => {
+  const f = await fake(t, `
+    const path=require('node:path'), root=path.join(path.dirname(record),'codex-calls');
+    const name=fs.readdirSync(root).find(name=>/^\\d+-/.test(name));
+    const events=path.join(root,name,'events.jsonl');
+    const breakAudit=()=>fs.renameSync(events,events+'.unavailable');
+    const costs=()=>{
+      emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'Local fixture reply.'}})}});
+      emit({type:'turn.completed',usage:{input_tokens:100,cached_input_tokens:60,output_tokens:5}});
+    };
+    emit({type:'thread.started',thread_id:'synthetic'});
+    if(${JSON.stringify(stage)}==='start receipt') {
+      breakAudit();
+      emit({type:'turn.started'});
+    } else {
+      emit({type:'turn.started'});
+      const waiting=setInterval(()=>{
+        if(!fs.readFileSync(events,'utf8').includes('started'))return;
+        clearInterval(waiting);breakAudit();costs();
+      },5);
+    }
+  `);
+  const published: string[] = [];
+  const budget=new ModelBudget(call=>published.push(call.status),()=> '00000000-0000-4000-8000-000000000001',f.base);
+  const provider=new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget);
+  await assert.rejects(provider.decide(context,new AbortController().signal), {message:'COACH_CODEX_AUDIT_FAILED',requestStarted:true});
+  assert.equal(budget.snapshot().calls,1);
+  if(stage==='start receipt') {
+    assert.deepEqual(published,['PENDING','UNMEASURED']);
+    assert.equal(budget.snapshot().unmeasuredAborts,1);
+  } else {
+    assert.deepEqual(published,['PENDING','MEASURED']);
+    assert.equal(budget.snapshot().inputTokens,100);
+  }
+});
+
 test('chat and editor share a managed Codex home and thread across tab switches, then rotate',async t=>{
   const f=await fake(t,[
     nativeUsageFixture,

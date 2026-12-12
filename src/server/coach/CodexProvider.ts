@@ -281,8 +281,9 @@ export class CodexCoachProvider implements CoachProvider {
         const dispatched = () => {
           if (requestStarted) return;
           requestStarted = true;
-          audit?.started();
           recordUsage?.markStarted();
+          try { audit?.started(); }
+          catch { stop('COACH_CODEX_AUDIT_FAILED'); }
         };
         const stop=(code:string)=>{
           failure??=code;
@@ -394,9 +395,9 @@ export class CodexCoachProvider implements CoachProvider {
             const measured = fromRollout ?? (completed && !rollout && !previousRollout && !isNativeThreadId(resumeId) ? stdoutUsage : undefined);
             if (measured || completed) dispatched();
             if (measured) {
+              recordUsage?.complete(measured);
               audit?.measured({ ...measured, totalTokens: measured.inputTokens + measured.outputTokens,
                 cachedInputTokens: measured.cachedInputTokens ?? null });
-              recordUsage?.complete(measured);
             } else if (completed) recordUsage?.complete();
             if (thread && threadId && completed && !failure && code === 0 && !exitSignal && answers === 1 && !answerInvalid && !signal.aborted) {
               thread.id = threadId;
