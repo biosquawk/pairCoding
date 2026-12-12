@@ -3,6 +3,7 @@ import path from 'node:path';
 
 export type NativeUsage = { inputTokens: number; cachedInputTokens?: number; outputTokens: number; reasoningTokens?: number };
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+export const isNativeThreadId = (id: string | undefined): id is string => !!id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
 
 export function nativeUsage(value: any): NativeUsage | undefined {
   if (!count(value?.input_tokens) || !count(value?.output_tokens)) return;
@@ -14,7 +15,7 @@ export function nativeUsage(value: any): NativeUsage | undefined {
 }
 
 export async function locateRollout(home: string, threadId?: string) {
-  if (!threadId || !/^[a-f0-9-]{36}$/i.test(threadId)) return;
+  if (!isNativeThreadId(threadId)) return;
   const root = path.join(home, 'sessions');
   const candidates = (await fs.readdir(root, { recursive: true, withFileTypes: true }).catch(() => []))
     .filter(file => file.isFile() && file.name.endsWith('-' + threadId + '.jsonl'));

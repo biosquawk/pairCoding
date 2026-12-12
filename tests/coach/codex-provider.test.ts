@@ -12,6 +12,7 @@ import {parseCoachDecision,COACH_DECISION_SCHEMA,coachResponseSchema} from '../.
 import type {CoachContext} from '../../src/server/coach/context';
 import type {ExerciseCheckpoint} from '../../src/server/coach/exerciseContext';
 import {fixtureRuntimeArguments, workspaceFiles} from '../qa/helpers';
+import {nativeUsageFixture} from './native-usage-fixture';
 
 const context:CoachContext={workspaceVersion:4,controlEpoch:2,taskMode:'IMPLEMENTATION',taskFilePath:'task.md',reviewNotesPath:'review.md',activeFilePath:'main.py',timer:{status:'RUNNING',elapsedMs:100,limitMs:null},documents:[{path:'main.py',version:2,content:'def preview_sum(a,b):\n    return a-b\n'}],omittedPaths:[],messages:[{messageId:'student-1',author:'STUDENT',text:'Dlaczego suma jest błędna?',createdAt:'2026-11-10T00:00:00.000Z'}],lastRun:null,previousInterventions:[]};
 async function fake(t:TestContext,body:string,timeoutMs=5000) {
@@ -147,7 +148,7 @@ test('a growing exercise thread rotates before another expensive resume', async 
   }
 });
 
-test('a successful unmeasured turn retires the exercise checkpoint without discarding the answer', async t => {
+test('resumed native stdout without a matching rollout cannot bill cumulative history or keep the checkpoint', async t => {
   const f = await fake(t, `
     const resume=argv.indexOf('resume');
     const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];
@@ -155,7 +156,7 @@ test('a successful unmeasured turn retires the exercise checkpoint without disca
     emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
       decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:'Remember this exercise.'
     })}});
-    emit({type:'turn.completed',usage:resume===-1?{input_tokens:100,output_tokens:5}:undefined});
+    emit({type:'turn.completed',usage:resume===-1?{input_tokens:100,output_tokens:5}:{input_tokens:250000,output_tokens:150}});
   `);
   const replies: string[] = [];
   let checkpoint: ExerciseCheckpoint | undefined;
@@ -182,13 +183,14 @@ test('a successful unmeasured turn retires the exercise checkpoint without disca
 
 test('a saved exercise resumes without resending project memory already received by its thread', async t => {
   const f = await fake(t, `
+    ${nativeUsageFixture}
     const resume=argv.indexOf('resume');
     const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];
     emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});
     emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
       decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:''
     })}});
-    emit({type:'turn.completed',usage:{input_tokens:100,output_tokens:5}});
+    recordUsage(id,{input_tokens:100,output_tokens:5});
   `);
   let project = DurableProjectStore.create(f.base, 'Exercise memory');
   f.closeBeforeCleanup(async () => project.close());
@@ -377,6 +379,7 @@ test('Codex records completed usage and counts unmeasured aborts only after disp
 
 test('chat and editor share a managed Codex home and thread across tab switches, then rotate',async t=>{
   const f=await fake(t,[
+    nativeUsageFixture,
     "const home=process.env.CODEX_HOME, resume=argv.indexOf('resume');",
     "const usagePath=require('node:path').join(home,'fixture-turn');",
     "const turns=resume===-1?1:Number(fs.readFileSync(usagePath,'utf8'))+1;",
@@ -385,7 +388,7 @@ test('chat and editor share a managed Codex home and thread across tab switches,
     "fs.writeFileSync(usagePath,String(turns));",
     "emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});",
     "emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'HINT',text:'Local hint.',evidenceIndices:null}})}});",
-    "emit({type:'turn.completed',usage:{input_tokens:100,cached_input_tokens:turns===1?0:60,output_tokens:5}});",
+    "recordUsage(id,{input_tokens:100,cached_input_tokens:turns===1?0:60,output_tokens:5},{input_tokens:100*turns,cached_input_tokens:60*(turns-1),output_tokens:5*turns});",
   ].join('\n'));
   const {createHash}=await import('node:crypto');
   const userHome=path.join(f.base,'global-codex');

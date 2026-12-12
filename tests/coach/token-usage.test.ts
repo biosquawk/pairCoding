@@ -10,6 +10,7 @@ import { ModelBudget } from '../../src/server/coach/ModelBudget';
 import { TokenUsageStore } from '../../src/server/coach/TokenUsageStore';
 import { LiveBackend } from '../../src/services/LiveBackend';
 import { httpRunFixture } from '../backend-cutover/http-run-report-fixture';
+import { nativeUsageFixture } from './native-usage-fixture';
 
 async function until(predicate: () => boolean) {
   const deadline=Date.now()+10000;
@@ -67,13 +68,15 @@ test('PairCoach streams one receipt per real CLI dispatch and restores totals ac
 const {randomUUID}=require('node:crypto');
 const fs=require('node:fs');
 const emit=value=>process.stdout.write(JSON.stringify(value)+'\\n');
+${nativeUsageFixture}
 let input='';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data',chunk=>input+=chunk);
 process.stdin.on('end',()=>{
   const context=JSON.parse(input), activeMessage=context.request;
   const editor=!!activeMessage?.intent, resumed=process.argv.indexOf('resume');
-  emit({type:'thread.started',thread_id:resumed===-1?randomUUID():process.argv[resumed+1]});
+  const threadId=resumed===-1?randomUUID():process.argv[resumed+1];
+  emit({type:'thread.started',thread_id:threadId});
   if(activeMessage?.text==='Measured after server restart')fs.writeFileSync(${JSON.stringify(path.join(root,'restart-mode'))},resumed===-1?'fresh':'resumed');
   emit({type:'turn.started'});
   setTimeout(()=>{
@@ -81,9 +84,10 @@ process.stdin.on('end',()=>{
       {kind:'HISTORY_READ', action:'UNDO', steps:1} : {kind:'REPLY',text:'Local fixture reply.'};
     const text=JSON.stringify({decision,memoryNote:''});
     emit({type:'item.completed',item:{type:'agent_message',text}});
-    emit({type:'turn.completed',usage: activeMessage?.text==='Missing usage' ? undefined : {
+    if(activeMessage?.text==='Missing usage')emit({type:'turn.completed'});
+    else recordUsage(threadId,{
       input_tokens: editor ? 150 : 100, cached_input_tokens:64, output_tokens:7,
-    }});
+    });
   },300);
 });
 `,{mode:0o700});
