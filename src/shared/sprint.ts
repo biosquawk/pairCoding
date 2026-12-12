@@ -78,24 +78,70 @@ export function closeAttempt(a:SprintAttempt,version:number,action:SprintAction)
   const tested=a.runs.some(r=>r.outcome==='PASSED'&&r.inputVersion===version);
   a.outcome=tested?(a.help?'ASSISTED':'TESTED'):action==='harder'?'DECLARED_SKIP':a.runs.some(r=>r.outcome==='FAILED')?'REVIEW':'INTERRUPTED';
 }
+function validId(value: unknown): boolean {
+  return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value);
+}
+function integerInRange(value: number, min: number, max: number): boolean {
+  return Number.isSafeInteger(value) && value >= min && value <= max;
+}
+function validSprintSettings(sprint: SprintState): boolean {
+  return [sprint.sprintId, sprint.packId, sprint.packVersion, sprint.activeAttemptId].every(validId) &&
+    ['ACTIVE', 'SUSPENDED', 'FINISHED'].includes(sprint.status) &&
+    integerInRange(sprint.startLevel, 1, 5) && integerInRange(sprint.budgetMinutes, 1, 1440) &&
+    integerInRange(sprint.elapsedMs, 0, Number.MAX_SAFE_INTEGER);
+}
+function validSprintTopics(topics: SprintState['topics']): boolean {
+  return Array.isArray(topics) && topics.length > 0 && topics.length <= 20 &&
+    topics.every(validId) && new Set(topics).size === topics.length;
+}
+function validSprintRecommendation(value: SprintState['recommendation']): boolean {
+  return !!value && (value.taskId === null || validId(value.taskId)) &&
+    typeof value.reason === 'string' && value.reason.length <= 200;
+}
+function validSprintRequest(request: SprintState['requests'][number]): boolean {
+  return !!request && validId(request.requestId) && typeof request.payloadHash === 'string' &&
+    /^[a-f0-9]{64}$/.test(request.payloadHash);
+}
+function validSprintRun(run: SprintRun): boolean {
+  return !!run && validId(run.runId) && integerInRange(run.inputVersion, 0, Number.MAX_SAFE_INTEGER) &&
+    ['PASSED', 'FAILED', 'UNKNOWN'].includes(run.outcome) &&
+    (run.testCount === null || integerInRange(run.testCount, 0, Number.MAX_SAFE_INTEGER));
+}
+function validSprintRuns(runs: SprintRun[]): boolean {
+  if (!Array.isArray(runs) || runs.length > 1000) return false;
+  const ids = new Set<string>();
+  for (const run of runs) {
+    if (!validSprintRun(run) || ids.has(run.runId)) return false;
+    ids.add(run.runId);
+  }
+  return true;
+}
+function validSprintAttempt(attempt: SprintAttempt): boolean {
+  return !!attempt && [attempt.attemptId, attempt.taskId, attempt.sessionId].every(validId) &&
+    typeof attempt.startedAt === 'string' && Number.isFinite(Date.parse(attempt.startedAt)) &&
+    typeof attempt.help === 'boolean' &&
+    ['IN_PROGRESS', 'TESTED', 'ASSISTED', 'DECLARED_SKIP', 'INTERRUPTED', 'REVIEW'].includes(attempt.outcome) &&
+    (attempt.selfAssessment === null || integerInRange(attempt.selfAssessment, 1, 5)) &&
+    validSprintRuns(attempt.runs);
+}
+function validSprintAttempts(attempts: SprintAttempt[], activeAttemptId: string): boolean {
+  if (!Array.isArray(attempts) || attempts.length > 1000) return false;
+  const ids = new Set<string>();
+  for (const attempt of attempts) {
+    if (!validSprintAttempt(attempt) || ids.has(attempt.attemptId)) return false;
+    ids.add(attempt.attemptId);
+  }
+  return ids.has(activeAttemptId);
+}
 /** Reject corrupt state on durable reopen. IO identities are checked by the server. */
-export function validSprint(value:unknown,depth=0):value is SprintState {
-  if(!value||typeof value!=='object'||Array.isArray(value))return false;
-  const s=value as SprintState;
-  if(s.previous!==undefined&&(!Array.isArray(s.previous)||s.previous.length>20||depth>0||!s.previous.every(v=>validSprint(v,depth+1))))return false;
-  const id=(v:unknown)=>typeof v==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(v);
-  const integer=(v:unknown,min:number,max:number)=>Number.isSafeInteger(v)&&Number(v)>=min&&Number(v)<=max;
-  if(!id(s.sprintId)||!id(s.packId)||!id(s.packVersion)||!id(s.activeAttemptId)||
-    !['ACTIVE','SUSPENDED','FINISHED'].includes(s.status)||!integer(s.startLevel,1,5)||!integer(s.budgetMinutes,1,1440)||
-    !integer(s.elapsedMs,0,Number.MAX_SAFE_INTEGER)||!Array.isArray(s.topics)||!s.topics.length||s.topics.length>20||
-    !s.topics.every(id)||new Set(s.topics).size!==s.topics.length||!Array.isArray(s.attempts)||!s.attempts.length||s.attempts.length>1000||
-    !Array.isArray(s.requests)||s.requests.length>1000||s.requests.some(r=>!r||!id(r.requestId)||!(/^[a-f0-9]{64}$/).test(r.payloadHash)))return false;
-  if(!s.recommendation||!(s.recommendation.taskId===null||id(s.recommendation.taskId))||typeof s.recommendation.reason!=='string'||s.recommendation.reason.length>200)return false;
-  if(new Set(s.attempts.map(a=>a.attemptId)).size!==s.attempts.length)return false;
-  return s.attempts.some(a=>a.attemptId===s.activeAttemptId)&&s.attempts.every(a=>a&&id(a.attemptId)&&id(a.taskId)&&id(a.sessionId)&&
-    typeof a.startedAt==='string'&&Number.isFinite(Date.parse(a.startedAt))&&typeof a.help==='boolean'&&
-    ['IN_PROGRESS','TESTED','ASSISTED','DECLARED_SKIP','INTERRUPTED','REVIEW'].includes(a.outcome)&&
-    (a.selfAssessment===null||integer(a.selfAssessment,1,5))&&Array.isArray(a.runs)&&a.runs.length<=1000&&
-    new Set(a.runs.map(r=>r.runId)).size===a.runs.length&&a.runs.every(r=>r&&id(r.runId)&&integer(r.inputVersion,0,Number.MAX_SAFE_INTEGER)&&
-      ['PASSED','FAILED','UNKNOWN'].includes(r.outcome)&&(r.testCount===null||integer(r.testCount,0,Number.MAX_SAFE_INTEGER))));
+export function validSprint(value: unknown, depth = 0): value is SprintState {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const sprint = value as SprintState;
+  const previous = sprint.previous;
+  if (previous !== undefined && (!Array.isArray(previous) || previous.length > 20 ||
+    depth > 0 || !previous.every(item => validSprint(item, depth + 1)))) return false;
+  return validSprintSettings(sprint) && validSprintTopics(sprint.topics) &&
+    validSprintRecommendation(sprint.recommendation) &&
+    Array.isArray(sprint.requests) && sprint.requests.length <= 1000 && sprint.requests.every(validSprintRequest) &&
+    validSprintAttempts(sprint.attempts, sprint.activeAttemptId);
 }

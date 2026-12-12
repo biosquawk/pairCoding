@@ -66,6 +66,31 @@ test('diagnostics are explicit-locale, reversible and do not translate arbitrary
  assert.equal(localizeDiagnostic('raw user code print("hello")','en'),'raw user code print("hello")');
 });
 
+test('a malformed saved sprint reports its diagnostic and preserves the state file', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'durable-invalid-sprint-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = DurableProjectStore.create(root, 'Training');
+  const stateFile = path.join(project.desk, 'state.json');
+  const original = fs.readFileSync(stateFile);
+  project.close();
+
+  const state = JSON.parse(original.toString());
+  state.sprint = {
+    sprintId: 's', packId: 'p', packVersion: '1', topics: ['one'],
+    startLevel: 1, budgetMinutes: 20, elapsedMs: 0, status: 'ACTIVE',
+    activeAttemptId: 'a', attempts: [null], requests: [],
+    recommendation: { taskId: null, reason: 'START' },
+  };
+  const corrupt = JSON.stringify(state);
+  fs.writeFileSync(stateFile, corrupt);
+  assert.throws(() => DurableProjectStore.open(project.projectFile), { code: 'PROJECT_SPRINT_INVALID' });
+  assert.equal(fs.readFileSync(stateFile, 'utf8'), corrupt);
+
+  fs.writeFileSync(stateFile, original);
+  const reopened = DurableProjectStore.open(project.projectFile);
+  reopened.close();
+});
+
 test('editor view DTO accepts bounded known state only for open tabs and rejects arbitrary Monaco blobs',()=>{
  const view={position:{lineNumber:1,column:2},selection:{startLineNumber:1,startColumn:1,endLineNumber:1,endColumn:2},scrollTop:0,scrollLeft:4};
  assert.equal(validProjectWorkspace({openTabs:['Main.java'],activePath:'Main.java',editorViews:{'Main.java':view}}),true);

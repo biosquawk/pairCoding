@@ -26,3 +26,18 @@ test('TEST201 corrupt persistence identities, duplicate runId, invalid confidenc
  for(const change of [{elapsedMs:-1},{activeAttemptId:'missing'},{budgetMinutes:0},{topics:['../x']},{requests:[{requestId:'r',payloadHash:'fake'}]}])assert.equal(validSprint({...s,...change}),false);
  s.attempts[0].runs=[{runId:'r',inputVersion:1,outcome:'PASSED',testCount:1},{runId:'r',inputVersion:2,outcome:'PASSED',testCount:1}];assert.equal(validSprint(s),false);
 });
+test('malformed sprint history is rejected without throwing or coercing a request hash', () => {
+  const saved = state();
+  const attempt = saved.attempts[0];
+  const malformed = [
+    { ...saved, attempts: [null, attempt] },
+    { ...saved, attempts: [{ ...attempt, runs: [null] }] },
+    { ...saved, requests: [{ requestId: 'r', payloadHash: ['a'.repeat(64)] }] },
+    { ...saved, previous: [{ ...saved, attempts: [null] }] },
+  ];
+  for (const value of malformed) assert.equal(validSprint(value), false);
+  assert.equal(validSprint({
+    ...saved, previous: [structuredClone(saved)],
+    requests: [{ requestId: 'r', payloadHash: 'a'.repeat(64) }],
+  }), true);
+});
