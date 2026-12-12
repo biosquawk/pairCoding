@@ -197,7 +197,7 @@ test('a silent editor decision shows a visible result without another model call
   assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), source);
 });
 
-test('a stale editor plan goes to chat and its bubble follows only the matching comment', async t => {
+test('a stale editor plan goes to chat with a bubble at the current or original request line', async t => {
   for (const removed of [false, true]) {
     let finish!: () => void;
     let calls = 0;
@@ -217,12 +217,9 @@ test('a stale editor plan goes to chat and its bubble follows only the matching 
       finish();
       await until(() => f.events.filter(event => event.type === 'CHAT_REPLY').length === 2);
       const hints = f.events.filter(event => event.type === 'COACH_HINT_BUBBLE');
-      if (removed) assert.deepEqual(hints, []);
-      else {
-        assert.equal(hints.length, 1);
-        assert.equal(hints[0].payload.documentVersion, current.version);
-        assert.equal(hints[0].payload.range.startLine, 3);
-      }
+      assert.equal(hints.length, 1);
+      assert.equal(hints[0].payload.documentVersion, current.version);
+      assert.equal(hints[0].payload.range.startLine, removed ? 2 : 3);
       assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE'), false);
       assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), source);
       assert.equal(calls, 1);

@@ -40,6 +40,7 @@ export const boundedFiles = [
   'tests/client-v2/unknown-mutation.test.ts',
   'tests/durable-projects/project-open-reconcile.test.ts',
   'tests/durable-projects/store.test.ts',
+  'tests/integration/coach-http.test.ts',
   'tests/executor-unstarted-recovery/absent-admission.test.ts',
   'tests/executor-unstarted-recovery/absent-intent.test.ts',
   'tests/lightweight-backend/http.test.ts',

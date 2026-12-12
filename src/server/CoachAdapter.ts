@@ -650,9 +650,8 @@ export class CoachAdapter {
     }
     if (current && (changed || rejected)) {
       const request = pending.editorRequest;
-      const line = request ? this.locateEditorRequest(request, redactSecrets(current.content, this.sensitive), current.version)?.line
-        : context.view?.cursor?.line ?? plan.steps[0].range.startLine;
-      if (line === undefined) return;
+      const anchor = request ? this.locateEditorRequest(request, redactSecrets(current.content, this.sensitive), current.version) : undefined;
+      const line = anchor?.line ?? request?.line ?? context.view?.cursor?.line ?? plan.steps[0].range.startLine;
       const notice = changed
         ? (locale === 'en' ? 'The code changed while I was preparing this edit. The proposal is in chat.'
           : 'Kod zmienił się podczas przygotowywania edycji. Propozycja jest w czacie.')
