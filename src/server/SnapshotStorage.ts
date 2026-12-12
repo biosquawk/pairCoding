@@ -249,8 +249,10 @@ export class SnapshotStorage {
   }
 
   *pathSteps(paths: string[], allowEmpty = true, inspectDisk = true): Generator<void, void, void> {
-    if (!Array.isArray(paths) || paths.length > SNAPSHOT_MAX_FILES || (!allowEmpty && !paths.length) ||
-        new Set(paths.map(p => typeof p === 'string' ? p.toLowerCase() : p)).size !== paths.length) throw new AppError(400, 'INVALID_SNAPSHOT_PATHS', 'Use unique explicit snapshot paths, at most 1000.');
+    const invalidPaths = () => new AppError(400, 'INVALID_SNAPSHOT_PATHS', 'Use unique explicit snapshot paths, at most 1000.');
+    if (!Array.isArray(paths) || paths.length > SNAPSHOT_MAX_FILES || (!allowEmpty && !paths.length)) throw invalidPaths();
+    const foldedPaths = new Set(paths.map(p => typeof p === 'string' ? p.toLowerCase() : p));
+    if (foldedPaths.size !== paths.length) throw invalidPaths();
     for (const p of paths) {
       if (typeof p !== 'string' || !p || p.length > 1024 || /[\\:\x00-\x1f<>"|?*]/.test(p) || p.startsWith('/') ||
           p.split('/').some(c => !c || c === '.' || c === '..' || /[. ]$/.test(c) ||
@@ -263,8 +265,11 @@ export class SnapshotStorage {
       yield;
     }
     // A tombstone may not be an ancestor of another entry.
-    const ordered = [...paths].sort();
-    for (let i = 1; i < ordered.length; i++) if (ordered[i].startsWith(ordered[i - 1] + '/')) throw new AppError(400, 'INVALID_SNAPSHOT_PATHS', 'Snapshot entries cannot contain one another.');
+    for (const p of foldedPaths) {
+      for (let slash = p.indexOf('/'); slash !== -1; slash = p.indexOf('/', slash + 1)) {
+        if (foldedPaths.has(p.slice(0, slash))) throw new AppError(400, 'INVALID_SNAPSHOT_PATHS', 'Snapshot entries cannot contain one another.');
+      }
+    }
   }
 
   put(label: string, workspaceVersion: number, files: FrozenFile[], validate: () => void): Snapshot {

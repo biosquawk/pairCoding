@@ -90,6 +90,16 @@ test('empty project and explicit empty snapshot are supported but empty restore 
   await assert.rejects(() => f.restore(a.snapshotId, []), code('INVALID_SNAPSHOT_PATHS'));
 });
 
+test('snapshot rejects tombstone ancestors separated by similar paths or case differences', t => {
+  const f = fixture(t, {});
+  for (const paths of [['folder', 'folder-backup', 'folder/lesson.ts'], ['Folder', 'folder/lesson.ts']]) {
+    assert.throws(() => f.workspace.createSnapshot('Conflicting paths', paths), code('INVALID_SNAPSHOT_PATHS'));
+  }
+  assert.deepEqual(f.workspace.listSnapshots(), []);
+  const compatible = ['folder-backup', 'folder/lesson.ts'];
+  assert.deepEqual(f.workspace.createSnapshot('Independent paths', compatible).paths, compatible);
+});
+
 test('snapshot hard excludes secrets/cache independent of AI consent; explicit secret paths fail without publication', t => {
   const f = fixture(t, { 'a.ts': 'code', '.env.local': 'secret', 'a.pem': 'private', '.aws/credentials': 'password',
     'credentials.json': 'secret', '.git/config': 'private', 'node_modules/pkg/a.ts': 'cache' });
