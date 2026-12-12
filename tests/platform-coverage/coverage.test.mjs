@@ -124,6 +124,37 @@ test('a failed c8 start preserves its cause and removes reports from the previou
   assert.equal(fs.readFileSync(path.join(dir, 'target/surefire-reports/TEST-java.xml'), 'utf8'), 'previous report');
 });
 
+test('JUnit also records the real programmatic Node test stream in the instrumented process', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-programmatic-reporter-'));
+  t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+  const file = path.join(dir,'sample.test.mjs'), output = path.join(dir,'witness');
+  const reporter = pathToFileURL(path.join(root,'scripts/coverage.mjs')).href;
+  write(dir,'sample.test.mjs',`
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    test('works',()=>assert.equal(1,1));
+    test('skipped', {skip:true},()=>{});
+    test('fails',()=>assert.equal(1,2));
+    test('errors',()=>{throw new Error('test failure');});
+  `);
+  write(dir,'run.mjs',`
+    import {run} from 'node:test';
+    import {writeJunitWitness} from ${JSON.stringify(reporter)};
+    const files=[${JSON.stringify(file)}];
+    for await(const unused of writeJunitWitness(run({files}),{
+      lane:'programmatic',files,output:${JSON.stringify(output)}
+    })) {}
+  `);
+  const env = {...process.env};
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath,['run.mjs'],{cwd:dir,env,encoding:'utf8',timeout:10_000});
+  assert.equal(result.status,0,result.stdout+result.stderr);
+  const xml = fs.readFileSync(output+'.fail','utf8');
+  assert.match(xml,/tests="4" failures="1" errors="1" skipped="1"/);
+  for (const name of ['works','skipped','fails','errors']) assert.match(xml,new RegExp(`name="${name}"`));
+  assert.equal(fs.existsSync(output+'.pass'),false);
+});
+
 test('bounded coverage starts both lanes with temporary fixtures outside the checkout', async t => {
   const { runCoverageGroups } = await import('../../scripts/coverage.mjs');
   const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-checkout-'));

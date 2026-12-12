@@ -171,8 +171,12 @@ function matchingSummary({ missing, ancestry, summary, counts, problems }) {
 // The CLI loads this secondary native reporter alongside the built-in TAP.
 // No output goes to TAP; the parent rejects incomplete/missing staging files.
 export default async function* junitWitness(events) {
+  yield* writeJunitWitness(events, witnessConfig);
+}
+
+export async function* writeJunitWitness(events, config) {
   try {
-    const { lane, files = [], output } = witnessConfig ?? {};
+    const { lane, files = [], output } = config ?? {};
     const missing = new Set(files.map(file => path.resolve(file)));
     const counts = { tests: 0, suites: 0, topLevel: 0, passed: 0, failed: 0, cancelled: 0, skipped: 0, todo: 0 };
     const state = { missing, counts, cases: [], ancestry: [], summary: undefined, problems: { failure: 0, error: 0 } };
