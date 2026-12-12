@@ -1562,6 +1562,9 @@ export class LiveBackend {
         && !this.editorView.cursor && !this.editorView.selection) this.sendEditorView();
     }, 0);
   }
+  private hasAcknowledgedView(view: EditorViewObservationP2, version: number) {
+    return this.editorViewAck?.view === view && this.editorViewAck.version === version;
+  }
   private sendEditorView() {
     const view = this.editorView, scope = this.getEditorViewScope();
     if (!view || !scope || view.projectId !== this.project?.projectId || view.path !== this.state.activePath
@@ -1569,7 +1572,7 @@ export class LiveBackend {
     const doc = this.documents.get(view.path);
     if (!doc || doc.content !== view.content) return null;
     if (this.viewFlight) return this.viewFlight;
-    if (this.editorViewAck?.view === view && this.editorViewAck.version === doc.version) return null;
+    if (this.hasAcknowledgedView(view, doc.version)) return null;
     const messageId = id();
     let done!: (ok: boolean) => void;
     const wait = new Promise<boolean>(resolve => { done = resolve; });
@@ -1583,13 +1586,23 @@ export class LiveBackend {
     catch (error) { clearTimeout(flight.timer); this.viewFlight = null; done(false); this.fail(error); }
     return flight;
   }
+  private requireChatView(path: string) {
+    const view = this.editorView, doc = this.documents.get(path);
+    if (!view || view.path !== path || !doc || view.content !== doc.content) {
+      throw new Error('Edytor nie odpowiada potwierdzonemu zapisowi. Pytanie nie zostało wysłane.');
+    }
+    return { view, version: doc.version };
+  }
+  private isChatScopeCurrent(scope: string | null, localeGeneration: number) {
+    return !!scope && scope === this.getEditorViewScope() && !this.localeSwitching && localeGeneration === this.localeGeneration;
+  }
   async sendChatMessage(text: string): Promise<boolean> {
     if (this.chatSending || !text.trim()) return false;
     if(this.localeSwitching){this.fail(Error('LOCALE_SYNC_REQUIRED: Reconnect to synchronize the coach language.'));return false;}
     this.chatSending = true;
     const scope = this.getEditorViewScope(), path = this.state.activePath || null;
     const localeGeneration=this.localeGeneration;
-    const current = () => !!scope && scope === this.getEditorViewScope() && !this.localeSwitching && localeGeneration===this.localeGeneration;
+    const current = () => this.isChatScopeCurrent(scope, localeGeneration);
     try {
       if (!current()) throw new Error('Brak zsynchronizowanego połączenia. Pytanie nie zostało wysłane.');
       await this.flushAll(current);
@@ -1602,9 +1615,8 @@ export class LiveBackend {
         const end = Date.now() + 5000;
         for (;;) {
           if (!current() || this.saves.size) throw new Error('Kontekst edytora zmienił się podczas wysyłania. Pytanie nie zostało wysłane.');
-          const view = this.editorView, doc = this.documents.get(path);
-          if (!view || view.path !== path || !doc || view.content !== doc.content) throw new Error('Edytor nie odpowiada potwierdzonemu zapisowi. Pytanie nie zostało wysłane.');
-          if (this.editorViewAck?.view === view && this.editorViewAck.version === doc.version) break;
+          const { view, version } = this.requireChatView(path);
+          if (this.hasAcknowledgedView(view, version)) break;
           if (Date.now() >= end) throw new Error('Nie potwierdzono aktualnego kontekstu. Pytanie nie zostało wysłane.');
           const flight = this.sendEditorView();
           if (!flight || !await flight.wait) throw new Error('Nie potwierdzono widoku edytora. Pytanie nie zostało wysłane.');
