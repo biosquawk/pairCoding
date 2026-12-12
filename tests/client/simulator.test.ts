@@ -259,3 +259,18 @@ test('reselecting the demo file keeps coach control and switching to another fil
   t.mock.timers.tick(1500);
   await demo;
 });
+
+test('a long demo hint keeps the last whole character and publishes it once', t => {
+  const simulator = new MockBackendSimulator();
+  let stateUpdates = 0;
+  t.after(simulator.subscribe('STATE_CHANGED', () => { stateUpdates++; }));
+  const retained = 'a'.repeat(396) + '😀';
+
+  simulator.showCoachHintBubble(1, retained + ' more text', 'NEUTRAL');
+
+  const state = simulator.getFullState();
+  assert.equal(state.activeHintBubble?.text, retained + '...');
+  assert.equal(Array.from(state.activeHintBubble!.text).length, 400);
+  assert.ok(state.chatEntries.at(-1)?.message.endsWith(retained + '...'));
+  assert.equal(stateUpdates, 1);
+});

@@ -33,6 +33,11 @@ import { MOCK_SCENARIOS } from '../data/mockScenarios';
 
 export type SimulatorEventCallback = (eventName: string, payload: any) => void;
 type SimulatedRunInput = { workspaceVersion: number; testSolution: string | null };
+const hintSeverityLabels: Record<HintBubbleSeverity, string> = {
+  POSITIVE: '🟢 [Dobry kierunek]',
+  NEUTRAL: '💡 [Wskazówka]',
+  WARNING: '⚠️ [Uwaga / Ryzyko]',
+};
 
 export class MockBackendSimulator {
   private listeners: Map<string, Set<SimulatorEventCallback>> = new Map();
@@ -721,8 +726,8 @@ export class MockBackendSimulator {
   }
 
   public showCoachHintBubble(line: number, text: string, severity: HintBubbleSeverity) {
-    // Truncate to max 400 chars per spec
-    const truncatedText = text.length > 400 ? text.substring(0, 397) + '...' : text;
+    const characters = Array.from(text);
+    const truncatedText = characters.length > 400 ? characters.slice(0, 397).join('') + '...' : text;
     this.activeHintBubble = {
       id: `bubble-${Date.now()}`,
       path: this.activePath,
@@ -733,12 +738,7 @@ export class MockBackendSimulator {
       createdAt: Date.now(),
     };
 
-    // Also add to chat log
-    const severityPrefix =
-      severity === 'POSITIVE' ? '🟢 [Dobry kierunek]' : severity === 'NEUTRAL' ? '💡 [Wskazówka]' : '⚠️ [Uwaga / Ryzyko]';
-    this.addChatMessage('COACH', `${severityPrefix} (linia ${line}): ${truncatedText}`);
-
-    this.emit('STATE_CHANGED', this.getFullState());
+    this.addChatMessage('COACH', `${hintSeverityLabels[severity]} (linia ${line}): ${truncatedText}`);
   }
 
   public updateBubblePosition(posX: number, posY: number) {
