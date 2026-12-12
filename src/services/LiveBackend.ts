@@ -1937,7 +1937,21 @@ export class LiveBackend {
     if (report.sessionId !== sessionId) throw new Error('Odpowiedź dotyczy innej sesji raportu.');
     return mapReport(report);
   }
-  async retryReport() { try { this.state.report = mapReport(await this.http<Wire.Report>('/api/session/report/retry', 'POST', this.commandBody())); this.publish(); } catch (error) { this.fail(error); } }
+  async retryReport() {
+    const scope = this.getReportHistoryScope();
+    if (!scope) { this.fail(new Error('Połącz z sesją przed ponowieniem generowania raportu.')); return; }
+    const before = this.state.report;
+    const current = () => scope === this.getReportHistoryScope();
+    try {
+      const report = await this.http<Wire.Report>('/api/session/report/retry', 'POST', this.commandBody());
+      if (!current() || this.state.report !== before) return;
+      if (report.sessionId !== this.session?.sessionId) throw new Error('Odpowiedź dotyczy innej sesji raportu.');
+      this.state.report = mapReport(report);
+      this.publish();
+    } catch (error) {
+      if (current()) this.fail(error);
+    }
+  }
   async updateProjectSettings(settings: ProjectSettings) {
     if (!this.project) return false;
     const projectId = this.project.projectId;

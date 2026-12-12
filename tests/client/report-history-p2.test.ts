@@ -35,17 +35,19 @@ async function fixture() {
   // Use the actual public wire receiver to install project/session scope.
   const live = (client as unknown as { live: LiveBackend }).live;
   let seq = 0;
-  async function snapshot(p = project(), s = session()) {
+  async function snapshot(p = project(), s = session(), current = report(s.sessionId)) {
     if (s.sessionId !== remoteSession.sessionId) {
       remoteProject = p; remoteSession = s;
       await client.connect(); // real replacement-session admission precedes its envelope
     }
     live.receive({ protocolVersion: '3.0', messageId: `snapshot-${++seq}`, seq, sessionId: s.sessionId, type: 'SESSION_SNAPSHOT',
-      payload: { project: p, session: s, activeDocument: null, proposals: [], lastRun: null, chat: [], report: report('session-B') } });
+      payload: { project: p, session: s, activeDocument: null, proposals: [], lastRun: null, chat: [], report: current } });
     await new Promise(resolve => setTimeout(resolve, 0)); // settle snapshot + async recovery list
   }
   await snapshot();
-  return { client, live, requests, snapshot, setRespond: (fn: typeof respond) => { respond = fn; } };
+  const receiveReport = (value: Wire.Report) => live.receive({ protocolVersion: '3.0', messageId: `report-${++seq}`,
+    seq, sessionId: remoteSession.sessionId, type: 'SESSION_REPORT', payload: value });
+  return { client, live, requests, snapshot, receiveReport, setRespond: (fn: typeof respond) => { respond = fn; } };
 }
 
 test('history facade GETs authenticated encoded IDs and never publishes historical state or finish changes', async t => {
@@ -90,6 +92,35 @@ test('history empty/auth/failure/wrong identity and unsynced states are explicit
   assert.strictEqual(f.client.getState().report, current);
   f.client.close(); await assert.rejects(f.client.listReports(), /Połącz z projektem/);
 });
+
+test('retry response survives an unrelated UI publication in the same session', async t => {
+  const f = await fixture(); t.after(() => f.client.close());
+  await f.snapshot(project(), session(), { ...report('session-B'), status: 'FAILED', markdown: null });
+  let respond!: (value: Response) => void;
+  f.setRespond(() => new Promise(resolve => { respond = resolve; }));
+  const retry = f.client.retryReport();
+  f.live.dismissHintBubble();
+  respond(Response.json({ ...report('session-B'), status: 'PENDING', generatedAt: null, markdown: null }));
+  await retry;
+  assert.equal(f.client.getState().report?.status, 'PENDING');
+});
+
+for (const duringRetry of ['session replacement', 'newer report update']) test(
+  `late retry response preserves the current report after ${duringRetry}`, async t => {
+    const f = await fixture(); t.after(() => f.client.close());
+    await f.snapshot(project(), session(), { ...report('session-B'), status: 'FAILED', markdown: null });
+    let respond!: (value: Response) => void;
+    f.setRespond(() => new Promise(resolve => { respond = resolve; }));
+    const retry = f.client.retryReport();
+    assert.ok(respond);
+    if (duringRetry === 'session replacement') await f.snapshot(project(), session('new-session'));
+    else f.receiveReport({ ...report('session-B'), markdown: 'The retry already finished.' });
+    const current = f.client.getState().report;
+    assert.equal(current?.status, 'READY');
+    respond(Response.json({ ...report('session-B'), status: 'PENDING', generatedAt: null, markdown: null }));
+    await retry;
+    assert.strictEqual(f.client.getState().report, current);
+  });
 
 test('render distinguishes current/history affordance; failed history is read-only but current retains retry', () => {
   const failed = { status: 'FAILED' as const, error: 'REPORT_INTERRUPTED: restart' };
