@@ -293,6 +293,20 @@ test('REAL delayed coach model response leaves the current exercise selected', {
   assert.equal(f.client.getState().coachModelTier, 'luna');
 });
 
+test('REAL delayed language response leaves the current exercise selected', { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const held = f.hold('/api/durable-project/locale');
+  const changing = f.client.setLocale('en');
+  await held.arrived.promise;
+  await f.openOnServer(f.other);
+  await until(() => !f.client.getState().isOffline && f.client.getState().durableProject?.exercisePath === f.other,
+    'language is committed and second exercise is connected');
+  held.release.resolve();
+  assert.equal(await changing, true);
+  assert.equal(f.client.getState().durableProject?.exercisePath, f.other);
+  assert.equal(f.client.getState().locale, 'en');
+});
+
 for (const dropOld of [false, true]) {
   test(`REAL close guard: delayed ${dropOld ? 'error' : 'success'} publishes nothing after disposal`, async t => {
     const f = await fixture(t), old = f.hold('/api/snapshots', dropOld), oldRead = f.client.refreshSnapshots(); await old.arrived.promise;

@@ -60,6 +60,7 @@ export const boundedFiles = [
   'tests/client-v2/runtime.test.ts',
   'tests/client-v2/unknown-mutation.test.ts',
   'tests/durable-projects/project-open-reconcile.test.ts',
+  'tests/durable-projects/locale-client.test.ts',
   'tests/durable-projects/native-args.test.ts',
   'tests/durable-projects/store.test.ts',
   'tests/editor-language/acceptance.test.ts',

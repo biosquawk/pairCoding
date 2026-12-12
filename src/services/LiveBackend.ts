@@ -1352,9 +1352,13 @@ export class LiveBackend {
   }
   private acceptDurableState(value:DurableProjectState) {
     if (!validateDurableProjectState(value)) throw Error('Invalid durable project state.');
-    this.state.durableProject=value.durableProject;this.state.locale=value.locale;this.state.projectError=value.projectError;
+    this.state.durableProject=value.durableProject;this.state.projectError=value.projectError;
     this.state.coachModelTier=value.coachModelTier??value.durableProject?.coachModelTier;
-    try {this.storage?.setItem('paircoach:locale',value.locale);}catch { /* server project is authoritative */ }
+    this.storeLocale(value.locale);
+  }
+  private storeLocale(locale: Locale) {
+    this.state.locale = locale;
+    try { this.storage?.setItem('paircoach:locale', locale); } catch { /* server project is authoritative */ }
   }
   private installEmptyShell() {
     const metadata:DurableProjectState={durableProject:this.state.durableProject,locale:this.state.locale,projectError:this.state.projectError,coachModelTier:this.state.coachModelTier};
@@ -1418,37 +1422,53 @@ export class LiveBackend {
       this.acceptDurableState(value);this.publish();return true;
     }catch(error){this.state.projectError=error instanceof Error?error.message:String(error);this.publish();return false;}
   }
+  private acceptLocaleReadback(value: DurableProjectState): boolean {
+    if (!validateDurableProjectState(value)) throw Error('INVALID_LOCALE');
+    const project = this.state.durableProject;
+    if (project?.id !== value.durableProject?.id) {
+      this.reconnect();
+      return false;
+    }
+    if (project) this.state.durableProject = { ...project, locale: value.locale };
+    this.storeLocale(value.locale);
+    return true;
+  }
   async setLocale(locale:Locale):Promise<boolean> {
     if(!isLocale(locale) || this.localeSwitching)return false;
     const priorLocale=this.state.locale;
     const generation=++this.localeGeneration;
+    const current = () => generation === this.localeGeneration && !this.stopped;
     let synchronized=false;
     this.localeRequestPending=true;
     this.localeSwitching=true;this.state.locale=locale;this.state.activeHintBubble=null;this.state.activePointer=null;this.state.activeProposal=null;
     this.pendingSteps.clear();this.wiring.invalidate('SCOPE');this.publish();
     try {
       if(!this.token)await this.connect();
+      if (!current()) return false;
       const value=await this.http<DurableProjectState>('/api/durable-project/locale','POST',this.durableBody({locale}));
-      if(generation!==this.localeGeneration)return false;
-      if(!isLocale(value.locale))throw Error('INVALID_LOCALE');
-      this.acceptDurableState(value);synchronized=true;this.state.projectError=null;return true;
+      if (!current()) return false;
+      const applied = this.acceptLocaleReadback(value);
+      synchronized = true;
+      if (applied) this.state.projectError = null;
+      return applied;
     }catch(error){
-      if(generation!==this.localeGeneration)return false;
+      if (!current()) return false;
       // A disconnected/unreadable POST may already have committed. Rollback alone
       // is not evidence of the server locale. Read it before releasing coach calls.
       try {
         const value=await this.http<DurableProjectState>('/api/durable-project');
-        if(generation!==this.localeGeneration)return false;
-        if(!isLocale(value.locale))throw Error('INVALID_LOCALE');
-        this.acceptDurableState(value);synchronized=true;
-        this.state.projectError=error instanceof Error?error.message:String(error);
+        if (!current()) return false;
+        const applied = this.acceptLocaleReadback(value);
+        synchronized = true;
+        if (applied) this.state.projectError = error instanceof Error ? error.message : String(error);
       }catch {
+        if (!current()) return false;
         this.state.locale=priorLocale;
         this.state.projectError='LOCALE_SYNC_REQUIRED: Reconnect to synchronize the coach language.';
       }
       return false;
     }
-    finally {if(generation===this.localeGeneration){this.localeRequestPending=false;this.localeSwitching=!synchronized;this.publish();}}
+    finally {if(generation===this.localeGeneration){this.localeRequestPending=false;this.localeSwitching=!synchronized;if(!this.stopped)this.publish();}}
   }
   folderOpenProblem(): string|null {
     if(this.localeSwitching)return 'LOCALE_SYNC_REQUIRED: Reconnect to synchronize the coach language.';
