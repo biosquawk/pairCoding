@@ -269,10 +269,15 @@ test('App keeps one current sprint and Next action across repeated task/environm
   await expect(chatTab).toHaveAttribute('aria-selected','true');
   await expect(page.getByRole('tab',{name:'Czat',exact:true})).toHaveCount(1);
   const chat=page.locator('#sidebar-panel-chat');
-  await chat.getByPlaceholder(/^Napisz do Trenera AI/).fill('Fixture explicit current-task HINT');
+  const composer=chat.getByPlaceholder(/^Napisz do Trenera AI/);
+  const message='Fixture explicit current-task HINT';
+  await composer.fill(message);
+  await composer.dispatchEvent('keydown',{key:'Enter',isComposing:true});
+  await expect(composer).toHaveValue(message);
+  assert.deepEqual(await page.evaluate(()=>(window as any).__appPanels.state().messages),[]);
   await chat.getByTitle('Wyślij wiadomość',{exact:true}).click();
   await expect.poll(()=>page.evaluate(()=>(window as any).__appPanels.state().messages))
-    .toEqual(['Fixture explicit current-task HINT']);
+    .toEqual([message]);
   assert.equal((await page.evaluate(()=>(window as any).__appPanels.state())).activePath,before.activePath);
   console.log(JSON.stringify({stage:'consent-unread-chat',settingsSaved:true,filesPreserved:true,
     exactChatNameWithUnread:0,stableChatTab:1,explicitMessages:1}));
