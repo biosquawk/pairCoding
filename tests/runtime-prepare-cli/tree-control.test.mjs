@@ -33,7 +33,14 @@ async function fixture(t, mode, { stubbornLeader = false, maxBuffer = 4096 } = {
     await new Promise(resolve => sentinel.exitCode !== null || sentinel.signalCode !== null ? resolve() : sentinel.once('close',resolve));
     fs.rmSync(dir, {recursive:true, force:true});
   });
-  const descendantCode = `process.on('SIGTERM',()=>{});require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid}));setInterval(()=>{},1000)`;
+  const descendantCode = `
+    process.on('SIGTERM', () => {});
+    const fs = require('node:fs');
+    const marker = ${JSON.stringify(marker)};
+    fs.writeFileSync(marker + '.tmp', JSON.stringify({ pid: process.pid }));
+    fs.renameSync(marker + '.tmp', marker);
+    setInterval(() => {}, 1000);
+  `;
   const leaderCode = `${stubbornLeader ? "process.on('SIGTERM',()=>{});" : ''}require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendantCode)}],{stdio:'ignore'});process.stdout.write(String(process.pid)+'\\n');process.on('SIGUSR1',()=>process.stdout.write('x'.repeat(8192)));setInterval(()=>{},1000)`;
   // Both real Node processes must start under coverage before the command expires.
   operation = spawnPrepareCommand(process.execPath, ['-e', leaderCode], {env:{PATH:process.env.PATH},timeout:mode === 'timeout' ? commandTimeoutMs : 5000,maxBuffer}, {signal:controller.signal,onProgress:e=>{if(e.phase==='docker-stdout')output+=e.text;}});
