@@ -320,11 +320,7 @@ export class CoachAdapter {
     this.error(code, text);
   }
 
-  private decideTurn(context: CoachContext, pending: Pending, signal: AbortSignal): Promise<unknown> {
-    if (context.editorRequest?.intent === 'COMMENT') {
-      const literal = requestedCommentText(context.editorRequest.text);
-      if (literal !== undefined) return Promise.resolve({ kind: 'REPLY', text: literal });
-    }
+  private invokeProvider(context: CoachContext, pending: Pending, signal: AbortSignal): Promise<unknown> {
     // Keep at most one actual provider invocation alive even if it ignores abort.
     const snapshot = structuredClone(context);
     if (pending.reason !== 'EDIT' || pending.editorRequest) return this.provider.decide(snapshot, signal);
@@ -369,7 +365,10 @@ export class CoachAdapter {
       }
       capturing = false;
       this.chatAnalysis = chatAnalysis;
-      const raw = await this.decideTurn(context, pending, controller.signal);
+      const literal = context.editorRequest?.intent === 'COMMENT' ? requestedCommentText(context.editorRequest.text) : undefined;
+      const raw = literal === undefined
+        ? await this.invokeProvider(context, pending, controller.signal)
+        : { kind: 'REPLY', text: literal };
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
       let decision = parseCoachDecision(raw);
       if (decision.kind === 'HISTORY_READ' && currentForEffects(context)) {
@@ -387,8 +386,10 @@ export class CoachAdapter {
       clearTimeout(analysisTimeout);
       this.chatAnalysis = null;
       this.activeRequest = null; // A decision in the effect phase must not be replayed after focus loss.
-      this.lastFailure = undefined;
-      this.setStatus('READY');
+      if (literal === undefined) {
+        this.lastFailure = undefined;
+        this.setStatus('READY');
+      }
       if (pending.reason === 'CHAT' && !currentForEffects(context) && decision.kind !== 'MUTE') this.deliverChatOnly(decision, context, pending);
       else await this.applyDecision(decision, context, pending, generation, controller.signal);
       this.rememberCompletedTurn(context, pending, fingerprint, controller.signal);

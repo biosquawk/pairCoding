@@ -182,6 +182,22 @@ test('a literally specified editor comment uses the same write gate without invo
   assert.equal(calls, 0);
 });
 
+test('a local literal comment preserves the diagnostic from a failed model turn', async t => {
+  let calls = 0;
+  const f = fixture(t, { name: 'editor fixture', mode: 'CODEX', async decide() {
+    calls++;
+    throw new Error('fixture provider failure');
+  } });
+  f.session.state.activeFilePath = 'main.py';
+  f.adapter.trigger('CHAT', chat('failed-question'));
+  await until(() => f.session.state.aiStatus === 'FAILED');
+  f.adapter.savedEdit(f.studentWrite('a\n# Dodaj komentarz z tekstem QG_EXPLICIT.\n'), 'a\n');
+  await until(() => f.events.some(event => event.type === 'COACH_STEP_EDIT') && f.session.state.writeOwner === 'STUDENT');
+  assert.equal(f.session.state.aiStatus, 'FAILED');
+  assert.equal(f.session.state.aiStatusReason, 'PROVIDER_FAILURE');
+  assert.equal(calls, 1);
+});
+
 test('TEST-025 consent off = zero provider invocations, fallback honestly OFF', async t => {
   let calls = 0;
   const f = fixture(t, { name: 'injected', decide: async () => { calls++; return { kind: 'SILENT', reason: 'test' }; } });
