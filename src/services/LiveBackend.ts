@@ -960,10 +960,7 @@ export class LiveBackend {
       case 'ACTION_PROPOSAL': this.applyCoachProposal(message.payload); break;
       case 'DURABLE_PROJECT_STATE': this.acceptDurableState(message.payload);break;
       case 'CHAT_REPLY': this.appendCoachText(message.messageId, message.payload); break;
-      case 'RUN_STATE':
-        if(!validateRunV2(message.payload)) { this.state.connectionError='Odrzucono wykonanie spoza kontraktu V2; bez uruchamiania na hoście.'; break; }
-        if(this.project && this.session)this.latestRuntimeRun={run:structuredClone(message.payload),seq:message.seq,projectId:this.project.projectId,sessionId:this.session.sessionId};
-        this.applyRuntimeProject(message.payload); break;
+      case 'RUN_STATE': this.applyRunState(message.payload, message.seq); break;
       case 'RUN_OUTPUT': {
         const p = message.payload;
         if (p.outputSeq <= (this.outputSeq.get(p.runId) ?? 0)) break;
@@ -979,6 +976,24 @@ export class LiveBackend {
         if(message.payload.code==='PROJECT_SAVE_FAILED')this.state.projectError=message.payload.message; this.fail(new Error(`${message.payload.code}: ${message.payload.message}`)); break;
     }
     this.publish();
+  }
+
+  private applyRunState(payload: unknown, seq: number) {
+    if (!validateRunV2(payload)) {
+      this.state.connectionError = 'Odrzucono wykonanie spoza kontraktu V2; bez uruchamiania na hoście.';
+      return;
+    }
+    if (!this.project || !this.session) return;
+    this.latestRuntimeRun = {
+      run: structuredClone(payload), seq, projectId: this.project.projectId, sessionId: this.session.sessionId,
+    };
+    if (this.synced) {
+      this.applyRuntimeProject(payload);
+    } else {
+      // RUN_OUTPUT can arrive before snapshot file reads finish. The console can
+      // receive it while runtime commands still wait for synchronization.
+      this.state.activeRun = mapRun(payload, this.state.activeRun);
+    }
   }
 
   private prepareControl({ requestId, path }: ServerPayloads['CONTROL_PREPARE']) {

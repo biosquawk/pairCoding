@@ -157,6 +157,7 @@ test('client: invalidate/reconnect cannot make original late 202 current',async 
 async function liveFixture(t: TestContext) {
   const b: Omit<ReturnType<typeof bundle>,'lastRun'> & {lastRun:RunV2|null}=bundle();b.project=ready();b.project.files=[{path:'main.txt',kind:'FILE',version:1}];
   let seq=0,resolve!:(value:unknown)=>void;const held=new Promise(r=>resolve=r);
+  let pendingTaskRead: Promise<void> | undefined;
   const calls:{body:unknown;signal:AbortSignal|null|undefined}[]=[];
   const sent: { type: string; clientId: string; sessionId: string }[] = [];
   const socket = {
@@ -172,6 +173,7 @@ async function liveFixture(t: TestContext) {
     if(url.pathname==='/api/project')return Response.json(b.project);
     if(url.pathname==='/api/session')return Response.json(b.session);
     if(url.pathname==='/api/snapshots')return Response.json([]);
+    if(url.searchParams.get('path')==='task.md') await pendingTaskRead;
     return Response.json(doc(url.searchParams.get('path')??'main.txt'));
   }});
   t.after(()=>{resolve(main());live.close();});
@@ -190,8 +192,40 @@ async function liveFixture(t: TestContext) {
   assert.deepEqual(sent.map(({ type, clientId, sessionId }) => ({ type, clientId, sessionId })),
     [{ type: 'HELLO', clientId: 'c1', sessionId: b.session.sessionId }]);
   await snapshot();
-  return {live,b,calls,resolve,receive,snapshot};
+  function holdTaskRead() {
+    let release!: () => void;
+    pendingTaskRead = new Promise<void>(resolve => { release = resolve; });
+    t.after(release);
+    return release;
+  }
+  return {live,b,calls,resolve,receive,snapshot,holdTaskRead};
 }
+
+test('LiveBackend retains run output received during a snapshot task-file read', async t => {
+  const f = await liveFixture(t);
+  const release = f.holdTaskRead();
+  f.b.project.files.push({ path: 'task.md', kind: 'FILE', version: 1 });
+  f.b.project.settings.taskFilePath = 'task.md';
+  const snapshot = f.snapshot();
+  assert.equal(f.live.getState().isOffline, true);
+
+  f.receive('RUN_STATE', main('RUNNING'));
+  f.receive('RUN_OUTPUT', { runId: 'run1', outputSeq: 1, stream: 'STDOUT', chunk: 'working\n' });
+  f.receive('RUN_OUTPUT', { runId: 'run1', outputSeq: 1, stream: 'STDOUT', chunk: 'duplicate\n' });
+  f.receive('RUN_OUTPUT', { runId: 'another-run', outputSeq: 1, stream: 'STDOUT', chunk: 'foreign\n' });
+  f.receive('RUN_STATE', main('SUCCEEDED'));
+
+  release();
+  await snapshot;
+  f.receive('RUN_OUTPUT', { runId: 'run1', outputSeq: 2, stream: 'STDERR', chunk: 'finished\n' });
+  const run = f.live.getState().activeRun;
+  assert.equal(run?.status, 'SUCCEEDED');
+  assert.deepEqual(run?.logs.map(log => [log.type, log.text]), [
+    ['STDOUT', 'working\n'],
+    ['STDERR', 'finished\n'],
+  ]);
+});
+
 for(const status of ['QUEUED','RUNNING','SUCCEEDED','FAILED'] as const) {
   test(`LiveBackend -> client: neutral TESTS snapshot and exact original 202 preserve own ${status}`,async t=>{
     const f=await liveFixture(t),op=f.live.run(false);await setImmediate();assert.equal(f.calls.length,1);
