@@ -285,6 +285,30 @@ test('a stale editor plan goes to chat with a bubble at the current or original 
   }
 });
 
+test('a coach edit plan reaches chat when a concurrent workspace operation owns the read guard', async t => {
+  let finish!: () => void;
+  const f = fixture(t, {name:'editor plan while workspace is busy', mode:'CODEX', decide(context) {
+    return new Promise(resolve => {
+      finish = () => resolve(plan(context, [{...insertion,textBlock:'print("proposed")\n'}]));
+    });
+  }});
+  f.session.state.activeFilePath = 'main.py';
+  const source = 'a\n# popraw tę metodę\n';
+  f.adapter.savedEdit(f.studentWrite(source), 'a\n');
+  await until(() => !!finish);
+  let release!: () => void;
+  const held = f.workspace._withMutationAsync(() => new Promise<void>(resolve => { release = resolve; }));
+  try {
+    assert.throws(() => f.workspace.getDocument('main.py'), {code:'WORKSPACE_BUSY'});
+    finish();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const preview = f.events.find(event => event.type === 'CHAT_REPLY' && event.payload.text.includes('print("proposed")'));
+    assert.equal(preview?.payload.source, 'EDITOR_REQUEST');
+    assert.equal(f.events.some(event => event.type === 'CONTROL_PREPARE' || event.type === 'ERROR'), false);
+    assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), source);
+  } finally { release(); await held; }
+});
+
 test('a single save with identical requests writes at the selected committed comment', async t => {
   const lines: number[] = [];
   const suggestion = 'Zapisuje wynik ostatniego kroku.';

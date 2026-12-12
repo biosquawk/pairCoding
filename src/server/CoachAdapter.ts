@@ -510,7 +510,7 @@ export class CoachAdapter {
     if (session.state.activeFilePath !== path || session.state.presence === 'HIDDEN') return;
     try { return workspace.getDocument(path); }
     catch (error) {
-      if (!(error instanceof AppError) || error.code !== 'FILE_NOT_FOUND') throw error;
+      if (!(error instanceof AppError) || (error.code !== 'FILE_NOT_FOUND' && error.code !== 'WORKSPACE_BUSY')) throw error;
     }
   }
 
