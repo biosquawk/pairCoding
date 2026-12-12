@@ -214,6 +214,18 @@ test('a saved exercise resumes without resending project memory already received
   project.remember('A new note requires sending the changed project memory.');
   await ask();
   assert.deepEqual(JSON.parse((await f.read()).input).durableProject.notes, project.coachContext().notes);
+
+  project.update(state => {
+    const checkpoint = state.exerciseThread?.checkpoint;
+    assert.ok(checkpoint);
+    delete checkpoint.model;
+  });
+  project.close();
+  project = DurableProjectStore.open(file);
+  await ask();
+  const legacy = await f.read();
+  assert.equal(legacy.argv.includes('resume'), false);
+  assert.deepEqual(JSON.parse(legacy.input).durableProject.notes, project.coachContext().notes);
 });
 
 test('a measured resume with no cached tokens prefers fresh turns across a project reopen and then tries again', async t => {
