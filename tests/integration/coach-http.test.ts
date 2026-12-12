@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createPairCoachServer, type ReportAIFacts } from '../../src/server/http';
 import { LocalFallbackProvider, type CoachProvider } from '../../src/server/coach/provider';
 import type { CoachContext } from '../../src/server/coach/context';
-import { seedRuntimeSettings, workspaceFiles, Peer, id, settings } from '../qa/helpers';
+import { fixtureRuntimeArguments, seedRuntimeSettings, workspaceFiles, Peer, id, settings } from '../qa/helpers';
 
 const silent = {kind:'SILENT',reason:'Injected integration fixture only'};
 const insertion = (textBlock:string) => ({range:{startLine:1,startColumn:1,endLine:1,endColumn:1},textBlock});
@@ -26,7 +26,8 @@ async function fixture(t:TestContext, provider:CoachProvider, consent=true, repo
   const dirs=await workspaceFiles(t,{'main.py':'value = 0\n','.env.fixture':'SYNTHETIC_EXCLUDED_ONLY'});
   const token=`integration-sensitive-${id()}`;
   await seedRuntimeSettings(dirs.rootPath,{...settings,aiConsent:consent,contextPatterns:['**/*']});
-  const app=createPairCoachServer({...dirs,port:0,token,enableCoach:true,coachProvider:provider,enableExecution:!!reportGenerate,reportGenerate});
+  const runtimeArguments = reportGenerate ? await fixtureRuntimeArguments(dirs.base) : undefined;
+  const app=createPairCoachServer({...dirs,port:0,token,enableCoach:true,coachProvider:provider,enableExecution:!!reportGenerate,reportGenerate,runtimeArguments});
   // These settings represent the user's approved input; provider cannot change them.
   const port=await app.listen(), baseURL=`http://127.0.0.1:${port}`;
   const clientId=id(),sessionId=app.session.getSession().sessionId;

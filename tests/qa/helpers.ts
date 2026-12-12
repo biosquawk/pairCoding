@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import httpRequest from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import type { TestContext } from 'node:test';
@@ -22,6 +22,16 @@ export async function seedRuntimeSettings(rootPath: string, value: Settings) {
   const dataDir=path.join(rootPath,'.paircoach');
   await mkdir(dataDir,{recursive:true,mode:0o700});
   await writeFile(path.join(dataDir,'settings.json'),JSON.stringify({...value,schemaVersion:2}),{mode:0o600});
+}
+
+export async function fixtureRuntimeArguments(base: string): Promise<string[]> {
+  // Execution retains installation identity next to the runtime configuration.
+  // Keep that generated identity with this test's disposable project.
+  await mkdir(path.join(base, 'runtimes'));
+  for (const relative of ['paircoach.runtime.json', 'runtimes/catalog.json', 'runtimes/images.lock.json']) {
+    await copyFile(new URL('../../' + relative, import.meta.url), path.join(base, relative));
+  }
+  return ['--runtime-config', path.join(base, 'paircoach.runtime.json')];
 }
 
 export async function workspaceFiles(t: TestContext, files: Record<string, string | Buffer> = {}, parentOverride?:string) {

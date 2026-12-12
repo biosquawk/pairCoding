@@ -9,7 +9,7 @@ import {defaultCoachProvider} from '../../src/server/coach/provider';
 import {ModelBudget} from '../../src/server/coach/ModelBudget';
 import {parseCoachDecision,COACH_DECISION_SCHEMA,coachResponseSchema} from '../../src/server/coach/schema';
 import type {CoachContext} from '../../src/server/coach/context';
-import {workspaceFiles} from '../qa/helpers';
+import {fixtureRuntimeArguments, workspaceFiles} from '../qa/helpers';
 
 const context:CoachContext={workspaceVersion:4,controlEpoch:2,taskMode:'IMPLEMENTATION',taskFilePath:'task.md',reviewNotesPath:'review.md',activeFilePath:'main.py',timer:{status:'RUNNING',elapsedMs:100,limitMs:null},documents:[{path:'main.py',version:2,content:'def preview_sum(a,b):\n    return a-b\n'}],omittedPaths:[],messages:[{messageId:'student-1',author:'STUDENT',text:'Dlaczego suma jest błędna?',createdAt:'2026-11-10T00:00:00.000Z'}],lastRun:null,previousInterventions:[]};
 async function fake(t:TestContext,body:string,timeoutMs=5000) {
@@ -23,16 +23,6 @@ async function fake(t:TestContext,body:string,timeoutMs=5000) {
 }
 const scratchOf = (record: {argv:string[]}) => path.dirname(record.argv[record.argv.indexOf('--output-schema')+1]);
 const success=`emit({type:'thread.started',thread_id:'synthetic'});emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'preview_sum odejmuje zamiast dodawać.'}})}});emit({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}});`;
-
-async function fixtureRuntimeArguments(base: string): Promise<string[]> {
-  // Execution retains installation identity next to the runtime configuration.
-  // Keep that generated identity with this test's disposable project.
-  await fs.mkdir(path.join(base, 'runtimes'));
-  for (const relative of ['paircoach.runtime.json', 'runtimes/catalog.json', 'runtimes/images.lock.json']) {
-    await fs.copyFile(new URL('../../' + relative, import.meta.url), path.join(base, relative));
-  }
-  return ['--runtime-config', path.join(base, 'paircoach.runtime.json')];
-}
 
 test('Codex reconnect notice lets an editor presence question finish, but an exhausted retry still fails', async t => {
   const notice = `emit({type:'error',message:'Reconnecting... 1/1 (stream disconnected before completion: stream closed before response.completed)'});`;
