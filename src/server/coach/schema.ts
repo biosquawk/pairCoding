@@ -53,7 +53,7 @@ const compactEdit = object({ kind: { const: 'EDIT' }, steps: array(object({
   startLine: integer(1), deleteLines: integer(0), insertText: str(4096, 0),
 }), 10, 1) });
 const compactMute = object({ kind: { const: 'MUTE' }, durationSeconds: nullable(integer(1, 86400)) });
-const compactProposal = object({ kind: { const: 'PROPOSE' }, proposalKind: choices('RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'),
+const compactProposal = (kinds: NonNullable<CoachContext['allowedProposalKinds']>) => object({ kind: { const: 'PROPOSE' }, proposalKind: choices(...kinds),
   text: str(600), snapshotIndex: nullable(integer(0)) });
 const compactAjv = new Ajv2020({ strict: true });
 const compactValidators = new Map<string, ReturnType<typeof compactAjv.compile>>();
@@ -104,7 +104,7 @@ export function codexDecisionContract(context: Readonly<CoachContext>) {
     branches.push(compactHint);
     if (!message) branches.push(base('SILENT'));
     if (writable && !request) branches.push(compactEdit);
-    if (!request && context.allowedProposalKinds?.length) branches.push(compactProposal);
+    if (!request && context.allowedProposalKinds?.length) branches.push(compactProposal(context.allowedProposalKinds));
     if (message && hasDirectMuteRequest(message.text)) branches.push(compactMute);
     if (history && message && (history.undo > 0 || history.redo > 0)) {
       if (action && (action === 'UNDO' ? history.undo : history.redo) > 0)

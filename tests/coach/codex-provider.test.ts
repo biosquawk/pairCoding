@@ -371,6 +371,29 @@ test('a stale managed credential is refreshed regardless of mtime and one auth r
   assert.equal((await f.provider.decide(context,new AbortController().signal) as {kind:string}).kind,'REPLY');
 });
 
+test('Codex receives instructions and choices matching its compact chat contract', async t => {
+  const proposal = {kind:'PROPOSE',proposalKind:'RESTORE_SNAPSHOT',text:'Restore this backup?',snapshotIndex:0};
+  const f = await fake(t, success.replace("{kind:'REPLY',text:'preview_sum odejmuje zamiast dodawać.'}", JSON.stringify(proposal)));
+  const snapshot = {snapshotId:'fixture-backup',label:'Backup',workspaceVersion:4,paths:['main.py']};
+  const decision = await f.provider.decide({
+    ...context, trigger:{reason:'CHAT',messageId:'student-1'},
+    allowedProposalKinds:['RESTORE_SNAPSHOT'],allowedEvidenceIds:['student-1'],availableSnapshots:[snapshot],
+    messages:[{...context.messages[0],text:'Restore the backup.'}],
+  }, new AbortController().signal);
+  const { instructions, schema, input } = await f.read();
+  const fields = JSON.parse(input);
+  assert.deepEqual(fields.snapshots,[{label:'Backup',pathCount:1,paths:['main.py']}]);
+  assert.deepEqual(fields.evidence,[{index:0,id:'student-1'}]);
+  assert.match(instructions,/evidenceIndices/);
+  assert.match(instructions,/request\.text/);
+  assert.match(instructions+fields.applicationTurnRules,/snapshotIndex/);
+  assert.doesNotMatch(instructions+fields.applicationTurnRules,/availableSnapshots|allowedEvidenceIds|trigger\.messageId|sourceUserMessageId/);
+  const branch = schema.properties.decision.anyOf.find((entry:{properties:{kind:{const:string}}}) => entry.properties.kind.const==='PROPOSE');
+  assert.deepEqual(branch.properties.proposalKind.enum,['RESTORE_SNAPSHOT']);
+  assert.deepEqual(decision,{kind:'PROPOSE',proposalKind:'RESTORE_SNAPSHOT',questionText:proposal.text,
+    snapshotId:snapshot.snapshotId,paths:snapshot.paths,resetTimer:false});
+});
+
 test('Codex receives locale, project memory, history and the current chat or editor instruction', async t => {
   const fakeProcess = await fake(t, success);
   const signal = new AbortController().signal;
