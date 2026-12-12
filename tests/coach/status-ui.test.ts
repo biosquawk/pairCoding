@@ -78,11 +78,32 @@ test('the meter preserves partial subtotals and labels recent reasoning and cred
   const call:TokenUsageCall = {callId:'partial-call',reason:'CHAT',provider:'CODEX',model:'gpt-6-luna',
     startedAt:'2026-12-01T10:00:00Z',status:'MEASURED',counts};
   const aggregate:TokenUsageTotals = {...counts,calls:2,pending:1,unmeasured:0,cachedInputTokens:null,missingCacheCalls:1,
-    observedSubtotal:counts,estimatedCredits:estimateTokenCredits(call)};
+    observedSubtotal:counts,freshInputTokens:800,estimatedCredits:estimateTokenCredits(call)};
   const html = renderToStaticMarkup(createElement(TokenUsageMeter,{locale:'en',exerciseOpen:true,offline:false,
     usage:{measurementId:'measurement',revision:2,startedAt:call.startedAt,storageError:false,session:aggregate,project:aggregate,recent:[call]}}));
   assert.match(html,/≥ 1,300 fresh \+ output · ≥ 200 cached/);
   assert.match(html,/fresh input 800.*including reasoning 40/);
   assert.equal((html.match(/Estimated credits/g)??[]).length,3);
   assert.doesNotMatch(html,/uncached/);
+});
+
+test('a token total without cache attribution shows only the verified lower bound', () => {
+  const aggregate:TokenUsageTotals = {totalTokens:1500,inputTokens:1000,cachedInputTokens:null,
+    outputTokens:500,calls:1,pending:0,unmeasured:0};
+  const render = (session: TokenUsageTotals) => renderToStaticMarkup(createElement(TokenUsageMeter,{
+    locale:'en',exerciseOpen:true,offline:false,
+    usage:{measurementId:'measurement',revision:2,startedAt:'2026-12-01T10:00:00Z',storageError:false,
+      session,project:session,recent:[]},
+  }));
+  const incomplete = render(aggregate);
+  assert.match(incomplete,/≥ 500 fresh \+ output · ≥ 0 cached/);
+  assert.match(incomplete,/fresh input —/);
+  const partial = render({...aggregate,cachedInputTokens:200,missingCacheCalls:1,observedSubtotal:{
+    inputTokens:1000,cachedInputTokens:200,outputTokens:500,reasoningTokens:0,
+  }});
+  assert.match(partial,/≥ 500 fresh \+ output · ≥ 200 cached/);
+  assert.match(partial,/fresh input —/);
+  const complete = render({...aggregate,cachedInputTokens:200});
+  assert.match(complete,/1,300 fresh \+ output · 200 cached/);
+  assert.match(complete,/fresh input 800/);
 });

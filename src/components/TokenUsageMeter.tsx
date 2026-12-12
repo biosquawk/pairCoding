@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { estimateTokenCredits, type TokenCounts, type TokenUsageReason, type TokenUsageView } from '../shared/token-usage';
+import { estimateTokenCredits, type TokenCounts, type TokenUsageReason, type TokenUsageTotals, type TokenUsageView } from '../shared/token-usage';
 import { t } from '../i18n';
 
 const reasons: Record<TokenUsageReason, [string, string]> = {
@@ -8,6 +8,17 @@ const reasons: Record<TokenUsageReason, [string, string]> = {
   RUN: ['Wynik uruchomienia', 'Run result'], START: ['Start treningu', 'Training start'],
   OVERTIME: ['Przekroczenie czasu', 'Time limit'], REPORT: ['Raport', 'Report'], REPORT_RETRY: ['Ponowienie raportu', 'Report retry'],
 };
+
+function freshInputFromCounts({ inputTokens, cachedInputTokens }: Pick<TokenCounts, 'inputTokens' | 'cachedInputTokens'>): number | null {
+  if (inputTokens === null || cachedInputTokens === null) return null;
+  return Math.max(0, inputTokens - cachedInputTokens);
+}
+
+function measuredFreshInput(totals: TokenUsageTotals): number | null {
+  if (totals.freshInputTokens !== undefined) return totals.freshInputTokens;
+  if (totals.missingCacheCalls) return null;
+  return freshInputFromCounts(totals.observedSubtotal ?? totals);
+}
 
 export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offline, receivedAt }: {
   usage?: TokenUsageView; locale: 'pl' | 'en'; projectName?: string; exerciseOpen: boolean; offline: boolean; receivedAt?: number;
@@ -25,14 +36,13 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
   const session = usage?.session;
   const empty = !!projectName && !exerciseOpen && !offline;
   const subtotal = session?.observedSubtotal;
+  const freshInput = session ? measuredFreshInput(session) : null;
   const lowerBound = pending > 0 || missing > 0 || !!session?.missingCacheCalls ||
-    session?.cachedInputTokens === null || usage?.storageError;
+    (!!session && (freshInput === null || session.cachedInputTokens === null || session.outputTokens === null)) ||
+    !!usage?.storageError;
   const cached = session ? (subtotal?.cachedInputTokens ?? session.cachedInputTokens ?? 0) : empty ? 0 : null;
-  const input = subtotal?.inputTokens ?? session?.inputTokens;
   const output = subtotal?.outputTokens ?? session?.outputTokens ?? 0;
-  // With incomplete cache counts use the known fresh subtotal when available.
-  const freshInput = session?.freshInputTokens ?? Math.max(0, (input ?? 0) - (cached ?? 0));
-  const fresh = session ? freshInput + output : empty ? 0 : null;
+  const fresh = session ? (freshInput ?? 0) + output : empty ? 0 : null;
   const credits = new Intl.NumberFormat(localeTag, { maximumFractionDigits: 4 });
   const creditLabel = t('Szacowane kredyty', {}, locale);
   const caption = (f: Intl.NumberFormat) => {
@@ -43,8 +53,7 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
   const callLabel = (reason: TokenUsageReason) => text(...reasons[reason]);
   const status = pending > 0 && inFlight ? text('W toku', 'In progress')+' · '+callLabel(inFlight.reason) : '';
   const unmeasured = missing ? format(missing)+' '+text('bez pomiaru', 'unmeasured') : '';
-  function breakdown(counts: TokenCounts, freshInput?: number) {
-    const uncached = freshInput ?? (counts.inputTokens === null || counts.cachedInputTokens === null ? null : counts.inputTokens - counts.cachedInputTokens);
+  function breakdown(counts: TokenCounts, uncached = freshInputFromCounts(counts)) {
     return text('Wejście', 'Input')+' '+format(counts.inputTokens)+' · '+text('z cache', 'cached')+' '+format(counts.cachedInputTokens)+
       ' · '+t('świeże wejście', {}, locale)+' '+format(uncached)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens)+
       ' · '+text('w tym rozumowanie', 'including reasoning')+' '+format(counts.reasoningTokens ?? null);
@@ -74,7 +83,7 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
           <div key={title}>
             <h3 className="font-semibold">{title} · {total.pending || total.unmeasured || usage.storageError ? '≥ ' : ''}{format(total.totalTokens)}</h3>
             <p>{format(total.calls)} {text('wywołań', 'calls')} · {format(total.pending)} {text('w toku', 'in progress')} · {format(total.unmeasured)} {text('bez pomiaru', 'unmeasured')}</p>
-            <p className="text-zinc-400">{breakdown(total, total.freshInputTokens)}</p>
+            <p className="text-zinc-400">{breakdown(total, measuredFreshInput(total))}</p>
             {!!total.missingCacheCalls && <p>{text('Wywołania bez danych o cache', 'Calls missing cache counts')} {format(total.missingCacheCalls)}</p>}
             {!!total.missingReasoningCalls && <p>{text('Wywołania bez danych o rozumowaniu', 'Calls missing reasoning counts')} {format(total.missingReasoningCalls)}</p>}
             {total.estimatedCredits !== undefined && <p>{creditLabel}{' '}

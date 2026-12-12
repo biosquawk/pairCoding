@@ -29,6 +29,7 @@ export const boundedFiles = [
   'tests/coach/codex-provider.test.ts',
   'tests/coach/edit-history.test.ts',
   'tests/coach/editor-request.test.ts',
+  'tests/coach/status-ui.test.ts',
   'tests/coach/token-usage.test.ts',
   'tests/coach/unit.test.ts',
   'tests/qa/g1-writegate.test.ts',
