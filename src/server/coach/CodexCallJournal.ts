@@ -58,17 +58,19 @@ export function journalCodexCall(directory: string, launch: Launch) {
   };
 }
 
-export function recoverCalls(directory: string): Array<{ call: TokenUsageCall; measurementId: string }> {
+export function recoverCalls(directory: string, settled?: ReadonlySet<string>): Array<{ call: TokenUsageCall; measurementId: string }> {
   const root = path.join(directory, 'codex-calls');
   if (!fs.existsSync(root)) return [];
   const calls: ReturnType<typeof recoverCalls> = [];
   for (const name of fs.readdirSync(root).filter(name => dirname.test(name)).sort()) {
+    const callId = name.slice(name.indexOf('-') + 1);
+    if (settled?.has(callId)) continue;
     const callDirectory = path.join(root, name);
     try {
       const live = new JournalLease(path.join(callDirectory, 'active.lock'));
       try {
         const { measurementId, ...launch } = JSON.parse(readRecord(path.join(callDirectory, 'launch.json'), 4096)!.toString());
-        if (typeof measurementId !== 'string' || name.slice(name.indexOf('-') + 1) !== launch.callId) continue;
+        if (typeof measurementId !== 'string' || callId !== launch.callId) continue;
         const lines = readRecord(path.join(callDirectory, 'events.jsonl'), 65536)!.toString().split('\n');
         let started = false, counts: TokenUsageCall['counts'] = null;
         for (const line of lines.slice(0, -1)) {

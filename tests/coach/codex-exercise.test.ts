@@ -210,6 +210,16 @@ test('startup recovers measured Codex calls and retains subtotals across missing
   assert.equal(first.missingReasoningCalls,1);
   assert.ok(first.estimatedCredits! > 0);
   assert.deepEqual(read(),first);
+
+  const [settled, other] = recoverCalls(root).map(({ call }) => call.callId);
+  assert.deepEqual(recoverCalls(root, new Set([settled])).map(({ call }) => call.callId), [other]);
+  const late = journalCodexCall(root, { provider:'CODEX', model:'gpt-6.1-terra', reason:'EDITOR', callId:randomUUID(),
+    startedAt:new Date().toISOString(),measurementId });
+  late.started();
+  late.measured({totalTokens:25,inputTokens:24,cachedInputTokens:10,outputTokens:1});
+  late.close(0, 100);
+  assert.equal(read().totalTokens, 245);
+  assert.equal(read().calls, 3);
 });
 
 test('shared auth waits for the lease and preserves the synthetic CLI refresh', async t => {

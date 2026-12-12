@@ -53,10 +53,20 @@ export class TokenUsageStore {
   constructor(directory: string, private readonly projectId: string) {
     this.file = path.join(directory, 'token-usage.json');
     this.current = { version: 1, projectId, startedAt: new Date().toISOString(), revision: 0, entries: [] };
-    const recovered = recoverCalls(directory);
+    try {
+      const saved = readRecord(this.file, maxBytes, true);
+      if (saved) {
+        this.current = this.decode(saved);
+        this.lastBytes = saved;
+      }
+    } catch { /* Invalid ledger bytes cannot suppress journal recovery. */ }
+    const settled = new Set(this.current.entries.filter(entry => entry.status === 'MEASURED').map(entry => entry.callId));
+    const recovered = recoverCalls(directory, settled);
     this.update(state => {
       let changed = false;
-      for (const entry of state.entries) {
+      const indices = new Map<string, number>();
+      for (const [index, entry] of state.entries.entries()) {
+        indices.set(entry.callId, index);
         if (entry.status === 'PENDING' && entry.owner !== this.owner) {
           entry.status = 'UNMEASURED';
           changed = true;
@@ -64,11 +74,14 @@ export class TokenUsageStore {
       }
       for (const { call, measurementId } of recovered) {
         if (!validId(measurementId)) continue;
-        const index = state.entries.findIndex(entry => entry.callId === call.callId);
-        const previous = state.entries[index];
+        const index = indices.get(call.callId);
+        const previous = index === undefined ? undefined : state.entries[index];
         if (previous && (previous.measurementId !== measurementId || previous.status === 'MEASURED' || call.status !== 'MEASURED')) continue;
         const entry = { ...call, measurementId, owner: this.owner };
-        if (previous) state.entries[index] = entry; else state.entries.push(entry);
+        if (index === undefined) {
+          indices.set(call.callId, state.entries.length);
+          state.entries.push(entry);
+        } else state.entries[index] = entry;
         changed = true;
       }
       return changed;
