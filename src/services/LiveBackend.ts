@@ -708,6 +708,44 @@ export class LiveBackend {
       !!d&&!!prior&&d.path===this.state.activePath&&d.version===prior.version&&d.content===prior.content&&
       d.readOnly===prior.readOnly&&d.languageId===prior.languageId&&d.eol===prior.eol&&d.utf8Bom===prior.utf8Bom;
   }
+
+  private showSnapshotPanels(bundle: BundleSnapshot) {
+    this.proposals = new Map(bundle.proposals.map(proposal => [proposal.proposalId, proposal]));
+    this.state.activeProposal = bundle.proposals[0] ? mapProposal(bundle.proposals[0]) : null;
+    this.state.chatEntries = bundle.chat.map(entry => ({
+      id: entry.messageId, sender: entry.author, message: entry.text, timestamp: Date.parse(entry.createdAt), locale: entry.locale,
+    }));
+    this.state.activeRun = bundle.lastRun ? mapRun(bundle.lastRun, null) : null;
+    this.state.report = bundle.report ? mapReport(bundle.report) : null;
+  }
+
+  private selectSnapshotFile(bundle: BundleSnapshot) {
+    const selectable = (path: string | null | undefined): path is string => !!path &&
+      (bundle.project.files.some(file => file.path === path && file.kind === 'FILE') || this.saves.has(path));
+    const selected = this.selectedView;
+    if (selected && (selected.projectId !== bundle.project.projectId || selected.sessionId !== bundle.session.sessionId ||
+      bundle.session.writeOwner === 'COACH' || !selectable(selected.path))) this.selectedView = null;
+    this.state.activePath = this.selectedView?.path ?? (selectable(bundle.activeDocument?.path) ? bundle.activeDocument!.path
+      : selectable(bundle.session.activeFilePath) ? bundle.session.activeFilePath
+      : bundle.project.files.find(file => file.kind === 'FILE')?.path ?? '');
+    // Load the retained local selection in preference to an older server view.
+    if (bundle.activeDocument?.path === this.state.activePath) this.installDocument(bundle.activeDocument, false);
+  }
+
+  private snapshotFilePaths(bundle: BundleSnapshot): Set<string> {
+    const paths = new Set([this.state.activePath, this.state.projectSettings.taskFilePath, ...this.saves.keys()]
+      .filter((path): path is string => !!path));
+    for (const [path, save] of this.saves) {
+      if (!bundle.project.files.some(file => file.path === path && file.kind === 'FILE')) {
+        save.conflict = true;
+        this.state.fileConflict = { path, localDraftContent: save.draft.content, diskContent: '', diskDeleted: true };
+        paths.delete(path);
+      }
+    }
+    this.projectState(this.project!);
+    return paths;
+  }
+
   private async snapshot(bundle: BundleSnapshot, seq: number) {
     const applyTokenUsage = () => {
       this.state.tokenUsage = 'tokenUsage' in bundle ? bundle.tokenUsage : undefined;
@@ -718,11 +756,7 @@ export class LiveBackend {
       // The public session/runtime/chat projections may still change independently.
       this.lastSeq=seq;this.projectState(bundle.project);this.sessionState(bundle.session);
       applyTokenUsage();
-      this.proposals=new Map(bundle.proposals.map(p=>[p.proposalId,p]));
-      this.state.activeProposal=bundle.proposals[0]?mapProposal(bundle.proposals[0]):null;
-      this.state.chatEntries=bundle.chat.map(c=>({id:c.messageId,sender:c.author,message:c.text,timestamp:Date.parse(c.createdAt),locale:c.locale}));
-      this.state.activeRun=bundle.lastRun?mapRun(bundle.lastRun,null):null;
-      this.state.report=bundle.report?mapReport(bundle.report):null;
+      this.showSnapshotPanels(bundle);
       this.applyRuntimeProject(bundle.lastRun);this.publish();return;
     }
     // Never let synchronous cache replacement erase an observed PREPARE/Veto/write
@@ -745,40 +779,20 @@ export class LiveBackend {
       // Lost ACK is not success; this authoritative new epoch is the proof of cutoff.
       this.vetoPending = null; this.vetoCutoff = null; clearTimeout(this.vetoTimer);
     }
-    const selectable = (path: string | null | undefined): path is string => !!path &&
-      (bundle.project.files.some(file => file.path === path && file.kind === 'FILE') || this.saves.has(path));
-    const selected = this.selectedView;
-    if (selected && (selected.projectId !== bundle.project.projectId || selected.sessionId !== bundle.session.sessionId || bundle.session.writeOwner === 'COACH' || !selectable(selected.path))) this.selectedView = null;
-    this.state.activePath = this.selectedView?.path ?? (selectable(bundle.activeDocument?.path) ? bundle.activeDocument!.path
-      : selectable(bundle.session.activeFilePath) ? bundle.session.activeFilePath
-      : bundle.project.files.find(f => f.kind === 'FILE')?.path ?? '');
-    // A retained local selection wins over an older server-view document. Load
-    // only the settled selection/task/drafts into this new cache generation.
-    if (bundle.activeDocument?.path === this.state.activePath) this.installDocument(bundle.activeDocument, false);
-    this.proposals = new Map(bundle.proposals.map(p => [p.proposalId, p]));
-    this.state.activeProposal = bundle.proposals[0] ? mapProposal(bundle.proposals[0]) : null;
-    this.state.chatEntries = bundle.chat.map(c => ({ id: c.messageId, sender: c.author, message: c.text, timestamp: Date.parse(c.createdAt),locale:c.locale }));
-    this.state.activeRun = bundle.lastRun ? mapRun(bundle.lastRun, null) : null;
-    this.state.report = bundle.report ? mapReport(bundle.report) : null;
+    this.selectSnapshotFile(bundle);
+    this.showSnapshotPanels(bundle);
     this.pendingSteps.clear(); this.preparing = null; this.readySent = false;
     this.publish();
     try {
-      const paths = new Set([this.state.activePath, this.state.projectSettings.taskFilePath, ...this.saves.keys()].filter(Boolean));
-      for (const [path, save] of this.saves) {
-        if (!bundle.project.files.some(file => file.path === path && file.kind === 'FILE')) {
-          save.conflict = true; this.state.fileConflict = { path, localDraftContent: save.draft.content, diskContent: '', diskDeleted: true }; paths.delete(path);
-        }
-      }
-      this.projectState(this.project!);
       const readErrors: string[] = [];
-      for (const path of paths) {
+      for (const path of this.snapshotFilePaths(bundle)) {
         if (generation !== this.generation || this.stopped) return;
-        if (!this.documents.has(path!)) {
-          try { await this.loadFile(path!); }
-          catch (error) {
-            const save = this.saves.get(path!); if (save) save.conflict = true;
-            readErrors.push(`Nie można odczytać ${path}: ${error instanceof Error ? error.message : String(error)}. Wybierz inny plik lub popraw ścieżkę zadania w ustawieniach; drafty zachowano.`);
-          }
+        if (this.documents.has(path)) continue;
+        try { await this.loadFile(path); }
+        catch (error) {
+          const save = this.saves.get(path);
+          if (save) save.conflict = true;
+          readErrors.push(`Nie można odczytać ${path}: ${error instanceof Error ? error.message : String(error)}. Wybierz inny plik lub popraw ścieżkę zadania w ustawieniach; drafty zachowano.`);
         }
       }
       if (generation !== this.generation || this.stopped) return;
