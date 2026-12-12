@@ -443,7 +443,12 @@ export class MockBackendSimulator {
     }
 
     const scenario = this.currentScenario;
-    this.selectCoachDemoPath();
+    const target = this.coachDemoPath();
+    if (!target) {
+      this.addChatMessage('SYSTEM', 'Brakuje pliku do pokazu trenera.');
+      return;
+    }
+    if (this.activePath !== target) this.setActivePath(target);
     if (this.currentScenario !== scenario) return;
     const interventionId = `interv-${Date.now()}`;
     const isCurrent = () => this.currentScenario === scenario &&
@@ -502,35 +507,17 @@ export class MockBackendSimulator {
     }
   }
 
-  private selectCoachDemoPath() {
-    // DEC-004 & Requirement 3: Automatic file selection before coach demo
-    if (this.currentScenario.taskMode === 'CODE_REVIEW') {
-      const reviewPath = this.currentScenario.reviewNotesPath || 'review.md';
-      if (this.activePath !== reviewPath) {
-        this.setActivePath(reviewPath);
-      }
-    } else {
-      const isTaskOrTest =
-        this.activePath === this.currentScenario.taskFilePath ||
-        this.activePath.includes('test') ||
-        this.activePath.includes('.test.') ||
-        this.activePath.startsWith('test_');
-      if (isTaskOrTest) {
-        const mainImpl =
-          this.currentScenario.files.find(
-            (f) =>
-              (f.path.endsWith('.ts') || f.path.endsWith('.py') || f.path.endsWith('.js')) &&
-              !f.path.includes('test') &&
-              f.path !== this.currentScenario.taskFilePath
-          ) ||
-          this.currentScenario.files.find(
-            (f) => f.path !== this.currentScenario.taskFilePath && f.path !== this.currentScenario.reviewNotesPath
-          );
-        if (mainImpl && this.activePath !== mainImpl.path) {
-          this.setActivePath(mainImpl.path);
-        }
-      }
+  private coachDemoPath(): string | undefined {
+    const { taskMode, taskFilePath, reviewNotesPath } = this.currentScenario;
+    if (taskMode === 'CODE_REVIEW') {
+      const path = reviewNotesPath || 'review.md';
+      return this.files.has(path) ? path : undefined;
     }
+    if (this.files.has(this.activePath) && this.activePath !== taskFilePath && !this.activePath.includes('test')) {
+      return this.activePath;
+    }
+    const candidates = [...this.files.keys()].filter(path => path !== taskFilePath && path !== reviewNotesPath);
+    return candidates.find(path => /\.(?:ts|py|js)$/.test(path) && !path.includes('test')) ?? candidates[0];
   }
 
   private defaultCoachDemoSteps(interventionId: string): CoachEditStep[] {

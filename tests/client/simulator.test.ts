@@ -129,6 +129,26 @@ test('the default review demonstration selects the notes and releases the editor
   assert.equal(simulator.getFullState().writeOwner, 'STUDENT');
 });
 
+test('a demo opened from the task uses the renamed implementation file', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const simulator = new MockBackendSimulator();
+  const renamed = 'src/working-solution.ts';
+  simulator.renameFile('src/solution.ts', renamed);
+  simulator.setActivePath(simulator.getFullState().projectSettings.taskFilePath);
+  const paths: string[] = [];
+  t.after(simulator.subscribe('COACH_STEP', (_, step: CoachEditStep) => paths.push(step.path)));
+
+  const demo = simulator.startCoachDemonstration();
+  assert.equal(simulator.getFullState().activePath, renamed);
+  for (const delay of [1400, 1600, 1200]) {
+    t.mock.timers.tick(delay);
+    await Promise.resolve();
+  }
+  await demo;
+  assert.deepEqual(paths, [renamed, renamed, renamed]);
+  assert.equal(simulator.getFullState().writeOwner, 'STUDENT');
+});
+
 test('a demo restore uses the file in the proposal after switching tabs', () => {
   const simulator = new MockBackendSimulator();
   const original = 'src/solution.ts';
