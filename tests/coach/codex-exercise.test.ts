@@ -133,6 +133,19 @@ test('a resumed exercise sends edits to previously seen inactive files and keeps
   assert.equal(deleted.state.sent.has(testFile), false);
 });
 
+test('resumed turns send project memory only when the projected snapshot changes', () => {
+  const project = { projectId:'fixture', rules:['Keep examples short'], notes:['Arrays'], transitions:[], observations:[] };
+  const fresh = exerciseTurn({ ...context, durableProject: project });
+  assert.deepEqual(fresh.input.durableProject, project);
+  const repeated = exerciseTurn({ ...context, durableProject: structuredClone(project) }, fresh.state);
+  assert.equal(repeated.input.durableProject, undefined);
+  const updated = { ...project, rules:['Explain bounds'] };
+  const changed = exerciseTurn({ ...context, durableProject: updated }, repeated.state);
+  assert.deepEqual(changed.input.durableProject, updated);
+  assert.equal(exerciseTurn(context, changed.state).input.durableProject, null);
+  assert.deepEqual(exerciseTurn({ ...context, durableProject: updated }).input.durableProject, updated);
+});
+
 test('automatic routing selects fast comments, normal teaching and failed-run debugging', () => {
   const config = { tier: 'auto', model: 'gpt-6.1-terra', reasoning_effort: 'low' } as const;
   assert.deepEqual(routeCodex(config, context), {model:'gpt-6.1-terra',reasoning_effort:'low'});

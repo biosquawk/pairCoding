@@ -4,7 +4,7 @@ import { coachTokenReason, geminiTokenUsage, type ModelBudget } from './ModelBud
 import { CodexCoachProvider, type NativeCoachSessions } from './CodexProvider';
 import { DEFAULT_CONFIG_PATH } from './codexConfig';
 import { coachResponseSchema } from './schema';
-import { APPLICATION_TURN_POLICY, COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, coachLocaleInstruction, coachTurnRules, SPRINT_COACH_RULES } from './prompt';
+import { APPLICATION_TURN_POLICY, COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, DURABLE_COACH_RULES, coachLocaleInstruction, coachTurnRules, SPRINT_COACH_RULES } from './prompt';
 
 export interface CoachProvider {
   readonly name: string;
@@ -35,7 +35,7 @@ export class GeminiCoachProvider implements CoachProvider {
     const { GoogleGenAI } = await import('@google/genai');
     signal.throwIfAborted();
     const ai = new GoogleGenAI({ apiKey: this.apiKey });
-    const contents = serializeCoachContext(context, coachTurnRules(context) + (context.sprint ? SPRINT_COACH_RULES : ''));
+    const contents = serializeCoachContext(context, DURABLE_COACH_RULES + coachTurnRules(context) + (context.sprint ? SPRINT_COACH_RULES : ''));
     const recordUsage = this.budget?.start({ provider: 'GEMINI', model: this.model, reason: coachTokenReason(context) });
     recordUsage?.markStarted();
     const response = await ai.models.generateContent({

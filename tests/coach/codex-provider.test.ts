@@ -121,7 +121,7 @@ test('Codex receives locale, project memory, history and the current chat or edi
   const chatInput=JSON.parse(chat.input);
   assert.match(chat.instructions, /top-level applicationTurnRules/);
   assert.match(chatInput.applicationTurnRules, /selected ENGLISH/);
-  assert.match(chatInput.applicationTurnRules, /memoryNote/);
+  assert.match(chat.instructions, /memoryNote/);
   assert.match(chatInput.applicationTurnRules, /HISTORY_APPLY/);
   assert.match(chatInput.applicationTurnRules, /jawnie poprosił o pełne rozwiązanie/);
   assert.deepEqual(chatInput.durableProject, project);
@@ -132,13 +132,13 @@ test('Codex receives locale, project memory, history and the current chat or edi
   const comment = await fakeProcess.read();
   const commentInput=JSON.parse(comment.input);
   assert.match(commentInput.applicationTurnRules, /jawnie wybrał POLSKI/);
-  assert.match(commentInput.applicationTurnRules, /memoryNote/);
+  assert.match(comment.instructions, /memoryNote/);
   assert.match(commentInput.applicationTurnRules, /samą treścią jednego krótkiego/);
   assert.match(commentInput.applicationTurnRules, /prośbę z pola request\.text/);
   assert.match(commentInput.applicationTurnRules, /Zachowaj dokładną treść/);
   assert.equal(commentInput.request.text,'Dodaj komentarz');
   assert.doesNotMatch(commentInput.applicationTurnRules, /Jawna prośba o edycję/);
-  assert.deepEqual(commentInput.durableProject, project);
+  assert.equal(Object.hasOwn(commentInput,'durableProject'),false);
   await fakeProcess.provider.decide({ ...context, locale:'en', editorRequest:{
     path:'main.py', documentVersion:2, line:1, intent:'HINT', text:'are you there?',
   } }, signal);
@@ -146,6 +146,7 @@ test('Codex receives locale, project memory, history and the current chat or edi
   assert.equal(hint.instructions,comment.instructions);
   assert.match(JSON.parse(hint.input).applicationTurnRules,/selected ENGLISH[\s\S]*dymku/);
   assert.doesNotMatch(JSON.parse(hint.input).applicationTurnRules,/samą treścią jednego krótkiego/);
+  assert.equal(JSON.parse(hint.input).durableProject,null);
 });
 async function until<T>(read:()=>Promise<T>, timeoutMs = 1000) {
   const deadline = Date.now() + timeoutMs;

@@ -16,7 +16,7 @@ import { nativeUsage, locateRollout, readTurnUsage, type NativeUsage } from './C
 import { journalCodexCall } from './CodexCallJournal';
 import { exerciseTurn, type ExerciseCheckpoint, type ExerciseContext } from './exerciseContext';
 import {COACH_DECISION_SCHEMA, codexDecisionContract} from './schema';
-import {APPLICATION_TURN_POLICY,COACH_SYSTEM_PROMPT,COACH_CONVERSATION_RULES,coachLocaleInstruction,coachTurnRules,SPRINT_COACH_RULES} from './prompt';
+import {APPLICATION_TURN_POLICY,COACH_SYSTEM_PROMPT,COACH_CONVERSATION_RULES,DURABLE_COACH_RULES,coachLocaleInstruction,coachTurnRules,SPRINT_COACH_RULES} from './prompt';
 import {loadCharacter,type CharacterPackage} from './character';
 
 // Strict Structured Outputs needs an object root, nested anyOf, and Rust-compatible
@@ -139,7 +139,7 @@ export class CodexCoachProvider implements CoachProvider {
       required: ['decision', 'memoryNote'],
     } : baseSchema;
     const instruction = COACH_SYSTEM_PROMPT + (editor ? '' : COACH_CONVERSATION_RULES) +
-      APPLICATION_TURN_POLICY + OUTPUT_INSTRUCTION + (context.sprint ? SPRINT_COACH_RULES : '') +
+      APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + OUTPUT_INSTRUCTION + (context.sprint ? SPRINT_COACH_RULES : '') +
       '\nWorkspace changes replace deleteLines at startLine with insertLines. The numbered active file may be the only copy of that file in the request. For EDIT steps, use it to replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
     const applicationTurnRules = coachLocaleInstruction(context.locale) + coachTurnRules(context, 'lines');
     this.exerciseBusy = true;

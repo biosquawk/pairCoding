@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { CoachContext } from './context';
 import { CONTEXT_DOCUMENT_BYTES, isCoachWriteAllowed, redactSecrets } from './context';
 import { projectCoachRunFacts } from './runFacts';
@@ -9,6 +10,7 @@ export interface ExerciseContext {
   sent: Map<string, Document>;
   observed: Map<string, Document>;
   runId: string | null;
+  projectFingerprint?: string;
 }
 
 export interface ExerciseCheckpoint {
@@ -107,6 +109,14 @@ function editorView(view: CoachContext['view']) {
   };
 }
 
+function projectMemory(project: CoachContext['durableProject'], previous?: ExerciseContext) {
+  const snapshot = project && { projectId: project.projectId, rules: project.rules.slice(-20), notes: project.notes.slice(-6),
+    transitions: project.transitions.slice(-4), observations: project.observations.slice(-6) };
+  const fingerprint = snapshot && createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+  if (fingerprint === previous?.projectFingerprint) return { fingerprint };
+  return { fingerprint, snapshot: snapshot ?? null };
+}
+
 function documentChanges(targets: Map<string, Document>, sent: Map<string, Document>, observed: Map<string, Document>,
   omittedPaths: string[], representedPath?: string) {
   const changes: object[] = [];
@@ -137,11 +147,10 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const targets = selectDocuments(context, observed, active, request?.text ?? '');
   const numbered = activeSourceView(context, active);
   const representedPath = numbered?.complete ? active?.path : undefined;
-  const project = context.durableProject;
+  const memory = projectMemory(context.durableProject, previous);
   const turn = {
     locale: context.locale ?? 'pl', request, activeFilePath: active?.path,
-    durableProject: project && { projectId: project.projectId, rules: project.rules.slice(-20), notes: project.notes.slice(-6),
-      transitions: project.transitions.slice(-4), observations: project.observations.slice(-6) },
+    durableProject: memory.snapshot,
     activeFileLines: numbered?.lines,
     view: editorView(context.view),
     lastRun, fileHistory: context.fileHistory,
@@ -150,11 +159,12 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     snapshots: context.allowedProposalKinds?.length ? context.availableSnapshots?.map(({label, paths})=>({label,paths})) : undefined,
   };
   const runId = context.lastRun?.runId ?? null;
+  const projectFingerprint = memory.fingerprint;
   if (previous) {
     addChangedObservedDocuments(targets, observed, previous);
     const sent = new Map(previous.sent);
     const changes = documentChanges(targets, sent, observed, context.omittedPaths, representedPath);
-    return { input: { changes, ...turn }, state: { sent, observed, runId } };
+    return { input: { changes, ...turn }, state: { sent, observed, runId, projectFingerprint } };
   }
   return {
     input: {
@@ -165,6 +175,6 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
         .map(({ author, text }) => ({ author, text })),
       ...turn,
     },
-    state: { sent: targets, observed, runId },
+    state: { sent: targets, observed, runId, projectFingerprint },
   };
 }
