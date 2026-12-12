@@ -120,6 +120,34 @@ for (const origin of ['editor change', 'editor rejection', 'editor external', 'c
   });
 }
 
+test('slash undo and redo use the existing history gate without a model call', {timeout: 10000}, async t => {
+  let calls = 0;
+  const f = await fixture(t, {name: 'history fixture', mode: 'CODEX', async decide() {
+    calls++;
+    return {kind: 'REPLY', text: 'Unexpected model call'};
+  }});
+  await f.write('value = 41\n');
+  for (const [command, action, content] of [
+    ['/undo', 'UNDO', 'value = 0\n'], ['/redo', 'REDO', 'value = 41\n'],
+  ] as const) {
+    const current = f.app.workspace.getDocument('main.py');
+    await f.peer.ack(f.peer.send('VIEW_CHANGED', { path: 'main.py', documentVersion: current.version, cursor: null, selection: null }));
+    const replyTo = await f.chat(command);
+    const prepare = await f.peer.take(m => m.type === 'CONTROL_PREPARE' || m.type === 'CHAT_REPLY' && m.payload.replyTo === replyTo);
+    assert.equal(prepare.type, 'CONTROL_PREPARE');
+    await f.peer.ack(f.peer.send('CONTROL_READY', {requestId: prepare.payload.requestId,
+      workspaceVersion: prepare.payload.basedOnWorkspaceVersion, ready: true}));
+    await f.peer.take(m => m.type === 'EXTERNAL_FILE_SYNC' && m.payload.historyAction === action);
+    await f.peer.take(m => m.type === 'CHAT_REPLY' && m.payload.replyTo === replyTo);
+    assert.equal(await readFile(path.join(f.rootPath, 'main.py'), 'utf8'), content);
+  }
+  const replyTo = await f.chat('/redo');
+  const empty = await f.peer.take(m => m.type === 'CHAT_REPLY' && m.payload.replyTo === replyTo);
+  assert.match(empty.payload.text, /W historii aktywnego pliku nie ma zmiany/);
+  assert.equal(calls, 0);
+  f.peer.assertProtocol();
+});
+
 test('G2 real REST/WS: consent OFF means no provider call; enabling consent yields HINT without control',{timeout:12000},async t=>{
   const contexts:Readonly<CoachContext>[]=[];
   const f=await fixture(t,{name:'INJECTED',mode:'INJECTED',async decide(c){contexts.push(c);return hint(c);}},false);

@@ -328,6 +328,19 @@ export class CoachAdapter {
     finally { this.lastPassiveStart = performance.now(); }
   }
 
+  private localDecision(context: CoachContext, pending: Pending): CoachDecision | undefined {
+    if (context.editorRequest?.intent === 'COMMENT') {
+      const text = requestedCommentText(context.editorRequest.text);
+      if (text !== undefined) return { kind: 'REPLY', text };
+    }
+    if (pending.reason !== 'CHAT' || pending.message?.author !== 'STUDENT') return;
+    const command = pending.message.text.trim().toLowerCase();
+    if (command !== '/undo' && command !== '/redo') return;
+    if (!context.fileHistory) return { kind: 'REPLY', text: context.locale === 'en'
+      ? 'No active file has edit history.' : 'Brak aktywnego pliku z historią edycji.' };
+    return { kind: 'HISTORY_APPLY', action: command === '/undo' ? 'UNDO' : 'REDO' };
+  }
+
   private async pump(): Promise<void> {
     const pending = this.takeRequest();
     if (!pending) return;
@@ -365,10 +378,8 @@ export class CoachAdapter {
       }
       capturing = false;
       this.chatAnalysis = chatAnalysis;
-      const literal = context.editorRequest?.intent === 'COMMENT' ? requestedCommentText(context.editorRequest.text) : undefined;
-      const raw = literal === undefined
-        ? await this.invokeProvider(context, pending, controller.signal)
-        : { kind: 'REPLY', text: literal };
+      const local = this.localDecision(context, pending);
+      const raw = local ?? await this.invokeProvider(context, pending, controller.signal);
       if (this.isExplicit(pending) ? !this.canDeliverChat(context, generation, controller.signal) : !currentForEffects(context)) return;
       let decision = parseCoachDecision(raw);
       if (decision.kind === 'HISTORY_READ' && currentForEffects(context)) {
@@ -386,7 +397,7 @@ export class CoachAdapter {
       clearTimeout(analysisTimeout);
       this.chatAnalysis = null;
       this.activeRequest = null; // A decision in the effect phase must not be replayed after focus loss.
-      if (literal === undefined) {
+      if (!local) {
         this.lastFailure = undefined;
         this.setStatus('READY');
       }
