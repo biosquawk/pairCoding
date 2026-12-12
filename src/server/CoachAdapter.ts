@@ -712,14 +712,13 @@ export class CoachAdapter {
       (action === 'UNDO' ? 'Cofnięto ostatnią zmianę w ' : 'Ponowiono zmianę w ') + path + '.', pending);
   }
 
-  private async executePlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext, generation: number, signal: AbortSignal,
-    request?: EditorRequest, offerInChat?: (rejected: boolean) => void): Promise<void> {
-    const { workspace, session, gate, emit } = this.options;
-    if (request && session.getSession().activeFilePath !== request.path) return;
-    if (!isCoachWriteAllowed(plan.path, workspace.settings) || !context.documents.some(doc => doc.path === plan.path) ||
-      plan.workspaceVersion !== workspace.workspaceVersion || plan.workspaceVersion !== context.workspaceVersion) throw new Error('STALE_OR_FORBIDDEN_PLAN');
-    let document = workspace.getDocument(plan.path);
-    const sentDocument = context.documents.find(doc => doc.path === plan.path)!;
+  private validateEditPlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext): Document {
+    const { workspace } = this.options;
+    const sentDocument = context.documents.find(doc => doc.path === plan.path);
+    if (!sentDocument || !isCoachWriteAllowed(plan.path, workspace.settings) ||
+      plan.workspaceVersion !== workspace.workspaceVersion || plan.workspaceVersion !== context.workspaceVersion)
+      throw new Error('STALE_OR_FORBIDDEN_PLAN');
+    const document = workspace.getDocument(plan.path);
     if (document.version !== plan.documentVersion || sentDocument.version !== plan.documentVersion || document.readOnly) throw new Error('STALE_DOCUMENT');
     // Reject the entire plan before CONTROL_PREPARE; never apply masked coordinates to raw bytes.
     if (sentDocument.content !== document.content) throw new Error('UNMAPPED_EDIT');
@@ -729,6 +728,14 @@ export class CoachAdapter {
       if (redactSecrets(step.textBlock, this.sensitive) !== step.textBlock) throw new Error('SECRET_IN_EDIT');
       preview = applyTextEdit(preview, step);
     }
+    return document;
+  }
+
+  private async executePlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext, generation: number, signal: AbortSignal,
+    request?: EditorRequest, offerInChat?: (rejected: boolean) => void): Promise<void> {
+    const { workspace, session, gate, emit } = this.options;
+    if (request && session.getSession().activeFilePath !== request.path) return;
+    let document = this.validateEditPlan(plan, context);
     const requestId = randomUUID();
     const explicitEditor = request !== undefined;
     const ready = this.waitReady(requestId, plan.workspaceVersion, signal, explicitEditor ? 'editor' : offerInChat ? 'chat' : undefined);
