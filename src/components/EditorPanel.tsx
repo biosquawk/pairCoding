@@ -37,6 +37,10 @@ import {
   X,
 } from 'lucide-react';
 
+type EditorFileScope = { projectId: string; activePath: string };
+const sameEditorFile = (scope: EditorFileScope | null, projectId: string, path: string | null) =>
+  scope?.projectId === projectId && scope.activePath === path;
+
 export interface EditorPanelProps {
   emptyWorkspaceLabel?: string;
   theme?: UiTheme;
@@ -122,9 +126,10 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   const pendingEdit = pendingPaths.includes(activePath);
   const [history, setHistory] = useState<EditHistoryStatus | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
-  const historyInFlight = useRef(false);
+  const historyInFlight = useRef<EditorFileScope | null>(null);
   const historyScope = useRef({ projectId, activePath });
   historyScope.current = { projectId, activePath };
+  const activeHistoryBusy = sameEditorFile(historyInFlight.current, projectId, activePath);
   const historyEditable = liveHistory && !!activeFile && activeFile.loaded !== false && !activeFile.readOnly &&
     writeOwner === 'STUDENT' && !isOffline && !fileConflict;
   const currentHistory = history?.path === activePath && history.documentVersion === activeFile?.version ? history : null;
@@ -134,7 +139,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     const editor = editorRef.current;
     const path = pathForModel(editor?.getModel() ?? null, state.scenario.id);
     const file = path ? state.files.find(item => item.path === path) : undefined;
-    editor?.updateOptions({ readOnly: historyInFlight.current || state.writeOwner === 'COACH' ||
+    editor?.updateOptions({ readOnly: sameEditorFile(historyInFlight.current, state.scenario.id, path) || state.writeOwner === 'COACH' ||
       (state.writeOwner === 'SYNCING' && !state.isOffline) || !file || file.loaded === false || !!file.readOnly });
   };
 
@@ -149,17 +154,17 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
 
   const changeHistory = async (action: EditHistoryAction) => {
     if (historyInFlight.current || (action === 'UNDO' ? !canUndo : !canRedo)) return;
-    historyInFlight.current = true;
+    historyInFlight.current = { projectId, activePath };
     editorRef.current?.updateOptions({ readOnly: true });
     setHistoryBusy(true);
     try {
       const status = await client.changeFileHistory(activePath, action);
-      if (historyScope.current.projectId === projectId && historyScope.current.activePath === activePath) {
+      if (sameEditorFile(historyScope.current, projectId, activePath)) {
         if (status) setHistory(status);
         editorRef.current?.focus();
       }
     } finally {
-      historyInFlight.current = false;
+      historyInFlight.current = null;
       syncEditorReadOnly(client.getState());
       setHistoryBusy(false);
     }
@@ -586,8 +591,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     const editor = editorRef.current;
     if (!editor) return;
 
-    editor.updateOptions({ readOnly: historyBusy || writeOwner === 'COACH' || (writeOwner === 'SYNCING' && !isOffline) || !activeFile || activeFile.loaded === false || !!activeFile.readOnly, domReadOnly: false });
-  }, [historyBusy, writeOwner, isOffline, activeFile?.readOnly, activeFile?.loaded, activePath, editorGeneration]);
+    editor.updateOptions({ readOnly: activeHistoryBusy || writeOwner === 'COACH' || (writeOwner === 'SYNCING' && !isOffline) || !activeFile || activeFile.loaded === false || !!activeFile.readOnly, domReadOnly: false });
+  }, [activeHistoryBusy, writeOwner, isOffline, activeFile?.readOnly, activeFile?.loaded, activePath, editorGeneration]);
 
   // Handle Coach Pointer highlighting
   useEffect(() => {
@@ -803,7 +808,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
             }}
             options={{
               ...SAFE_SUGGEST_OPTIONS,
-              readOnly: historyBusy || !editorRef.current || writeOwner === 'COACH' || (writeOwner === 'SYNCING' && !isOffline) || !activeFile || activeFile.loaded === false || !!activeFile.readOnly,
+              readOnly: activeHistoryBusy || !editorRef.current || writeOwner === 'COACH' || (writeOwner === 'SYNCING' && !isOffline) || !activeFile || activeFile.loaded === false || !!activeFile.readOnly,
               ariaLabel: activeFile && activeFile.loaded !== false ? t("Edytor pliku {0}",{0: activeFile.path}) : t("Edytor bez otwartego pliku"),
               quickSuggestions: false,
               suggestOnTriggerCharacters: false,

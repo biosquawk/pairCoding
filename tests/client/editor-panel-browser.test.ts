@@ -7,7 +7,7 @@ import { chromium, expect, type Browser } from '@playwright/test';
 import { createServer, type ViteDevServer } from 'vite';
 import { saveChromiumSourceCoverage } from '../qa/e2e/browser-source-coverage';
 
-test('Monaco locks student edits during coach control and renders the current file hint', { timeout: 60_000 }, async t => {
+test('Monaco locks the right file during coach control and Undo, and renders the current hint', { timeout: 60_000 }, async t => {
   await fs.mkdir('target', { recursive: true });
   const fixture = await fs.mkdtemp(path.resolve('target/editor-panel-browser-'));
   let browser: Browser | undefined;
@@ -31,7 +31,8 @@ test('Monaco locks student edits during coach control and renders the current fi
     setUiLocale('pl');
     const file = {path:'main.txt', kind:'FILE', version:1, content:'student'};
     const other = {path:'notes.txt', kind:'FILE', version:1, content:'notes'};
-    const changes = [], listeners = new Set();
+    const changes = [], historyRequests = [], listeners = new Set();
+    let releaseHistory;
     const state = {scenario:{id:'fixture'}, files:[file,other], writeOwner:'STUDENT', isOffline:false, transportMode:'LIVE_BACKEND'};
     const noop = () => {}, subscribe = () => noop;
     globalThis.panelClient = {
@@ -39,7 +40,11 @@ test('Monaco locks student edits during coach control and renders the current fi
       getEditorViewScope:() => null, clearEditorView:noop,
       onStateChanged(listener){listeners.add(listener);return () => listeners.delete(listener);},
       onFileUpdated:subscribe, onCoachStep:subscribe, onVetoExecuted:subscribe,
-      fileHistory:async () => ({path:file.path, documentVersion:1, undo:0, redo:0}),
+      fileHistory:async path => ({path, documentVersion:1, undo:path===file.path ? 1 : 0, redo:0}),
+      changeFileHistory:(path, action) => {
+        historyRequests.push({path,action});
+        return new Promise(resolve => { releaseHistory=resolve; });
+      },
     };
     const root = createRoot(document.getElementById('root'));
     let activeHintBubble = null, activePath = file.path, fileConflict = null;
@@ -54,6 +59,8 @@ test('Monaco locks student edits during coach control and renders the current fi
     }
     globalThis.editorFixture = {
       changes:() => changes,
+      historyRequests:() => historyRequests,
+      releaseHistory:() => releaseHistory(null),
       setOwner(owner){state.writeOwner=owner;for(const listener of listeners)listener(state);render();},
       showOffTabConflict(){activePath=other.path;fileConflict={path:file.path,localDraftContent:'draft',diskContent:'disk'};render();},
       showHint(){activeHintBubble={id:'hint', path:file.path, documentVersion:1, line:1,
@@ -132,6 +139,19 @@ test('Monaco locks student edits during coach control and renders the current fi
     {filePath:'main.txt', content:'student live'}, {filePath:'main.txt', content:'student live again'},
   ]);
   assert.equal(errors.length, 0, errors.join('\n'));
+  await page.getByRole('button', { name: 'Cofnij zmianę', exact: true }).click();
+  await expect.poll(() => page.evaluate('editorFixture.historyRequests()')).toEqual([{path:'main.txt',action:'UNDO'}]);
+  await input.focus();
+  await page.keyboard.insertText(' blocked during undo');
+  await expect(lines).not.toContainText('blocked during undo');
+  await page.getByRole('tab', { name: /notes.txt/ }).click();
+  const notes = page.getByRole('textbox', { name: 'Edytor pliku notes.txt' });
+  await notes.focus();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText(' while undo waits');
+  await expect.poll(() => page.evaluate('editorFixture.changes().at(-1)'))
+    .toEqual({filePath:'notes.txt',content:'notes while undo waits'});
+  await page.evaluate('editorFixture.releaseHistory()');
 
   await page.evaluate('editorFixture.showOffTabConflict()');
   await expect(page.getByRole('textbox', { name: 'Edytor pliku notes.txt' })).toBeVisible();
@@ -139,9 +159,10 @@ test('Monaco locks student edits during coach control and renders the current fi
   await expect(page.getByRole('button', { name: 'Zachowaj mój lokalny draft', exact: true })).toBeVisible();
   await page.getByText('Porównaj zachowane wersje', {exact:true}).click();
   await expect(page.getByRole('textbox', { name: 'Draft lokalny konfliktu', exact: true })).toHaveValue('draft');
-  // Monaco 0.55 disposes the previous tab's WordHighlighter and can reject its pending debounce.
+  // Monaco 0.55 can reject a pending WordHighlighter debounce on tab/view changes.
   const unexpected = errors.filter(error =>
-    !(error.startsWith('Canceled: Canceled\n') && error.includes('Delayer.cancel') && error.includes('WordHighlighter.dispose')));
+    !(error.startsWith('Canceled: Canceled\n') && error.includes('Delayer.cancel') &&
+      /WordHighlighter\.(?:dispose|restore)/.test(error)));
   assert.deepEqual(unexpected, []);
 
   if (coverage) {
@@ -149,8 +170,8 @@ test('Monaco locks student edits during coach control and renders the current fi
     const editor = scripts.find(script => script.url.endsWith('/src/components/EditorPanel.tsx.js'));
     assert.ok(editor?.functions.some(fn => fn.functionName === 'handleEditorMount' && fn.ranges[0].count > 0),
       'the real EditorPanel mounted Monaco');
-    assert.ok(editor?.functions.some(fn => fn.functionName === 'changeHistory' && fn.ranges[0].count === 0),
-      'editor actions outside this case remain uncovered');
+    assert.ok(editor?.functions.some(fn => fn.functionName === 'changeHistory' && fn.ranges[0].count > 0),
+      'Chromium exercised the real editor history handler');
     const hint = scripts.find(script => script.url.endsWith('/src/components/CoachHintBubble.tsx.js'));
     for (const action of ['begin', 'move', 'arrows'])
       assert.ok(hint?.functions.some(fn => fn.functionName === action && fn.ranges[0].count > 0),
