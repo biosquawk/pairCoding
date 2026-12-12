@@ -14,6 +14,7 @@ async function fixture(t:TestContext){
   const token='project-open-reconcile-local-token';
   const app=createPairCoachServer({port:0,token,runtimeEnvironment:{}}),port=await app.listen();
   let posts=0,reads=0,readFault=false,ambiguous=false,conflict=false;
+  let holdClose: ((response: Response) => Promise<Response>) | undefined;
   const base={baseUrl:`http://127.0.0.1:${port}`,token,socket:(url:string)=>new WebSocket(url) as any};
   const stale=new LiveBackend({...base,clientId:'old-empty-tab',fetch:async(url,options)=>{
     const route=new URL(String(url)).pathname;
@@ -24,7 +25,8 @@ async function fixture(t:TestContext){
     if(route==='/api/durable-project'&&options?.method==='GET'){
       reads++;if(readFault)throw new TypeError('Readback unavailable');
     }
-    return fetch(url,options);
+    const response = await fetch(url,options);
+    return route === '/api/durable-project/close' && holdClose ? holdClose(response) : response;
   }});
   const other=new LiveBackend({...base,clientId:'other-tab'});
   t.after(async()=>{stale.close();other.close();await app.close();fs.rmSync(root,{recursive:true,force:true});});
@@ -32,7 +34,8 @@ async function fixture(t:TestContext){
   assert.equal(stale.getState().durableProject,null);
   assert.equal(await other.createDurableProject(P,'Existing'),true);
   const file=other.getState().durableProject!.projectFile;
-  return {stale,other,file,Q,get posts(){return posts;},get reads(){return reads;},set readFault(v:boolean){readFault=v;},set ambiguous(v:boolean){ambiguous=v;},set conflict(v:boolean){conflict=v;}};
+  return {stale,other,file,Q,get posts(){return posts;},get reads(){return reads;},set readFault(v:boolean){readFault=v;},set ambiguous(v:boolean){ambiguous=v;},set conflict(v:boolean){conflict=v;},
+    set holdClose(value: typeof holdClose) { holdClose = value; }};
 }
 
 test('stale empty tab reconciles an already-open requested project by authenticated readback, without replaying POST',async t=>{
@@ -84,4 +87,34 @@ test('reconciliation restores an exercise through real HELLO with this tab ident
   while(f.stale.getState().isOffline||f.stale.getState().writeOwner!=='STUDENT'){assert.ok(Date.now()<until);await delay(10);}
   assert.equal(f.stale.getState().writeOwner,'STUDENT');
   assert.equal(f.stale.getState().durableProject!.exercisePath,exercise);assert.equal(f.posts,1);
+});
+
+test('a late Close response cannot hide a new project opened after the close', async t => {
+  const f = await fixture(t);
+  await f.stale.connect();
+  assert.equal(f.stale.getState().durableProject?.projectFile, f.file);
+  let announce!: () => void, release!: () => void;
+  const committed = new Promise<void>(resolve => { announce = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  f.holdClose = async response => {
+    assert.equal(response.status, 200);
+    announce();
+    await resume;
+    return response;
+  };
+  const closing = f.stale.closeDurableProject();
+  await committed;
+  await f.other.connect();
+  assert.equal(f.other.getState().durableProject, null);
+  assert.equal(await f.other.createDurableProject(f.Q, 'Latest'), true);
+  const latest = f.other.getState().durableProject?.id;
+  assert.ok(latest);
+  release();
+  assert.equal(await closing, false);
+  const deadline = Date.now() + 5000;
+  while (f.stale.getState().durableProject?.id !== latest) {
+    assert.ok(Date.now() < deadline, 'latest project is read back');
+    await delay(10);
+  }
 });

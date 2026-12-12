@@ -1372,22 +1372,37 @@ export class LiveBackend {
     this.publish();
   }
   private durableBody(extra:object={}) {return {requestId:id(),clientId:this.clientId,projectId:this.state.durableProject?.id??null,sessionId:this.session?.sessionId??null,...extra};}
+  private installDurableSelection(metadata: DurableProjectState): void {
+    this.acceptDurableState(metadata);
+    this.installEmptyShell();
+    this.state.connectionError = null;
+    if (metadata.durableProject?.exercisePath) { this.retries = 0; void this.connect(); }
+    this.publish();
+  }
   private async projectCommand(action:'create'|'open'|'close',extra:object={}):Promise<boolean> {
     if(this.projectCommandPending || this.openingProject)return false;
     this.projectCommandPending=true;
     const priorId=this.state.durableProject?.id,priorSession=this.session?.sessionId;
-    const current=()=>this.state.durableProject?.id===priorId && this.session?.sessionId===priorSession;
+    const current=()=>!this.stopped && this.state.durableProject?.id===priorId && this.session?.sessionId===priorSession;
     try {
       if(!this.token)await this.connect();
       const problem=this.folderOpenProblem();if(problem)throw Error(problem);
       if(this.finishAttempt || this.finishStarting || this.proposalDecision || this.chatSending)throw Error('SESSION_TRANSITION: Settle the current operation first.');
       if(this.project)await this.flushAll(current);
       if(!current())throw Error('PROJECT_STATE_CHANGED');
-      const value=await this.http<DurableProjectState>('/api/durable-project/'+action,'POST',this.durableBody(extra));
-      this.acceptDurableState(value);this.installEmptyShell();this.state.connectionError=null;
-      if(value.durableProject?.exercisePath) {this.retries=0;void this.connect();}
-      this.publish();return true;
+      const receipt = await this.http<DurableProjectState>('/api/durable-project/'+action,'POST',this.durableBody(extra));
+      if (this.stopped) return false;
+      if (!validateDurableProjectState(receipt)) throw Error('Invalid durable project state.');
+      const latest = await this.http<DurableProjectState>('/api/durable-project');
+      if (this.stopped) return false;
+      if (latest.durableProject?.id !== receipt.durableProject?.id) {
+        this.reconnect();
+        throw Error('PROJECT_STATE_CHANGED: Projekt zmienił się przed potwierdzeniem operacji.');
+      }
+      this.installDurableSelection(latest);
+      return true;
     } catch(error) {
+      if (this.stopped) return false;
       // Another tab can open the selected project while this tab still shows the
       // empty shell. Reconcile only an explicit rejection and the exact requested
       // project, with no local session/drafts to discard. Never replay the POST.
@@ -1399,9 +1414,8 @@ export class LiveBackend {
           const selected=latest.durableProject;
           if(current() && !this.project && !this.session && this.saves.size===0 && !this.stopped &&
             isLocale(latest.locale) && selected && selected.projectFile===(extra as {projectFile?:string}).projectFile) {
-            this.acceptDurableState(latest);this.installEmptyShell();this.state.connectionError=null;
-            if(selected.exercisePath){this.retries=0;void this.connect();}
-            this.publish();return true;
+            this.installDurableSelection(latest);
+            return true;
           }
         } catch { /* Keep the original rejection when authoritative readback fails. */ }
       }
