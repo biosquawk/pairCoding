@@ -15,6 +15,7 @@ export type CoachRunFacts = RunFacts & Partial<Pick<RunV2, 'processProblem' | 'o
 const routineMavenInfo = /^\[INFO\]\s*(?:-+|T E S T S|Results:|Total time:.*|Finished at:.*)?$/;
 const routineMavenHelp = /^\[ERROR\]\s*(?:$|(?:-> )?\[Help \d+\]|To see the full stack trace of the errors, re-run Maven|Re-run Maven using .+ to enable full debug logging|For more information about the errors and possible solutions|See .*surefire-reports for the individual test results|See dump files \(if any exist\))/;
 const mavenTestFrameworkFrame = /^\s+at (?:org\.junit\.(?:jupiter|platform)\.|org\.apache\.maven\.surefire\.)/;
+const javaReflectionFrame = /^\s+at (?:java\.base\/)?(?:java\.lang\.reflect\.Method\.invoke\(|jdk\.internal\.reflect\.)/;
 
 function mavenDiagnostics(output: string, testsFailed: boolean): string {
   if (!/^\[INFO\] BUILD FAILURE\s*$/m.test(output)) return output;
@@ -22,7 +23,8 @@ function mavenDiagnostics(output: string, testsFailed: boolean): string {
   // compilation or tool setup. Keep earlier output for failures outside a suite.
   const suiteStart = testsFailed ? output.search(/^\[INFO\][ \t]+(?:T E S T S|Running \S)/m) : -1;
   return output.slice(Math.max(0, suiteStart)).split(/\r?\n/)
-    .filter(line => !routineMavenInfo.test(line) && !routineMavenHelp.test(line) && !mavenTestFrameworkFrame.test(line))
+    .filter(line => !routineMavenInfo.test(line) && !routineMavenHelp.test(line) &&
+      !mavenTestFrameworkFrame.test(line) && !(testsFailed && javaReflectionFrame.test(line)))
     .join('\n');
 }
 

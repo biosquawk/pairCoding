@@ -305,11 +305,15 @@ test('the compact coach context distinguishes a completed run from the workspace
 test('Maven failure context retains the test diagnostic and task frame ahead of generic runner output', () => {
   const diagnostic = '[ERROR]   ArrayProcessorTest.qaOneBasedRemoval:21 expected: <[-1, -2]> but was: <[-1, -3]>';
   const taskFrame = '\tat demo.ArrayProcessorTest.qaOneBasedRemoval(ArrayProcessorTest.java:21)';
+  const reflectionFrame = '\tat java.base/java.lang.reflect.Method.invoke(Method.java:580)';
+  const reflectionAdapter = '\tat java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)';
   const usageHelp = '[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.';
   const outputTail = [
     diagnostic,
     taskFrame,
     ...Array(25).fill('\tat org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)'),
+    ...Array(45).fill(reflectionFrame),
+    reflectionAdapter,
     '[INFO] BUILD FAILURE',
     ...Array(25).fill(usageHelp),
   ].join('\n');
@@ -317,12 +321,12 @@ test('Maven failure context retains the test diagnostic and task frame ahead of 
   assert.ok(facts.outputTail?.includes(diagnostic));
   assert.ok(facts.outputTail?.includes(taskFrame));
   assert.match(facts.outputTail!, /BUILD FAILURE/);
-  assert.doesNotMatch(facts.outputTail!, /re-run Maven|org\.junit/);
+  assert.doesNotMatch(facts.outputTail!, /re-run Maven|org\.junit|java\.lang\.reflect|jdk\.internal\.reflect/);
   assert.ok(Buffer.byteLength(facts.outputTail!) < 300);
   const turn = exerciseTurn({...context, lastRun: facts});
   assert.equal(turn.input.lastRun?.outputTail, facts.outputTail);
 
-  const otherRunner = ['FAIL custom-runner', taskFrame, usageHelp].join('\n');
+  const otherRunner = ['FAIL custom-runner', taskFrame, reflectionFrame, usageHelp].join('\n');
   assert.equal(projectCoachRunFacts({...failed, outputTail: otherRunner}, redactSecrets).outputTail, otherRunner);
 });
 

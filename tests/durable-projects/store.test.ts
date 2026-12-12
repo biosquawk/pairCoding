@@ -39,6 +39,19 @@ test('P and Q can reference the same exercise without chat/rules/notes/native se
  assert.notEqual(p.view().id,q.view().id);assert.deepEqual(q.snapshot().chat,[]);assert.deepEqual(q.coachContext().rules,[]);assert.deepEqual(q.coachContext().notes,[]);assert.equal(q.nativeSession('teacher').id(),undefined);
 });
 
+test('model context keeps coach edits without replaying repeated runner state observations', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'durable-run-context-'));
+  const project = DurableProjectStore.create(root, 'Training');
+  t.after(() => { project.close(); fs.rmSync(root, {recursive:true, force:true}); });
+  project.observe('COACH_STEP_EDIT', 'Main.java', 2);
+  for (let i = 0; i < 9; i++) project.observe('RUN_STATE', null, 2);
+  project.observe('EDIT_COACH', 'Main.java', 2);
+
+  const observations = project.snapshot().observations;
+  assert.equal(observations.filter(item => item.kind === 'RUN_STATE').length, 9);
+  assert.deepEqual(project.coachContext().observations, [observations[0]]);
+});
+
 test('unsafe, unknown and model-origin rule updates are rejected; metadata excluded from source/context/snapshots',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'durable-protect-'));
  const p=DurableProjectStore.create(root,'P');t.after(()=>{p.close();fs.rmSync(root,{recursive:true,force:true});});
