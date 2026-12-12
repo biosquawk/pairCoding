@@ -675,6 +675,52 @@ test('REAL editor history applies Undo and Redo once and keeps its receipt scope
     ['UNDO', 'REDO']);
 });
 
+for (const drop of [false, true]) {
+  test(`REAL history read from a previous tab visit discards delayed ${drop ? 'failure' : 'success'} after returning`, async t => {
+    const f = await fixture(t);
+    const file = 'main.py';
+    await f.client.selectFile(file);
+    const held = f.hold('/api/file-history', drop);
+    const previous = f.client.fileHistory(file);
+    await held.arrived.promise;
+    await f.client.selectFile('challenge.md');
+    await f.client.selectFile(file);
+    held.release.resolve();
+
+    assert.equal(await previous, null);
+    assert.equal((await f.client.fileHistory(file))?.path, file);
+  });
+}
+
+for (const invalidate of ['tab visit', 'control epoch'] as const) {
+  test(`REAL queued Undo never posts after a change of ${invalidate}`, { timeout: 15000 }, async t => {
+    const f = await fixture(t);
+    const file = 'main.py', saved = 'print("preserve this save")\n';
+    await f.client.selectFile('challenge.md');
+    await f.client.selectFile(file);
+    const deliver = f.holdIncoming();
+    let undo: Promise<unknown>;
+    try {
+      f.client.saveFileContent(file, saved);
+      undo = f.client.changeFileHistory(file, 'UNDO');
+      await until(() => fs.readFileSync(path.join(f.root, file), 'utf8') === saved, 'save committed but ACK held');
+      if (invalidate === 'tab visit') {
+        await f.client.selectFile('challenge.md');
+        await f.client.selectFile(file);
+      } else {
+        const before = f.app.session.state.controlEpoch;
+        f.app.session.veto();
+        assert.equal(f.app.session.state.controlEpoch, before + 1);
+      }
+    } finally { deliver(); }
+
+    assert.equal(await undo, null);
+    await f.client.flushAll();
+    assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), saved);
+    assert.equal(f.posts().filter(request => request.path === '/api/file-history').length, 0);
+  });
+}
+
 for (const dropOld of [false, true]) {
   test(`REAL close guard: delayed ${dropOld ? 'error' : 'success'} publishes nothing after disposal`, async t => {
     const f = await fixture(t), old = f.hold('/api/snapshots', dropOld), oldRead = f.client.refreshSnapshots(); await old.arrived.promise;

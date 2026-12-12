@@ -124,7 +124,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   const activeFile = files.find((f) => f.path === activePath);
   const liveHistory = client.getState().transportMode === 'LIVE_BACKEND';
   const pendingEdit = pendingPaths.includes(activePath);
-  const [history, setHistory] = useState<EditHistoryStatus | null>(null);
+  const historyViewScope = client.getEditorViewScope();
+  const [history, setHistory] = useState<{scope: string | null; status: EditHistoryStatus} | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const historyInFlight = useRef<EditorFileScope | null>(null);
   const historyScope = useRef({ projectId, activePath });
@@ -132,7 +133,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   const activeHistoryBusy = sameEditorFile(historyInFlight.current, projectId, activePath);
   const historyEditable = liveHistory && !!activeFile && activeFile.loaded !== false && !activeFile.readOnly &&
     writeOwner === 'STUDENT' && !isOffline && !fileConflict;
-  const currentHistory = history?.path === activePath && history.documentVersion === activeFile?.version ? history : null;
+  const historyStatus = history?.scope === historyViewScope ? history?.status : undefined;
+  const currentHistory = historyStatus?.path === activePath && historyStatus.documentVersion === activeFile?.version ? historyStatus : null;
   const canUndo = historyEditable && !historyBusy && (pendingEdit || !!currentHistory?.undo);
   const canRedo = historyEditable && !historyBusy && !pendingEdit && !!currentHistory?.redo;
   const syncEditorReadOnly = (state: ReturnType<typeof client.getState>) => {
@@ -146,11 +148,12 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   useEffect(() => {
     if (!historyEditable || pendingEdit) return;
     const request = new AbortController();
+    const current = () => !request.signal.aborted && historyViewScope === client.getEditorViewScope();
     void client.fileHistory(activePath, request.signal).then(status => {
-      if (!request.signal.aborted) setHistory(status);
-    }).catch(() => { if (!request.signal.aborted) setHistory(null); });
+      if (current()) setHistory(status && {scope: historyViewScope, status});
+    }).catch(() => { if (current()) setHistory(null); });
     return () => request.abort();
-  }, [projectId, activePath, activeFile?.version, historyEditable, pendingEdit]);
+  }, [projectId, activePath, activeFile?.version, historyEditable, pendingEdit, historyViewScope]);
 
   const changeHistory = async (action: EditHistoryAction) => {
     if (historyInFlight.current || (action === 'UNDO' ? !canUndo : !canRedo)) return;
@@ -159,8 +162,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     setHistoryBusy(true);
     try {
       const status = await client.changeFileHistory(activePath, action);
-      if (sameEditorFile(historyScope.current, projectId, activePath)) {
-        if (status) setHistory(status);
+      if (sameEditorFile(historyScope.current, projectId, activePath) && historyViewScope === client.getEditorViewScope()) {
+        if (status) setHistory({scope: historyViewScope, status});
         editorRef.current?.focus();
       }
     } finally {

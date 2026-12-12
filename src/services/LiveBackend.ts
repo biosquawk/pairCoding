@@ -1533,12 +1533,17 @@ export class LiveBackend {
     }
   }
   async fileHistory(path: string, signal?: AbortSignal): Promise<EditHistoryStatus | null> {
-    if (!this.synced || path !== this.state.activePath || !this.documents.has(path)) return null;
-    const generation = this.generation;
-    const status = await this.http<EditHistoryStatus>(`/api/file-history?path=${encodeURIComponent(path)}`, 'GET', undefined, true, signal);
-    if (generation !== this.generation || path !== this.state.activePath || status.path !== path ||
-        status.documentVersion !== this.documents.get(path)?.version) return null;
-    return status;
+    const scope = this.getEditorViewScope();
+    if (!scope || path !== this.state.activePath || !this.documents.has(path)) return null;
+    try {
+      const status = await this.http<EditHistoryStatus>(`/api/file-history?path=${encodeURIComponent(path)}`, 'GET', undefined, true, signal);
+      if (scope !== this.getEditorViewScope() || status.path !== path ||
+          status.documentVersion !== this.documents.get(path)?.version) return null;
+      return status;
+    } catch (error) {
+      if (scope !== this.getEditorViewScope()) return null;
+      throw error;
+    }
   }
 
   noteFilePaste(path: string) {
@@ -1547,17 +1552,18 @@ export class LiveBackend {
   }
 
   async changeFileHistory(path: string, action: EditHistoryAction): Promise<EditHistoryStatus | null> {
-    const generation = this.generation;
-    const sessionId = this.session?.sessionId;
-    const current = () => this.generation === generation && this.synced && this.session?.sessionId === sessionId &&
+    const scope = this.getEditorViewScope();
+    if (!scope || !this.session) return null;
+    const { sessionId, controlEpoch } = this.session;
+    const current = () => scope === this.getEditorViewScope() && this.session?.controlEpoch === controlEpoch &&
       this.session?.writeOwner === 'STUDENT' && path === this.state.activePath && !this.preparing && !this.vetoPending;
-    if (!sessionId || !current()) return null;
+    if (!current()) return null;
     try {
       await this.flushAll(current);
       const document = this.documents.get(path);
       if (!current() || !document || document.readOnly || this.saves.size) return null;
       const body: EditHistoryRequest = { requestId: id(), clientId: this.clientId, sessionId,
-        controlEpoch: this.session!.controlEpoch, path, documentVersion: document.version, action };
+        controlEpoch, path, documentVersion: document.version, action };
       const result = await this.http<EditHistoryStatus>('/api/file-history', 'POST', body);
       if (!current() || result.path !== path) return null;
       // The WebSocket normally delivered the committed bytes. An HTTP response can win the race.
