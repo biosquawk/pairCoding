@@ -198,6 +198,21 @@ test('a local literal comment preserves the diagnostic from a failed model turn'
   assert.equal(calls, 1);
 });
 
+test('a provider that echoes an editor comment request produces visible feedback without a second call', async t => {
+  let calls = 0;
+  const f = fixture(t, { name: 'editor fixture', mode: 'CODEX', async decide(context) {
+    calls++;
+    return { kind: 'REPLY', text: context.editorRequest!.text };
+  } });
+  f.session.state.activeFilePath = 'main.py';
+  const source = 'a\n# Dodaj krótki komentarz wyjaśniający ten kod.\n';
+  f.adapter.savedEdit(f.studentWrite(source), 'a\n');
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' && /powtórzył polecenie/.test(event.payload.text)));
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), source);
+  assert.equal(f.events.some(event => event.type === 'COACH_STEP_EDIT'), false);
+  assert.equal(calls, 1);
+});
+
 test('TEST-025 consent off = zero provider invocations, fallback honestly OFF', async t => {
   let calls = 0;
   const f = fixture(t, { name: 'injected', decide: async () => { calls++; return { kind: 'SILENT', reason: 'test' }; } });

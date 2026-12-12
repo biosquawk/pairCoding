@@ -9,7 +9,7 @@ import { viewOffsets } from './EditorView';
 import { AppError } from './errors';
 import { buildContext, CoachContextTooLarge, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, matchesContextPattern, redactSecrets } from './coach/context';
 import type { CoachContext, EditorRequest } from './coach/context';
-import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, editorRequestMatches, requestedCommentText } from './coach/editorRequest';
+import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, editorRequestMatches, repeatsCommentRequest, requestedCommentText } from './coach/editorRequest';
 import { applyTextEdit } from './coach/edits';
 import { CoachResponseRejected, hasDirectMuteRequest } from './coach/authorization';
 import { parseCoachDecision } from './coach/schema';
@@ -493,6 +493,12 @@ export class CoachAdapter {
       if ((decision.kind !== 'REPLY' && decision.kind !== 'HINT') || !decision.text.trim())
         throw new CoachResponseRejected('EDITOR_SCOPE');
       if (decision.kind === 'HINT') this.assertHintEvidence(decision, context);
+      if (request.intent === 'COMMENT' && decision.kind === 'REPLY' && repeatsCommentRequest(request.text, decision.text)) {
+        this.replyToChat(context.locale === 'en'
+          ? 'The coach repeated the request. The original comment was preserved.'
+          : 'Trener powtórzył polecenie. Zachowano oryginalny komentarz.', pending);
+        return;
+      }
       if (request.intent === 'COMMENT' && decision.kind === 'REPLY' && writable && mayWrite) {
         const alreadyShared = Array.from(decision.text).length > 400;
         if (alreadyShared) this.deliverEditorText(decision.text, request, pending);

@@ -125,6 +125,10 @@ export function requestedCommentText(request: string): string | undefined {
   return /^([\p{L}\p{N}_-]+)[.!?]?$/u.exec(literal)?.[1];
 }
 
+export function repeatsCommentRequest(request: string, reply: string): boolean {
+  return normalizedComment(request) === normalizedComment(reply.trim().replace(/^(?:\/\/|#)\s*/, ''));
+}
+
 export function commentInsertion(source: string, request: SourceRequest, python: boolean, text: string) {
   let body = text.trim().replace(/^(?:\/\/|#)\s*/, '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
     .replace(/\\(?=u+[0-9a-f]{4})/gi, '⧵').trim();
