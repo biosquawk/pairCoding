@@ -177,6 +177,7 @@ export class CodexCoachProvider implements CoachProvider {
     return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens,
       lastUsedAtMs: saved.lastUsedAtMs, freshTurnsRemaining: saved.freshTurnsRemaining,
       context: { runId: saved.runId, projectFingerprint: saved.projectFingerprint, sprintFingerprint: saved.sprintFingerprint,
+        numberedSourceFingerprint: saved.numberedSourceFingerprint,
         sent: new Map(saved.sent.map(document => [document.path, document])),
         observed: new Map(saved.observed.map(document => [document.path, document])) } };
   }
@@ -201,6 +202,7 @@ export class CodexCoachProvider implements CoachProvider {
       lastUsedAtMs: thread.lastUsedAtMs, runId: state.runId,
       ...(state.projectFingerprint !== undefined && { projectFingerprint: state.projectFingerprint }),
       ...(state.sprintFingerprint !== undefined && { sprintFingerprint: state.sprintFingerprint }),
+      ...(state.numberedSourceFingerprint !== undefined && { numberedSourceFingerprint: state.numberedSourceFingerprint }),
       ...(thread.freshTurnsRemaining && { freshTurnsRemaining: thread.freshTurnsRemaining }),
       sent: [...state.sent.values()], observed: [...state.observed.values()] });
   }
@@ -224,7 +226,7 @@ export class CodexCoachProvider implements CoachProvider {
     const instruction = COACH_SYSTEM_PROMPT + (editor ? '' : COACH_CONVERSATION_RULES) +
       APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + OUTPUT_INSTRUCTION +
       (context.sprint || thread.context?.sprintFingerprint ? SPRINT_COACH_RULES : '') +
-      '\nWorkspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
+      '\nWorkspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
     const applicationTurnRules = coachLocaleInstruction(context.locale) + coachTurnRules(context, 'lines') +
       (context.allowedProposalKinds?.length && context.availableSnapshots?.length ? COMPACT_SNAPSHOT_INSTRUCTION : '');
     this.exerciseBusy = true;

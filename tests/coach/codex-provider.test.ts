@@ -182,7 +182,7 @@ test('resumed native stdout without a matching rollout cannot bill cumulative hi
   assert.equal(replies.length, 3);
 });
 
-test('a saved exercise resumes without resending project memory already received by its thread', async t => {
+test('a saved exercise resumes without resending project memory or numbered source already received by its thread', async t => {
   const f = await fake(t, `
     ${nativeUsageFixture}
     const resume=argv.indexOf('resume');
@@ -199,11 +199,14 @@ test('a saved exercise resumes without resending project memory already received
   project.remember('Use the paragraph already sent on the first turn.');
   const provider = () => new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000,
     undefined, undefined, scope => project.nativeSession(scope));
-  const ask = () => provider().decide({ ...context, durableProject: project.coachContext() }, new AbortController().signal);
+  const ask = () => provider().decide({ ...context, durableProject: project.coachContext(),
+    trigger: { reason: 'CHAT', messageId: 'student-1' } }, new AbortController().signal);
   await ask();
   const initial = await f.read();
   assert.equal(initial.argv.includes('resume'), false);
   assert.deepEqual(JSON.parse(initial.input).durableProject.notes, project.coachContext().notes);
+  assert.deepEqual(JSON.parse(initial.input).activeFileLines, ['1: def preview_sum(a,b):', '2:     return a-b', '3: ']);
+  assert.match(project.snapshot().exerciseThread?.checkpoint.numberedSourceFingerprint ?? '', /^[a-f0-9]{64}$/);
   const file = project.projectFile;
   project.close();
   project = DurableProjectStore.open(file);
@@ -211,6 +214,9 @@ test('a saved exercise resumes without resending project memory already received
   const resumed = await f.read();
   assert.ok(resumed.argv.includes('resume'));
   assert.equal(Object.hasOwn(JSON.parse(resumed.input), 'durableProject'), false);
+  assert.equal(Object.hasOwn(JSON.parse(resumed.input), 'activeFileLines'), false);
+  assert.equal(JSON.parse(resumed.input).activeFileLinesUnchanged, true);
+  assert.match(resumed.instructions, /activeFileLinesUnchanged.*last numbered view/);
   project.remember('A new note requires sending the changed project memory.');
   await ask();
   assert.deepEqual(JSON.parse((await f.read()).input).durableProject.notes, project.coachContext().notes);
@@ -226,6 +232,8 @@ test('a saved exercise resumes without resending project memory already received
   const legacy = await f.read();
   assert.equal(legacy.argv.includes('resume'), false);
   assert.deepEqual(JSON.parse(legacy.input).durableProject.notes, project.coachContext().notes);
+  assert.deepEqual(JSON.parse(legacy.input).activeFileLines, JSON.parse(initial.input).activeFileLines);
+  assert.equal(Object.hasOwn(JSON.parse(legacy.input), 'activeFileLinesUnchanged'), false);
 });
 
 test('a measured resume with no cached tokens prefers fresh turns across a project reopen and then tries again', async t => {

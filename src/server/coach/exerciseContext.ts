@@ -17,6 +17,7 @@ export interface ExerciseContext {
   runId: string | null;
   projectFingerprint?: string;
   sprintFingerprint?: string;
+  numberedSourceFingerprint?: string;
 }
 
 export interface ExerciseCheckpoint {
@@ -30,6 +31,7 @@ export interface ExerciseCheckpoint {
   runId: string | null;
   projectFingerprint?: string;
   sprintFingerprint?: string;
+  numberedSourceFingerprint?: string;
   freshTurnsRemaining?: number;
 }
 
@@ -48,7 +50,8 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
     (c.model === undefined || isModelId(c.model)) &&
     (c.lastUsedAtMs === undefined || validNumber(c.lastUsedAtMs)) &&
     (c.freshTurnsRemaining === undefined || validNumber(c.freshTurnsRemaining) && c.freshTurnsRemaining <= freshTurnsAfterCacheMiss) &&
-    validFingerprint(c.projectFingerprint) && validFingerprint(c.sprintFingerprint);
+    validFingerprint(c.projectFingerprint) && validFingerprint(c.sprintFingerprint) &&
+    validFingerprint(c.numberedSourceFingerprint);
 }
 
 function documentDiff(before: string, after: string) {
@@ -140,15 +143,18 @@ function addChangedObservedDocuments(targets: Map<string, Document>, observed: M
   }
 }
 
-function activeSourceView(context: Readonly<CoachContext>, active?: Document) {
+function activeSourceView(context: Readonly<CoachContext>, active?: Document, previous?: ExerciseContext) {
   // The history follow-up can only reply. Current source is still available
   // from the thread's document state or from the fresh turn's documents.
   if (!active || context.fileHistory?.preview) return undefined;
   const showLineNumbers = context.editorRequest?.intent === 'EDIT' ||
     (context.trigger?.reason === 'CHAT' && !active.readOnly && isCoachWriteAllowed(active.path, context));
-  return showLineNumbers
-    ? numberedLines(active.content, context.editorRequest?.line ?? context.view?.cursor?.line ?? 1)
-    : undefined;
+  if (!showLineNumbers) return undefined;
+  const { lines, complete } = numberedLines(active.content, context.editorRequest?.line ?? context.view?.cursor?.line ?? 1);
+  const fingerprint = createHash('sha256').update(JSON.stringify([active.path, lines])).digest('hex');
+  // An unchanged excerpt is reusable only when the thread also has this exact full source.
+  const unchanged = fingerprint === previous?.numberedSourceFingerprint && previous.sent.get(active.path)?.content === active.content;
+  return { lines: unchanged ? undefined : lines, complete, fingerprint, unchanged: unchanged || undefined };
 }
 
 function editorView(view: CoachContext['view']) {
@@ -206,7 +212,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const lastRun = run && run.runId !== previous?.runId ? projectCoachRunFacts(run, redactSecrets) : undefined;
   const failedRun = !!run && (run.status !== 'SUCCEEDED' || run.testOutcome === 'FAILED');
   const targets = selectDocuments(context, observed, active, mentionsTests || failedRun);
-  const numbered = activeSourceView(context, active);
+  const numbered = activeSourceView(context, active, previous);
   const representedPath = numbered?.complete ? active?.path : undefined;
   const memory = projectMemory(context.durableProject, previous);
   const sprint = changedSnapshot(context.sprint && projectSprintContext(context.sprint), previous?.sprintFingerprint);
@@ -214,6 +220,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     locale: context.locale ?? 'pl', request, activeFilePath: active?.path,
     durableProject: memory.snapshot,
     activeFileLines: numbered?.lines,
+    activeFileLinesUnchanged: numbered?.unchanged,
     view: editorView(context.view),
     lastRun, fileHistory: context.fileHistory,
     sprint: sprint.snapshot,
@@ -227,7 +234,8 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     })) : undefined,
   };
   const runId = includeRun ? run?.runId ?? null : previous?.runId ?? null;
-  const state = { observed, runId, projectFingerprint: memory.fingerprint, sprintFingerprint: sprint.fingerprint };
+  const state = { observed, runId, projectFingerprint: memory.fingerprint, sprintFingerprint: sprint.fingerprint,
+    numberedSourceFingerprint: numbered?.fingerprint };
   if (previous) {
     addChangedObservedDocuments(targets, observed, previous);
     const sent = new Map(previous.sent);

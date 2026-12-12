@@ -33,7 +33,7 @@ const context: CoachContext = {
   ], omittedPaths: [], messages: [], lastRun: null, previousInterventions: [],
 };
 
-test('Codex accepts only line patches for writable editor edits and refreshes the numbered file on resume', () => {
+test('Codex accepts only line patches for writable editor edits and refreshes the numbered file after a change', () => {
   const file = 'ArrayProcessorTest.java';
   const trigger = '//dodaj javadoc w tej klasie';
   const source = '\n'.repeat(7) + trigger + '\nclass ArrayProcessorTest {}\n';
@@ -54,14 +54,18 @@ test('Codex accepts only line patches for writable editor edits and refreshes th
   assert.equal(first.input.activeFileLines?.[7], '8: ' + trigger);
   assert.deepEqual((first.input as {documents?:object[]}).documents, []);
   assert.equal(first.state.sent.get(file)?.content, source);
-  assert.deepEqual(exerciseTurn(editContext, first.state).input.activeFileLines, first.input.activeFileLines);
+  const resumedEdit = exerciseTurn(editContext, first.state).input;
+  assert.equal(resumedEdit.activeFileLines, undefined);
+  assert.equal(resumedEdit.activeFileLinesUnchanged, true);
   const updated = source + '\n// updated';
   const next = exerciseTurn({ ...editContext, documents: [{ path: file, version: 2, content: updated }] }, first.state);
   assert.equal(next.input.activeFileLines?.at(-1), '11: // updated');
   assert.deepEqual((next.input as {changes?:object[]}).changes, []);
   assert.equal(next.state.sent.get(file)?.content, updated);
   const chat = { ...editContext, editorRequest: undefined, trigger: { reason: 'CHAT', messageId: null } };
-  assert.deepEqual(exerciseTurn(chat, first.state).input.activeFileLines, first.input.activeFileLines);
+  const resumedChat = exerciseTurn(chat, first.state).input;
+  assert.equal(resumedChat.activeFileLines, undefined);
+  assert.equal(resumedChat.activeFileLinesUnchanged, true);
   assert.equal(exerciseTurn({ ...chat, taskMode: 'CODE_REVIEW' }, first.state).input.activeFileLines, undefined);
   assert.equal(codexDecisionContract({ ...editContext, taskFilePath: file }).schema.oneOf
     .some(branch => branch.properties?.kind.const === 'EDIT'), false);
@@ -81,8 +85,39 @@ test('a large source is sent once with a compact numbered excerpt starting at th
   assert.ok(numberedBytes <= 4096, `Duplicated source in the numbered excerpt: ${numberedBytes} B`);
   assert.deepEqual((turn.input as {documents?:object[]}).documents, edit.documents);
   const resumed = exerciseTurn(edit, turn.state).input;
-  assert.deepEqual(resumed.activeFileLines, turn.input.activeFileLines);
+  assert.equal(resumed.activeFileLines, undefined);
+  assert.equal(resumed.activeFileLinesUnchanged, true);
   assert.deepEqual((resumed as {changes?:object[]}).changes, []);
+  const moved = exerciseTurn({ ...edit, editorRequest: { ...edit.editorRequest, line: 4001 } }, turn.state);
+  assert.ok(moved.input.activeFileLines?.includes('4001: x = 0'));
+  assert.equal(moved.input.activeFileLinesUnchanged, undefined);
+  const changedAwayFromView = [{ path, version: 2, content: 'y = 0\n' + content.slice(6) }];
+  const changed = exerciseTurn({ ...edit, documents: changedAwayFromView,
+    editorRequest: { ...edit.editorRequest, documentVersion: 2 } }, turn.state);
+  assert.deepEqual(changed.input.activeFileLines, turn.input.activeFileLines);
+  assert.equal(changed.input.activeFileLinesUnchanged, undefined);
+  assert.ok('changes' in changed.input);
+  assert.deepEqual(changed.input.changes, [{ path, version: 2, startLine: 1, deleteLines: 1, insertLines: ['y = 0'] }]);
+});
+
+test('distinct chat questions reuse identical numbered source only for the same file', () => {
+  const path = 'main.py';
+  const content = 'current_value = 1\n'.repeat(1600);
+  const documents = [{ path, content, version: 3 }, { path: 'other.py', content, version: 3 }];
+  const question = (messageId: string, text: string, activeFilePath = path): CoachContext => ({
+    ...context, documents, activeFilePath, trigger: { reason: 'CHAT', messageId },
+    messages: [{ messageId, text, author: 'STUDENT', createdAt: '2026-01-01T10:00:00Z' }],
+  });
+  const first = exerciseTurn(question('first', 'Explain this file.'));
+  assert.ok(Buffer.byteLength(JSON.stringify(first.input.activeFileLines)) > 30000);
+  const second = exerciseTurn(question('second', 'What is the next line?'), first.state);
+  assert.equal(second.input.activeFileLines?.length ?? 0, 0);
+  assert.equal(second.input.activeFileLinesUnchanged, true);
+  assert.equal(second.input.request?.text, 'What is the next line?');
+  assert.ok(Buffer.byteLength(JSON.stringify(second.input)) < 1024);
+  const third = exerciseTurn(question('third', 'Explain this other file.', 'other.py'), second.state);
+  assert.deepEqual(third.input.activeFileLines, first.input.activeFileLines);
+  assert.equal(third.input.activeFileLinesUnchanged, undefined);
 });
 
 test('history follow-up reuses the current source on resume and retains both versions on a fresh thread', () => {
