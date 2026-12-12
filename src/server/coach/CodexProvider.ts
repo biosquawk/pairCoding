@@ -109,17 +109,7 @@ function configuredExecutable(): string {
   return '';
 }
 
-function killCodexChild(child: ChildProcessWithoutNullStreams): Promise<void> {
-  const pid = child.pid;
-  if (!pid) return Promise.resolve();
-  if (process.platform !== 'win32') {
-    // The leader may have exited while descendants still hold this group's pipes.
-    try { process.kill(-pid, 'SIGKILL'); }
-    catch { child.kill('SIGKILL'); }
-    return Promise.resolve();
-  }
-  // An exited PID is no longer a safe taskkill tree root.
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+function killWindowsCodexTree(child: ChildProcessWithoutNullStreams, pid: number): Promise<void> {
   return new Promise<void>(done => {
     const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
     const killer = spawn(executable, ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
@@ -128,6 +118,20 @@ function killCodexChild(child: ChildProcessWithoutNullStreams): Promise<void> {
     killer.once('error', finish);
     killer.once('close', finish);
   });
+}
+
+function killCodexChild(child: ChildProcessWithoutNullStreams): Promise<void> {
+  const pid = child.pid;
+  if (!pid) return Promise.resolve();
+  if (process.platform === 'win32') {
+    // An exited PID is no longer a safe taskkill tree root.
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    return killWindowsCodexTree(child, pid);
+  }
+  // The leader may have exited while descendants still hold this group's pipes.
+  try { process.kill(-pid, 'SIGKILL'); }
+  catch { child.kill('SIGKILL'); }
+  return Promise.resolve();
 }
 
 /** Local account CLI auth, not API-key auth. No shell and no access to app cwd.
