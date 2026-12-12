@@ -232,6 +232,25 @@ test('REAL reconnect to another exercise preserves unsent edits only for their o
   assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), draft);
 });
 
+test('REAL delayed Open cannot publish an exercise replaced before its readback', { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const latest = path.join(path.dirname(f.root), 'latest');
+  fs.mkdirSync(latest);
+  fs.writeFileSync(path.join(latest, 'challenge.md'), '# Latest exercise\n');
+  const held = f.hold('/api/project/open');
+  const open = f.client.openProject(f.other);
+  await held.arrived.promise;
+  await f.openOnServer(latest);
+  const stale: string[] = [];
+  f.client.subscribe('state', state => {
+    if (state.durableProject?.exercisePath === latest && state.scenario.title === f.other) stale.push(state.scenario.title);
+  });
+  held.release.resolve();
+  assert.equal(await open, false);
+  await until(() => !f.client.getState().isOffline && f.client.getState().scenario.title === latest, 'current exercise after stale response');
+  assert.deepEqual(stale, []);
+});
+
 for (const dropOld of [false, true]) {
   test(`REAL close guard: delayed ${dropOld ? 'error' : 'success'} publishes nothing after disposal`, async t => {
     const f = await fixture(t), old = f.hold('/api/snapshots', dropOld), oldRead = f.client.refreshSnapshots(); await old.arrived.promise;

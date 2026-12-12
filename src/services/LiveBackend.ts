@@ -1507,7 +1507,8 @@ export class LiveBackend {
     if(this.openingProject){this.fail(Error('Trwa otwieranie folderu. Poczekaj na wynik.'));return false;}
     this.openingProject=true;
     try {
-      if(!this.state.durableProject)throw Error('DURABLE_PROJECT_REQUIRED: Create or open a project first.');
+      const durableProjectId = this.state.durableProject?.id;
+      if (!durableProjectId) throw Error('DURABLE_PROJECT_REQUIRED: Create or open a project first.');
       const problem=this.folderOpenProblem();if(problem)throw Error(problem);
       const projectId=this.project?.projectId,sessionId=this.session?.sessionId;
       const current=()=>this.project?.projectId===projectId&&this.session?.sessionId===sessionId;
@@ -1517,10 +1518,16 @@ export class LiveBackend {
       // The server owns stored settings and defaults for newly opened exercises.
       const settings: SettingsV2 = { schemaVersion:2, taskFilePath: 'challenge.md', taskMode: 'IMPLEMENTATION', reviewNotesPath: 'review.md', aiConsent: true, contextPatterns: [...DEFAULT_EXERCISE_CONTEXT_PATTERNS], runProfiles: [] };
       const project = await this.http<ProjectSnapshot>('/api/project/open', 'POST', { requestId: id(), clientId: this.clientId, rootPath, settings });
+      const metadata = await this.http<DurableProjectState>('/api/durable-project');
+      if (this.stopped) return false;
+      if (metadata.durableProject?.id !== durableProjectId || metadata.durableProject.exercisePath !== project.rootPath) {
+        this.reconnect();
+        throw Error('PROJECT_STATE_CHANGED: Ćwiczenie zmieniło się przed potwierdzeniem otwarcia.');
+      }
+      this.acceptDurableState(metadata);
       this.invalidateEditorView();
       this.selectedView = null; this.selectionRequest++;
       this.generation++; this.lastSeq = 0; this.documents.clear(); this.loadErrors.clear(); this.state.fileConflict = null; this.state.activePath = '';
-      this.acceptDurableState(await this.http<DurableProjectState>('/api/durable-project'));
       this.projectState(project); this.reconnect(); return true;
     } catch (error) { this.fail(error); return false; }
     finally {this.openingProject=false;}
