@@ -48,7 +48,7 @@ function excerpt(document: Document, limit: number): Document {
   };
 }
 
-function numberedLines(content: string, anchor: number): string[] {
+function numberedLines(content: string, anchor: number) {
   const lines = content.split('\n').map((line, index) => `${index + 1}: ${line}`);
   const index = Math.max(0, Math.min(anchor - 1, lines.length - 1));
   let start = index, end = index, remaining = CONTEXT_DOCUMENT_BYTES - 2;
@@ -62,7 +62,7 @@ function numberedLines(content: string, anchor: number): string[] {
     }
     if (end === index) break;
   }
-  return lines.slice(start, end);
+  return { lines: lines.slice(start, end), complete: start === 0 && end === lines.length };
 }
 
 export function exerciseTurn(context: Readonly<CoachContext>, previous?: ExerciseContext) {
@@ -94,11 +94,13 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const project = context.durableProject;
   const showLineNumbers = active && (context.editorRequest?.intent === 'EDIT' ||
     (context.trigger?.reason === 'CHAT' && !active.readOnly && isCoachWriteAllowed(active.path, context)));
+  const numbered = showLineNumbers ? numberedLines(active.content, context.editorRequest?.line ?? cursor?.line ?? 1) : undefined;
+  const representedPath = numbered?.complete ? active?.path : undefined;
   const turn = {
     locale: context.locale ?? 'pl', request, activeFilePath: active?.path,
     durableProject: project && { projectId: project.projectId, rules: project.rules.slice(-20), notes: project.notes.slice(-6),
       transitions: project.transitions.slice(-4), observations: project.observations.slice(-6) },
-    activeFileLines: showLineNumbers ? numberedLines(active.content, context.editorRequest?.line ?? cursor?.line ?? 1) : undefined,
+    activeFileLines: numbered?.lines,
     view: context.view ? {
       cursor: cursor ? { line: cursor.line, column: cursor.column } : null,
       selection: selection ? { startLine: selection.startLine, startColumn: selection.startColumn,
@@ -114,7 +116,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   if (!previous) {
     for (const [file, document] of targets) sent.set(file, document);
     input = {
-      taskMode: context.taskMode, workspaceFiles, documents: [...targets.values()],
+      taskMode: context.taskMode, workspaceFiles, documents: [...targets.values()].filter(document => document.path !== representedPath),
       recentChat: context.messages.filter(entry => entry.messageId !== message?.messageId).slice(-4)
         .map(({ author, text }) => ({ author, text })),
       ...turn,
@@ -123,7 +125,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     const changes: object[] = [];
     for (const [file, document] of targets) {
       const prior = sent.get(file);
-      if (!prior || prior.content !== document.content) changes.push({
+      if (file !== representedPath && (!prior || prior.content !== document.content)) changes.push({
         path: file, version: document.version, ...documentDiff(prior?.content ?? '', document.content),
       });
       sent.set(file, document);

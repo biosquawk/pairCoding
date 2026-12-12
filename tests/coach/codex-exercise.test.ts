@@ -51,7 +51,14 @@ test('Codex accepts only line patches for writable editor edits and refreshes th
   }
   const first = exerciseTurn(editContext);
   assert.equal(first.input.activeFileLines?.[7], '8: ' + trigger);
+  assert.deepEqual((first.input as {documents?:object[]}).documents, []);
+  assert.equal(first.state.sent.get(file)?.content, source);
   assert.deepEqual(exerciseTurn(editContext, first.state).input.activeFileLines, first.input.activeFileLines);
+  const updated = source + '\n// updated';
+  const next = exerciseTurn({ ...editContext, documents: [{ path: file, version: 2, content: updated }] }, first.state);
+  assert.equal(next.input.activeFileLines?.at(-1), '11: // updated');
+  assert.deepEqual((next.input as {changes?:object[]}).changes, []);
+  assert.equal(next.state.sent.get(file)?.content, updated);
   const chat = { ...editContext, editorRequest: undefined, trigger: { reason: 'CHAT', messageId: null } };
   assert.deepEqual(exerciseTurn(chat, first.state).input.activeFileLines, first.input.activeFileLines);
   assert.equal(exerciseTurn({ ...chat, taskMode: 'CODE_REVIEW' }, first.state).input.activeFileLines, undefined);
@@ -59,6 +66,16 @@ test('Codex accepts only line patches for writable editor edits and refreshes th
     .some(branch => branch.properties?.kind.const === 'EDIT'), false);
   assert.deepEqual(codexDecisionContract({ ...editContext, editorRequest: { ...editContext.editorRequest!, intent: 'COMMENT' } })
     .schema.oneOf.map(branch => branch.properties?.kind.const), ['REPLY']);
+});
+
+test('a bounded numbered view retains the raw active document when it covers only part of the source', () => {
+  const path = 'main.py';
+  const content = 'x = 0\n'.repeat(8000);
+  const edit = { ...context, documents:[{path,version:1,content}],
+    editorRequest:{intent:'EDIT' as const,path,line:1,documentVersion:1,text:'Change the variable'} };
+  const turn = exerciseTurn(edit).input;
+  assert.ok(turn.activeFileLines!.length < content.split('\n').length);
+  assert.deepEqual((turn as {documents?:object[]}).documents, edit.documents);
 });
 
 test('line patches insert and delete at document boundaries, including a UTF-16 end column', () => {

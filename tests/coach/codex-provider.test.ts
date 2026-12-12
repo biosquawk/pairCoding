@@ -187,7 +187,8 @@ test('Codex fakeCLI AbortSignal kills own process tree before scratch cleanup; n
 });
 
 test('Codex fakeCLI timeout and already-aborted input fail closed',async t=>{
-  const f=await fake(t,'setInterval(()=>{},1000);',150);
+  // The fake CLI must finish startup and record its scratch paths before it hangs.
+  const f=await fake(t,'setInterval(()=>{},1000);',1500);
   await assert.rejects(f.provider.decide(context,new AbortController().signal),{message:'COACH_CODEX_TIMEOUT'});
   const r=await f.read();await assert.rejects(fs.stat(scratchOf(r)),{code:'ENOENT'});
   const c=new AbortController();c.abort();await assert.rejects(f.provider.decide(context,c.signal),{name:'AbortError'});
@@ -361,7 +362,9 @@ test('Codex selection reaches real backend/WS consented chat via fakeCLI, not a 
   await peer.ack(peer.send('CHAT_MESSAGE',{text:'Dlaczego preview_sum odejmuje zamiast dodawać?',path:null,documentVersion:null,selection:null}));
   const reply=await peer.take(m=>m.type==='CHAT_REPLY'&&m.payload.text.includes('preview_sum'));
   assert(reply.payload.text.includes('odejmuje'));const record=await f.read();const sent=JSON.parse(record.input);
-  assert(sent.documents.some((d:any)=>d.path==='main.py'&&d.content.includes('return a-b')));
+  assert.equal(sent.activeFilePath,'main.py');
+  assert.deepEqual(sent.activeFileLines,['1: def preview_sum(a,b):','2:     return a-b','3: ']);
+  assert.equal(sent.documents.some((document:{path:string})=>document.path==='main.py'),false);
   assert.match(sent.request.text,/Dlaczego preview_sum/);assert.equal(record.env.PAIRCOACH_TOKEN,undefined);
   peer.assertProtocol();
 });
@@ -529,7 +532,7 @@ test('durable live settings path publishes READY before chat and OFF after revok
   assert.equal(state().projectSettings.aiConsent,true);
   await assert.rejects(fs.stat(f.record),{code:'ENOENT'},'SAVE must not send exercise context on its own');
   assert.equal(await live.sendChatMessage('unique synthetic consented question'),true);
-  await wait(()=>state().chatEntries.some(e=>e.sender==='COACH'&&e.message===text));
+  await until(async()=>assert.ok(state().chatEntries.some(e=>e.sender==='COACH'&&e.message===text)),5000);
   const recorded=await fs.readFile(f.record,'utf8');
   assert.match(JSON.parse(recorded).input,/unique synthetic consented question/);
 
@@ -646,7 +649,7 @@ test('plain saves skip Codex, an explicit editor question produces a bubble, and
   assert.equal(JSON.parse(await fs.readFile(projectFile,'utf8')).coachModelTier,'sol');
   await until(async()=>assert.equal(live.getState().coachModelTier,'sol'));
   assert.equal(await live.sendChatMessage('Which line indexes the collection?'),true,live.getState().connectionError??undefined);
-  await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.message,'Distinct chat answer.'));
+  await until(async()=>assert.equal(live.getState().chatEntries.at(-1)?.message,'Distinct chat answer.'),5000);
   const second=await f.read();
   assert.ok(Object.values((await savedState()).nativeSessions).includes(thread));
   assert.deepEqual(second.argv.slice(-3),['resume',thread,'-']);
@@ -656,8 +659,11 @@ test('plain saves skip Codex, an explicit editor question produces a bubble, and
   const instructions = (record: {instructions:string}) => record.instructions;
   assert.ok(instructions(first)!.length<instructions(second)!.length);
   assert.match(second.input,/Which line indexes the collection/);
-  assert.equal(JSON.parse(second.input).view.selectedText,'return');
-  assert.ok(JSON.parse(second.input).changes.some((change:{path:string})=>change.path==='other.py'));
+  const resumedInput=JSON.parse(second.input);
+  assert.equal(resumedInput.view.selectedText,'return');
+  assert.equal(resumedInput.activeFilePath,'other.py');
+  assert.deepEqual(resumedInput.activeFileLines,otherContent.split('\n').map((line,index)=>`${index+1}: ${line}`));
+  assert.equal(resumedInput.changes.some((change:{path:string})=>change.path==='other.py'),false);
 });
 
 for(const [label,decision,memory,reason] of [

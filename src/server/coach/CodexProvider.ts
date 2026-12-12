@@ -141,7 +141,7 @@ export class CodexCoachProvider implements CoachProvider {
     const instruction = COACH_SYSTEM_PROMPT + (editor ? '' : COACH_CONVERSATION_RULES) +
       APPLICATION_TURN_POLICY + OUTPUT_INSTRUCTION + (context.sprint ? SPRINT_COACH_RULES : '') +
       coachLocaleInstruction(context.locale) + coachTurnRules(context, 'lines') +
-      '\nWorkspace changes replace deleteLines at startLine with insertLines. For EDIT steps, use the numbered active file: replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
+      '\nWorkspace changes replace deleteLines at startLine with insertLines. The numbered active file may be the only copy of that file in the request. For EDIT steps, use it to replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
     this.exerciseBusy = true;
     try {
       let retriedAuth = false, retriedResume = false;
