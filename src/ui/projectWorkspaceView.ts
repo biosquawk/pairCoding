@@ -1,12 +1,18 @@
 import type {DurableProject, ProjectEditorView, ProjectWorkspace} from '../shared/durable-project';
 import type {ClientState} from '../services/liveTypes';
 
-type TabInventory = Pick<ClientState, 'transportMode' | 'durableProject' | 'isOffline' | 'workspaceVersion' | 'files' | 'activePath'>;
+type WorkspaceConnection = Pick<ClientState, 'transportMode' | 'durableProject' | 'isOffline' | 'coachSessionLifecycle'>;
+type TabInventory = WorkspaceConnection & Pick<ClientState, 'files' | 'activePath'>;
+
+export function hasWorkspaceSession(state: WorkspaceConnection): boolean {
+  // A connected exercise can start at workspace version zero.
+  return state.transportMode === 'LIVE_BACKEND' && !state.isOffline &&
+    state.coachSessionLifecycle !== undefined && !!state.durableProject?.exercisePath;
+}
 
 export function reconcileOpenTabs(previous: string[], state: TabInventory): string[] {
   // Keep the restored tabs until an authoritative exercise inventory arrives.
-  if (state.transportMode === 'LIVE_BACKEND' && state.durableProject?.exercisePath &&
-      (state.isOffline || state.workspaceVersion === 0)) return previous;
+  if (state.transportMode === 'LIVE_BACKEND' && state.durableProject?.exercisePath && !hasWorkspaceSession(state)) return previous;
 
   const filePaths = new Set(state.files.filter(file => file.kind === 'FILE').map(file => file.path));
   const tabs = previous.filter(path => filePaths.has(path));
@@ -45,16 +51,8 @@ export function snapshotWorkspaceView(openTabs: string[], path: string,
     editorViews: Object.fromEntries(Object.entries(editorViews).filter(([file]) => included.has(file)))};
 }
 
-interface WorkspaceConnection {
-  durableProject: DurableProject | null;
-  transportMode: 'MOCK_SIMULATOR' | 'LIVE_BACKEND';
-  isOffline: boolean;
-  workspaceVersion: number;
-}
-
 function writableKey(state: WorkspaceConnection): string | null {
-  if (state.transportMode !== 'LIVE_BACKEND' || state.isOffline || state.workspaceVersion <= 0) return null;
-  return state.durableProject?.exercisePath ? workspaceViewKey(state.durableProject) : null;
+  return hasWorkspaceSession(state) ? workspaceViewKey(state.durableProject) : null;
 }
 
 // Object identity fences a connection interval, even if reconnect restores the same key.

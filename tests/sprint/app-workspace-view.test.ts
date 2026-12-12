@@ -20,7 +20,8 @@ const latch = () => { let resolve!: (value: boolean) => void;
 
 test('workspace metadata queue coalesces within a scope, drops changed ownership through a fast offline round trip, and recovers from a failed write', async () => {
   const a = project('A', '/fixture/one'), b = project('A', '/fixture/two');
-  let state = {transportMode:'LIVE_BACKEND' as const, durableProject:a, isOffline:false, workspaceVersion:1};
+  let state = {transportMode:'LIVE_BACKEND' as const, durableProject:a, isOffline:false, workspaceVersion:0,
+    coachSessionLifecycle:'READY' as 'READY' | undefined};
   const sent: ProjectWorkspace[] = [];
   const first = latch(), started = latch();
   const queue = createWorkspaceViewQueue(() => state, async metadata => {
@@ -51,7 +52,7 @@ test('workspace metadata queue coalesces within a scope, drops changed ownership
   assert.ok(next);
   await assert.rejects(queue.save(next,view('fail.java')),/controlled persistence failure/);
   assert.equal(await queue.save(next,view('next.java')),true);
-  state = {...state,workspaceVersion:0};
+  state = {...state,workspaceVersion:0,coachSessionLifecycle:undefined};
   assert.equal(queue.current(workspaceViewKey(b)), null);
   assert.deepEqual(sent.map(item => item.activePath),['first.java','latest.java','fail.java','next.java']);
 });
@@ -90,7 +91,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
       activePath:'',pendingPaths:[],taskReadError:null,connectionError:null,storageError:null};
     const listeners=new Set(), writes=[];
     function publish(patch){state={...state,...patch};for(const listener of listeners)listener(state);}
-    function confirm(project){publish({durableProject:project,locale:project.locale,activePath:project.workspace.activePath,workspaceVersion:1,isOffline:false});}
+    function confirm(project){publish({durableProject:project,locale:project.locale,activePath:project.workspace.activePath,workspaceVersion:0,coachSessionLifecycle:'READY',isOffline:false});}
     let finish=null, holdNext=false, rejectNext=false, closeCalls=0, holdClose=false, finishClose=null;
     globalThis.workspaceClient={transportMode:'LIVE_BACKEND',getState:()=>state,onStateChanged:cb=>{listeners.add(cb);return()=>listeners.delete(cb);},
       openDurableProject:async path=>{if(path.endsWith('/unavailable.paircoding.json'))return false;confirm(ordinary);return true;},
@@ -102,7 +103,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
       closeDurableProject:async()=>{
         closeCalls++;
         if(holdClose){holdClose=false;return new Promise(resolve=>{finishClose=resolve;});}
-        publish({durableProject:null,workspaceVersion:0,activePath:''});return true;
+        publish({durableProject:null,workspaceVersion:0,coachSessionLifecycle:undefined,activePath:''});return true;
       },
       sendWindowState:()=>{},getEditorLanguageBinding:()=>null,getReportHistoryScope:()=>null,
       readSprint:async()=>({pack,sprint:state.durableProject.sprint}),

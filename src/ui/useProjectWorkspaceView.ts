@@ -1,7 +1,7 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {DurableProject, ProjectEditorView, ProjectWorkspace} from '../shared/durable-project';
 import type {ClientState} from '../services/liveTypes';
-import {createWorkspaceViewQueue, restoreWorkspaceView, snapshotWorkspaceView, workspaceViewKey} from './projectWorkspaceView';
+import {createWorkspaceViewQueue, hasWorkspaceSession, restoreWorkspaceView, snapshotWorkspaceView, workspaceViewKey} from './projectWorkspaceView';
 
 const VIEW_SAVE_MS = 180;
 type Timer = ReturnType<typeof globalThis.setTimeout>;
@@ -25,7 +25,7 @@ export function useProjectWorkspaceView(client: ViewPort, state: ClientState, pr
   const [queue] = useState(() => createWorkspaceViewQueue(() => client.getState(), view => client.saveProjectWorkspace(view)));
   const isLive = state.transportMode === 'LIVE_BACKEND';
   const key = workspaceViewKey(state.durableProject);
-  const hasSnapshot = state.workspaceVersion > 0 && !state.isOffline;
+  const hasSnapshot = hasWorkspaceSession(state);
 
   useLayoutEffect(() => {
     if (!isLive || latestRestore.current?.key === key) return;
