@@ -10,7 +10,7 @@ const expect=baseExpect.configure({timeout:10000});
 import {readLearningPack} from '../../src/server/sprint/LearningPack';
 import {MockBackendSimulator} from '../../src/services/simulator';
 
-test('SprintPanel takes title/default topic from Java or REST pack; Start sends the real topic', {timeout:60_000},async t=>{
+test('SprintPanel uses Java and REST pack defaults and only displays current-version passes', {timeout:60_000},async t=>{
   await fs.mkdir('target',{recursive:true});
   const dir=await fs.mkdtemp(path.resolve('target/pack-panel-'));
   t.after(()=>fs.rm(dir,{recursive:true,force:true}));
@@ -19,12 +19,24 @@ test('SprintPanel takes title/default topic from Java or REST pack; Start sends 
     import React from 'react';
     import {createRoot} from 'react-dom/client';
     import {SprintPanel} from './src/components/SprintPanel';
-    const packs=${JSON.stringify(packs)},state=${JSON.stringify(new MockBackendSimulator().getFullState())};
-    const actions=[];let index=0;
-    const client={readSprint:async()=>({pack:packs[index],sprint:null,currentVersion:null}),
+    const packs=${JSON.stringify(packs)};let state=${JSON.stringify(new MockBackendSimulator().getFullState())};
+    const actions=[];let index=0,completedSprint=null,reads=0;
+    const client={readSprint:async()=>{reads++;return {pack:packs[index],sprint:completedSprint,currentVersion:completedSprint?1:null};},
       sprintAction:async(kind,extra)=>{actions.push({kind,...extra});return {pack:packs[index],sprint:null,currentVersion:null};}};
     const root=createRoot(document.getElementById('root'));
-    globalThis.fixture={actions,render:i=>{index=i;root.render(React.createElement(SprintPanel,{key:i,client,state}));}};
+    const render=key=>root.render(React.createElement(SprintPanel,{key,client,state}));
+    globalThis.fixture={actions,reads:()=>reads,render:i=>{index=i;render(i);},
+      showPassed:()=>{
+        const pack=packs[index];
+        completedSprint={sprintId:'ui-sprint',packId:pack.id,packVersion:pack.version,topics:['http'],
+          startLevel:1,budgetMinutes:45,elapsedMs:0,status:'ACTIVE',activeAttemptId:'attempt',requests:[],
+          attempts:[{attemptId:'attempt',taskId:'get-item',sessionId:'session',startedAt:'2026-12-12T12:00:00Z',
+            outcome:'IN_PROGRESS',runs:[{runId:'passed',inputVersion:1,outcome:'PASSED',testCount:2}],help:false,selfAssessment:null}],
+          recommendation:{taskId:'create-item',reason:'PASSED_NEXT'}};
+        state={...state,workspaceVersion:1};render('results');
+      },
+      edit:()=>{state={...state,workspaceVersion:2};render('results');},
+    };
   `,resolveDir:process.cwd()},outfile:path.join(dir,'panel.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"production"'}});
   await fs.writeFile(path.join(dir,'index.html'),'<!doctype html><div id="root"></div><script src="panel.js"></script>');
@@ -49,5 +61,13 @@ test('SprintPanel takes title/default topic from Java or REST pack; Start sends 
     const sent=await page.evaluate(()=>(window as any).fixture.actions.at(-1));
     assert.equal(sent.kind,'start');assert.deepEqual(sent.topics,[pack.topics[0].id]);
   }
+  await page.evaluate(()=>(window as any).fixture.showPassed());
+  const recentPass=page.getByText('Świeże PASSED — następne zadanie',{exact:true});
+  await expect(recentPass).toBeVisible();
+  const reads=await page.evaluate(()=>(window as any).fixture.reads());
+  await page.evaluate(()=>(window as any).fixture.edit());
+  await expect(recentPass).toHaveCount(0);
+  await expect(page.getByText('Dobór z wybranych tematów',{exact:true})).toBeVisible();
+  assert.equal(await page.evaluate(()=>(window as any).fixture.reads()),reads,'editing does not fetch another sprint');
   assert.deepEqual(errors,[]);
 });

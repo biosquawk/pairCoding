@@ -1,7 +1,7 @@
-import {useEffect,useState,useRef} from 'react';
+import {useEffect,useMemo,useState,useRef} from 'react';
 import type {PairCoachClient} from '../services/PairCoachClient';
 import type {ClientState} from '../services/liveTypes';
-import {currentAttempt,hasCurrentSprintPass,type SprintView,type SprintAction} from '../shared/sprint';
+import {currentAttempt,hasCurrentSprintPass,selectTask,type SprintView,type SprintAction} from '../shared/sprint';
 /** Presentation cache only; the leased durable backend owns attempts and transitions. */
 export function SprintPanel({client,state}:{client:PairCoachClient;state:ClientState}) {
   const en=state.locale==='en',text=(pl:string,english:string)=>en?english:pl;
@@ -16,6 +16,12 @@ export function SprintPanel({client,state}:{client:PairCoachClient;state:ClientS
     return ()=>{current=false;};
   },[client,state.durableProject?.exercisePath,state.durableProject?.sprint,state.activeRun?.runId]);
   const s=view?.sprint,a=s?currentAttempt(s):undefined,task=view?.pack.tasks.find(t=>t.id===a?.taskId);
+  const recommendation=useMemo(()=>{
+    const sprint=view?.sprint;
+    if(sprint?.status!=='ACTIVE' || view?.currentVersion==null || state.workspaceVersion<=view.currentVersion ||
+      sprint.recommendation.taskId===null)return sprint?.recommendation;
+    return selectTask(view.pack,sprint,'next',state.workspaceVersion);
+  },[view,state.workspaceVersion]);
   const action=async(kind:SprintAction,extra:object={})=>{
     if(pending.current)return;
     pending.current=true;setBusy(true);setError('');
@@ -44,7 +50,7 @@ export function SprintPanel({client,state}:{client:PairCoachClient;state:ClientS
     </>:<>
       <strong>{task?.title}</strong>
       <p>{view.pack.topics.find(t=>t.id===task?.topicId)?.title} · {text('trudność','difficulty')} {task?.difficulty}/5 · {Math.max(0,Math.ceil(s.budgetMinutes-elapsed/60000))} min</p>
-      <p>{why[s.recommendation.reason]??s.recommendation.reason}</p>
+      {recommendation&&<p>{why[recommendation.reason]??recommendation.reason}</p>}
       <p>{text('Rozwiązane','Test-confirmed')}: {s.attempts.filter(x=>x.outcome==='TESTED').length} · {text('z pomocą','with help')}: {s.attempts.filter(x=>x.outcome==='ASSISTED').length} · {text('pominięte','skipped')}: {s.attempts.filter(x=>x.outcome==='DECLARED_SKIP').length} · {text('do powtórki','review')}: {s.attempts.filter(x=>x.outcome==='REVIEW').length}</p>
       {s.budgetMinutes*60000<=elapsed&&s.status==='ACTIVE'&&<p>{text('Podsumowanie: użyj Zakończ, lub','Summary: use Finish, or')} <button disabled={busy||s.budgetMinutes>=1440} onClick={()=>void action('extend',{budgetMinutes:Math.min(1440,s.budgetMinutes+15)})}>{text('Kontynuuj +15 min','Continue +15 min')}</button></p>}
       {s.status==='SUSPENDED'?<button disabled={busy} onClick={()=>void action('resume')}>{text('Wznów sprint','Resume sprint')}</button>:s.status==='FINISHED'?<button onClick={()=>setStartNew(true)}>{text('Nowy sprint','New sprint')}</button>:<>
