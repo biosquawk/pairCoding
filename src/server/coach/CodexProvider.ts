@@ -241,6 +241,7 @@ export class CodexCoachProvider implements CoachProvider {
     let auditCode: string | undefined;
     let exitCode: number | null = null;
     let processStarted: number | undefined;
+    let requestStarted = false;
     try {
       native?.enter?.();entered=true;
       const details = { provider: 'CODEX' as const, model: route.model, reason };
@@ -280,7 +281,6 @@ export class CodexCoachProvider implements CoachProvider {
         let threadId: string | undefined;
         let diagnostic: CoachFailureCode | undefined, stderrTail = '';
         let stdoutUsage: NativeUsage | undefined;
-        let requestStarted = false;
         const dispatched = () => {
           if (requestStarted) return;
           requestStarted = true;
@@ -440,6 +440,10 @@ export class CodexCoachProvider implements CoachProvider {
       // attempt and detaches retained pipes. This is not Windows Job Object containment.
       try {
         try { audit?.close(exitCode, processStarted === undefined ? null : Math.round(performance.now() - processStarted), auditCode); }
+        catch {
+          // A failed journal status write must preserve an earlier provider error.
+          if (auditCode === undefined) throw new CodexFailure('COACH_CODEX_AUDIT_FAILED', exitCode, false, requestStarted);
+        }
         finally { await credentialHome?.close(); }
       } finally {
         try {await fs.rm(scratch,{recursive:true,force:true});} finally {if(entered)native?.leave?.();}

@@ -426,6 +426,35 @@ for (const stage of ['start receipt', 'completion receipt']) test(`an audit writ
   }
 });
 
+for (const providerResult of ['valid reply', 'auth failure'] as const) {
+  test(`an audit close error reports the correct cause after a ${providerResult}`, async t => {
+    const f = await fake(t, `
+      const path=require('node:path');
+      const root=path.join(path.dirname(record),'codex-calls');
+      const name=fs.readdirSync(root).find(name=>/^\\d+-/.test(name));
+      const status=path.join(root,name,'status.json');
+      fs.renameSync(status,status+'.original');
+      fs.mkdirSync(status);
+      emit({type:'thread.started',thread_id:'synthetic'});
+      if (${JSON.stringify(providerResult)}==='auth failure') {
+        emit({type:'error',message:'Unauthorized status:401'});
+      } else {
+        emit({type:'turn.started'});
+        emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'Local fixture reply.'}})}});
+        emit({type:'turn.completed',usage:{input_tokens:100,cached_input_tokens:60,output_tokens:5}});
+      }
+    `);
+    const published: string[] = [];
+    const budget = new ModelBudget(call=>published.push(call.status),()=> '00000000-0000-4000-8000-000000000001',f.base);
+    const provider = new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget);
+    const auth = providerResult === 'auth failure';
+    await assert.rejects(provider.decide(context, new AbortController().signal), error =>
+      error instanceof CodexFailure && error.diagnostic.code === (auth ? 'COACH_CODEX_AUTH_REQUIRED' : 'COACH_CODEX_AUDIT_FAILED') &&
+      error.requestStarted === !auth);
+    assert.deepEqual(published, auth ? [] : ['PENDING', 'MEASURED']);
+  });
+}
+
 test('chat and editor share a managed Codex home and thread across tab switches, then rotate',async t=>{
   const f=await fake(t,[
     nativeUsageFixture,
