@@ -219,6 +219,17 @@ function recentCoachEdits(context: Readonly<CoachContext>, observed: Map<string,
   return entries.length ? entries : undefined;
 }
 
+function historyProjection(history: CoachContext['fileHistory'], document: Document | undefined) {
+  const preview = history?.preview;
+  if (!preview || preview.truncated || !document || document.path !== history.path || document.version !== history.documentVersion)
+    return history;
+  const delta = {
+    ...preview, content: undefined, currentToPrevious: documentDiff(document.content, preview.content),
+  };
+  if (Buffer.byteLength(JSON.stringify(delta)) >= Buffer.byteLength(JSON.stringify(preview))) return history;
+  return { ...history, preview: delta };
+}
+
 export function exerciseTurn(context: Readonly<CoachContext>, previous?: ExerciseContext) {
   const observed = new Map(context.documents.map(document => [document.path, document]));
   const active = observed.get(context.editorRequest?.path ?? context.activeFilePath ?? '');
@@ -243,7 +254,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     activeFileLinesUnchanged: numbered?.unchanged,
     view: editorView(context.view),
     ...(includeRun && runProjection(run, context.workspaceVersion, previous?.runId)),
-    fileHistory: context.fileHistory,
+    fileHistory: historyProjection(context.fileHistory, active),
     recentCoachEdits: recentCoachEdits(context, observed),
     sprint: sprint.snapshot,
     evidence: context.allowedEvidenceIds?.flatMap((id, index) =>

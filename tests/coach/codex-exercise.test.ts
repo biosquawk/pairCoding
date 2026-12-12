@@ -158,6 +158,38 @@ test('history follow-up reuses the current source on resume and retains both ver
   assert.doesNotMatch(coachTurnRules(history), /HISTORY_READ|HISTORY_APPLY/);
 });
 
+test('a history preview sends a lossless short delta when the two file versions mostly match', () => {
+  const path = 'main.py';
+  const lines = Array.from({length:850},(_,index) => `row_${index} = ${index}`);
+  const current = lines.join('\n') + '\n';
+  const historical = current.replace('row_420 = 420\n','row_420 = 1\n');
+  const chat: CoachContext = {
+    ...context, documents:[{path,version:2,content:current}],
+    fileHistory:{path,documentVersion:2,undo:1,redo:0},
+    trigger:{reason:'CHAT',messageId:null},
+  };
+  const history: CoachContext = {...chat,fileHistory:{...chat.fileHistory!,
+    preview:{action:'UNDO',steps:1,content:historical,truncated:false}}};
+  const first = exerciseTurn(chat);
+  for (const previous of [undefined,first.state]) {
+    const turn = exerciseTurn(history,previous);
+    const preview = turn.input.fileHistory?.preview;
+    assert.ok(preview && 'currentToPrevious' in preview);
+    assert.equal(preview.content,undefined);
+    assert.deepEqual(preview.currentToPrevious,{startLine:421,deleteLines:1,insertLines:['row_420 = 1']});
+    const reconstructed = current.split('\n');
+    const delta = preview.currentToPrevious;
+    reconstructed.splice(delta.startLine-1,delta.deleteLines,...delta.insertLines);
+    assert.equal(reconstructed.join('\n'),historical);
+    assert.ok(Buffer.byteLength(JSON.stringify(preview)) < Buffer.byteLength(historical)/20);
+    assert.equal(turn.state.sent.get(path)?.content,current);
+  }
+  const truncated = exerciseTurn({...history,fileHistory:{...history.fileHistory!,
+    preview:{...history.fileHistory!.preview!,truncated:true}}});
+  assert.equal(truncated.input.fileHistory?.preview?.content,historical);
+  assert.match(coachTurnRules(history,'lines'),/currentToPrevious/);
+});
+
 test('identical compact schemas still bind hints to the evidence of each turn', () => {
   const decision = { kind: 'HINT', text: 'Consider the previous result.', evidenceIndices: [0] };
   const first = codexDecisionContract({ ...context, allowedEvidenceIds: ['first'] });
