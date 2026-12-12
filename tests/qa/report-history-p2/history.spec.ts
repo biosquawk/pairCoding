@@ -1,6 +1,6 @@
 // Short developer integration proof, NOT final campaign/native/model acceptance.
 // Real production HTTP/WS/FS/report persistence + built React. Only generated text
-// is a deterministic provider boundary; no forged history responses or model API.
+// is a deterministic provider boundary. Two injected HTTP failures exercise retries.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,9 +11,14 @@ import { fileURLToPath } from 'node:url';
 
 test('history A survives B and another restart, stays read-only, current report is separate', async ({ page, browser }, info) => {
   const base = fs.mkdtempSync(path.resolve('artifacts/report-history-p2-fixture-'));
-  const rootPath = path.join(base, 'project'), dataDir = path.join(base, 'data');
+  const rootPath = path.join(base, 'project');
   fs.mkdirSync(rootPath); fs.writeFileSync(path.join(rootPath, 'main.py'), 'value = 1\n');
   fs.writeFileSync(path.join(rootPath, 'challenge.md'), '# History proof\n');
+  fs.mkdirSync(path.join(rootPath, '.paircoach'));
+  fs.writeFileSync(path.join(rootPath, '.paircoach', 'settings.json'), JSON.stringify({
+    schemaVersion: 2, taskFilePath: 'challenge.md', taskMode: 'IMPLEMENTATION', reviewNotesPath: 'review.md',
+    aiConsent: true, contextPatterns: ['**/*.py', '**/*.md'], runProfiles: [],
+  }));
   const token = `history-test-${randomUUID()}`;
   let child: ChildProcess | undefined, url = '', sessionId = '', stderr = '';
   const starts: { port: number; sessionId: string; pid: number }[] = [];
@@ -28,7 +33,7 @@ test('history A survives B and another restart, stays read-only, current report 
     method: r.method(), path: new URL(r.url()).pathname, authorized: r.headers().authorization === `Bearer ${token}` }); });
   async function open() {
     let ready: { port: number; sessionId: string; pid: number } | undefined;
-    child = fork(fileURLToPath(new URL('./server.ts', import.meta.url)), [rootPath, dataDir, token],
+    child = fork(fileURLToPath(new URL('./server.ts', import.meta.url)), [rootPath, token],
       { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true });
     child.stderr!.on('data', b => { stderr += b; });
     child.on('message', (m: any) => { if (m.ready) ready = m.ready; });
@@ -63,6 +68,29 @@ test('history A survives B and another restart, stays read-only, current report 
     await expect(page.getByRole('heading', { name: 'Poprzedni raport — tylko odczyt', exact: true })).toBeVisible();
     await expect(reportBody().getByRole('heading', { name: `Saved report ${sessionA}`, exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Ponów generowanie raportu', exact: true })).toHaveCount(0);
+    const refreshReport = () => reportBody().getByRole('button', { name: 'Odśwież raport', exact: true }).click();
+    const failNext = (pathname: string, code: string) => page.route(candidate => candidate.pathname === pathname,
+      route => route.fulfill({ status: 503, json: { code, message: 'Temporary test failure.' } }), { times: 1 });
+    const readError = reportBody().getByRole('alert').filter({ hasText: 'TEMP_REPORT_READ' });
+    const listError = reportBody().getByRole('alert').filter({ hasText: 'TEMP_REPORT_LIST' });
+    await failNext('/api/session/report', 'TEMP_REPORT_READ');
+    await refreshReport();
+    await expect(readError).toBeVisible();
+    await list();
+    await expect(page.getByRole('button', { name: 'Odśwież listę', exact: true })).toBeEnabled();
+    await expect(readError).toBeVisible();
+    await refreshReport();
+    await expect(readError).toHaveCount(0);
+    await expect(reportBody().getByRole('heading', { name: `Saved report ${sessionA}`, exact: true })).toBeVisible();
+
+    await failNext('/api/session/reports', 'TEMP_REPORT_LIST');
+    await list();
+    await expect(listError).toBeVisible();
+    await refreshReport();
+    await expect(reportBody().getByRole('heading', { name: `Saved report ${sessionA}`, exact: true })).toBeVisible();
+    await expect(listError).toBeVisible();
+    await list();
+    await expect(listError).toHaveCount(0);
     expect(sessionId).toBe(sessionB); const current = await (await page.request.get(`${url}/api/session`, { headers: { Authorization: `Bearer ${token}` } })).json();
     expect(current.sessionId).toBe(sessionB); expect(current.lifecycle).not.toBe('FINISHED');
     await page.screenshot({ path: info.outputPath('historical-desktop.png') });

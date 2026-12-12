@@ -21,10 +21,11 @@ export function ReportHistory({ source, scope, currentReport, onRetryCurrent }: 
   const [reports, setReports] = useState<ReportSummary[]>([]);
   const [listed, setListed] = useState(false);
   const [listing, setListing] = useState(false);
+  const [listError, setListError] = useState('');
   const [selected, setSelected] = useState('');
   const [historical, setHistorical] = useState<SessionReport | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [readError, setReadError] = useState('');
   const listRequest = useRef(0), readRequest = useRef(0);
   // Parent keys this component by project/session/connection generation. No old
   // response may update the new instance, even if its request completes late.
@@ -32,22 +33,22 @@ export function ReportHistory({ source, scope, currentReport, onRetryCurrent }: 
   const refresh = async () => {
     if (!source || !scope) return;
     const request = ++listRequest.current;
-    setListing(true); setError('');
+    setListing(true); setListError('');
     try {
       const result = await source.listReports();
       if (request !== listRequest.current) return;
       setReports(result); setListed(true);
-    } catch (e) { if (request === listRequest.current) setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { if (request === listRequest.current) setListError(e instanceof Error ? e.message : String(e)); }
     finally { if (request === listRequest.current) setListing(false); }
   };
   const select = async (sessionId: string) => {
     const request = ++readRequest.current;
-    setSelected(sessionId); setHistorical(null); setError(''); setLoading(!!sessionId);
+    setSelected(sessionId); setHistorical(null); setReadError(''); setLoading(!!sessionId);
     if (!sessionId || !source) return;
     try {
       const report = await source.readReport(sessionId);
       if (request === readRequest.current) setHistorical(report);
-    } catch (e) { if (request === readRequest.current) setError(e instanceof Error ? e.message : String(e)); }
+    } catch (e) { if (request === readRequest.current) setReadError(e instanceof Error ? e.message : String(e)); }
     finally { if (request === readRequest.current) setLoading(false); }
   };
   return <section aria-label={t("Raporty sesji")} className="min-w-0 [overflow-wrap:anywhere]">
@@ -71,10 +72,11 @@ export function ReportHistory({ source, scope, currentReport, onRetryCurrent }: 
       {!scope && <p role="status">{t("Połącz z projektem, aby odczytać poprzednie raporty.")}</p>}
       {listed && !reports.length && <p role="status">{t("Brak zapisanych raportów w tym projekcie.")}</p>}
       {!listed && scope && <p>{t("Wybierz „Odśwież listę”, aby znaleźć zapisane raporty tego projektu.")}</p>}
+      {listError && <p role="alert" className="text-rose-300 break-words">{t("Nie udało się odczytać listy raportów.")} {problemText(listError)}</p>}
     </div>}
     <h2 className="text-sm font-semibold mb-3">{selected ? t("Poprzedni raport — tylko odczyt") : t("Bieżący raport")}</h2>
     {selected && <p className="text-xs text-zinc-400 mb-3 break-all">{t("Sesja:")}{' '}{selected}{t(". Nie zmienia raportu bieżącej sesji. Aby sprawdzić nowszy stan, wybierz raport ponownie.")}</p>}
-    {error && <p role="alert" className="text-xs text-rose-300 mb-3 break-words">{t("Nie można odczytać historii:")}{' '}{problemText(error)}</p>}
+    {readError && <p role="alert" className="text-xs text-rose-300 mb-3 break-words">{t("Nie udało się odczytać wybranego raportu.")} {problemText(readError)}</p>}
     {loading ? <p role="status">{t("Ładowanie raportu…")}</p> : selected
       ? historical && <ReportContent report={historical} />
       : <ReportContent report={currentReport} onRetry={onRetryCurrent} />}
