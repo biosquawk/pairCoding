@@ -23,7 +23,10 @@ test('fresh and resumed turns carry their own locale even after switching files'
  const context:any={workspaceVersion:1,controlEpoch:1,taskMode:'IMPLEMENTATION',taskFilePath:'t',documents,omittedPaths:[],messages:[],lastRun:null};
  const provider=new CodexCoachProvider('',1000,config);
  const capture:any[]=[];
- (provider as any).invoke=async (...args:any[])=>{capture.push(args);args[10]?.();};
+ (provider as any).invoke=async (...args:any[])=>{
+  capture.push(args);
+  args[10]?.(100); // Successful measured turn may be resumed.
+ };
  for(const [locale,activeFilePath] of [['pl','a'],['en','b'],['pl','a']] as const)
   await provider.decide({...context,locale,activeFilePath},new AbortController().signal);
  const requests=capture.map(args=>JSON.parse(args[0]));
