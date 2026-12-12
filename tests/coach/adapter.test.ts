@@ -348,6 +348,26 @@ test('a chat edit request keeps its preview when workspace reads become busy', a
   } finally { release(); await held; }
 });
 
+test('a clock correction between edit steps does not revoke a current coach plan', async t => {
+  const f = fixture(t, { name: 'clock correction', mode: 'CODEX', async decide(context) { return plan(context); } });
+  f.controls.autoRender = false;
+  f.session.state.activeFilePath = 'main.py';
+  f.adapter.trigger('CHAT', chat('clock-correction', 'Popraw tę metodę.'));
+  const steps = () => f.events.filter(event => event.type === 'COACH_STEP_EDIT');
+  await until(() => steps().length === 1);
+  const first = steps()[0].payload;
+
+  const realNow = Date.now;
+  t.mock.method(Date, 'now', () => realNow() + 60_000);
+  f.adapter.stepRendered({ stepId: first.stepId, interventionId: first.interventionId, documentVersion: first.version });
+  await until(() => steps().length === 2 || f.events.some(event => event.type === 'ERROR'));
+  assert.equal(steps().length, 2);
+  const second = steps()[1].payload;
+  f.adapter.stepRendered({ stepId: second.stepId, interventionId: second.interventionId, documentVersion: second.version });
+  await until(() => f.session.state.writeOwner === 'STUDENT');
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'xxa\n');
+});
+
 test('a single save with identical requests writes at the selected committed comment', async t => {
   const lines: number[] = [];
   const suggestion = 'Zapisuje wynik ostatniego kroku.';

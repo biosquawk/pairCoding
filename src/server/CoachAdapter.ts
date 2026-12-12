@@ -841,13 +841,14 @@ export class CoachAdapter {
     this.owned = { id, epoch, explicitEditor };
     const lease = session.leaseClientId;
     if (!lease) throw new Error('LEASE_MISSING');
-    const deadline = Date.now() + 10000;
-    const cutoff = setTimeout(() => this.abort(), 10000);
+    const controlTimeoutMs = 10_000;
+    const deadline = performance.now() + controlTimeoutMs;
+    const cutoff = setTimeout(() => this.abort(), controlTimeoutMs);
     try {
       for (const step of plan.steps) {
         signal.throwIfAborted();
         const state = session.getSession();
-        if (Date.now() >= deadline || state.controlEpoch !== epoch || state.interventionId !== id ||
+        if (performance.now() >= deadline || state.controlEpoch !== epoch || state.interventionId !== id ||
           state.writeOwner !== 'COACH' || !session.canCoachWrite(plan.path) ||
           (request && state.activeFilePath !== request.path) ||
           session.leaseClientId !== lease || !isCoachWriteAllowed(plan.path, workspace.settings)) throw new Error('CONTROL_REVOKED');
@@ -857,7 +858,8 @@ export class CoachAdapter {
         document = gate.write({ clientId: lease, sessionId: state.sessionId, controlEpoch: epoch, actor: 'COACH',
           path: plan.path, baseVersion, content });
         const stepId = randomUUID();
-        const rendered = this.waitRendered(stepId, id, document.version, Math.min(2000, Math.max(1, deadline - Date.now())), signal);
+        const remaining = Math.ceil(deadline - performance.now());
+        const rendered = this.waitRendered(stepId, id, document.version, Math.min(2000, Math.max(1, remaining)), signal);
         emit('COACH_STEP_EDIT', { stepId, interventionId: id, controlEpoch: epoch, path: plan.path,
           baseVersion, version: document.version, workspaceVersion: workspace.workspaceVersion,
           range: step.range, textBlock: step.textBlock.replace(/\r\n?/g, '\n'), contentHash: document.contentHash });
