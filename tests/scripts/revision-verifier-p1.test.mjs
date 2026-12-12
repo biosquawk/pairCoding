@@ -62,6 +62,16 @@ test('actual Git root/HEAD -> verified exact disposable bytes and retained ident
   assert.equal(fs.existsSync(path.join(r.dest, 'node_modules')), false);
 });
 
+for (const mode of ['Git checkout', 'trusted archive']) test(`${mode} rejects case aliases in parent directories before copying`, t => {
+  const f = fixture(t);
+  write(f.source, 'src/Views/a.ts', '// upper\n');
+  write(f.source, 'src/views/b.ts', '// lower\n');
+  f.revision = f.commit();
+  const trust = mode === 'trusted archive' ? archiveMode(f) : undefined;
+  const result = run(f, { trust, expected: 1 });
+  assert.match(result.stderr, /DUPLICATE_OR_DISALLOWED_PATH/);
+});
+
 test('wrong SHA rejected before copy/install/test, actual HEAD retained, lifecycle not run', t => {
   const f = fixture(t), sentinel = path.join(f.base, 'INSTALL_OR_TEST_RAN');
   const pkg = JSON.parse(fs.readFileSync(path.join(f.source, 'package.json')));

@@ -208,6 +208,21 @@ function commandClosure(pkg, paths) {
   return commands;
 }
 const scriptPath = fileURLToPath(import.meta.url);
+function reserveWindowsPath(name, paths) {
+  const file = name.toLowerCase();
+  if (paths.has(file)) return false;
+  paths.set(file, name);
+  for (let parent = path.posix.dirname(name); parent !== '.'; parent = path.posix.dirname(parent)) {
+    const key = parent.toLowerCase();
+    const directory = parent + '/';
+    const existing = paths.get(key);
+    if (existing === directory) break;
+    if (existing !== undefined) return false;
+    paths.set(key, directory);
+  }
+  return true;
+}
+
 export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
   if (args.length === 1 && args[0] === '--help') return help;
   let commit, output, mode;
@@ -233,16 +248,15 @@ export function runPackageWindows(args, directory = path.dirname(scriptPath)) {
     return { mode:match[1], type:match[2], oid:match[3], bytes:Number(match[4]), path:match[5] };
   });
   const selected = entries.filter(e => allowed(e.path)).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  const portablePaths = new Set();
+  const portablePaths = new Map();
   for (const e of selected) {
-    const folded = e.path.toLowerCase();
     if (!['100644', '100755'].includes(e.mode) || e.type !== 'blob' || !Number.isSafeInteger(e.bytes) ||
         !/^[A-Za-z0-9._/-]+$/.test(e.path) ||
-        e.path.length > 240 || portablePaths.has(folded) ||
-        e.path.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(p))) {
+        e.path.length > 240 ||
+        e.path.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(p)) ||
+        !reserveWindowsPath(e.path, portablePaths)) {
       throw new Error('Niedozwolony typ/ścieżka w allowlist (np. symlink/submodule/alias Windows).');
     }
-    portablePaths.add(folded);
   }
   const paths = new Set(selected.map(e => e.path));
   for (const name of sourceRequired) {

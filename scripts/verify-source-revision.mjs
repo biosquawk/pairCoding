@@ -113,14 +113,27 @@ function eolOnly(bytes) {
   try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return bytes; }
   return bytes.filter((b, i) => b !== 13 || bytes[i + 1] !== 10);
 }
+function reserveWindowsPath(name, paths) {
+  const file = name.toLowerCase();
+  if (paths.has(file)) return false;
+  paths.set(file, name);
+  for (let parent = path.posix.dirname(name); parent !== '.'; parent = path.posix.dirname(parent)) {
+    const key = parent.toLowerCase();
+    const directory = parent + '/';
+    const existing = paths.get(key);
+    if (existing === directory) break;
+    if (existing !== undefined) return false;
+    paths.set(key, directory);
+  }
+  return true;
+}
+
 function validateSet(files) {
   if (!Array.isArray(files) || files.length > 20000) fail('INVALID_MANIFEST_FILES');
-  const seen = new Set();
+  const portablePaths = new Map();
   for (const file of files) {
     safeName(file.path);
-    const key = file.path.toLowerCase();
-    if (!allowedSource(file.path) || seen.has(key)) fail('DUPLICATE_OR_DISALLOWED_PATH');
-    seen.add(key);
+    if (!allowedSource(file.path) || !reserveWindowsPath(file.path, portablePaths)) fail('DUPLICATE_OR_DISALLOWED_PATH');
     if (!Number.isSafeInteger(file.bytes) || file.bytes < 0 || !hashSHA.test(file.sha256 ?? '')) fail('INVALID_FILE_IDENTITY');
   }
   for (const name of requiredFiles) if (!files.some(f => f.path === name)) fail('MISSING_REQUIRED_FILE');

@@ -118,6 +118,8 @@ for (const [name, mutate] of [
   ['missing tsx dependency', f => { const p = path.join(f.root, 'package.json'), pkg = JSON.parse(fs.readFileSync(p)); delete pkg.devDependencies.tsx; fs.writeFileSync(p, JSON.stringify(pkg)); }],
   ['Windows device path', f => write(f.root, 'src/CON.ts', '// invalid Windows path\n')],
   ['Windows case alias', f => { write(f.root, 'src/alias.ts', '// lowercase\n'); write(f.root, 'src/ALIAS.ts', '// uppercase\n'); }],
+  ['Windows directory case alias', f => { write(f.root, 'src/Views/a.ts', '// upper\n'); write(f.root, 'src/views/b.ts', '// lower\n'); }],
+  ['Windows file and directory case alias', f => { write(f.root, 'src/Views.ts', '// file\n'); write(f.root, 'src/views.ts/b.ts', '// directory\n'); }],
   ['symlink source', f => fs.symlinkSync('server/index.ts', path.join(f.root, 'src/link.ts'))],
   ['export-ignore strips helper', f => write(f.root, '.gitattributes', 'scripts/verify-source-revision.mjs export-ignore\n')],
   ['export-subst changes bytes', f => { write(f.root, '.gitattributes', 'README.md export-subst\n'); fs.appendFileSync(path.join(f.root, 'README.md'), '\n$Format:%H$\n'); }],
