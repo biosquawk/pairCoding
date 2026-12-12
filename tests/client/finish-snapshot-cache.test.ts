@@ -251,6 +251,34 @@ test('REAL delayed Open cannot publish an exercise replaced before its readback'
   assert.deepEqual(stale, []);
 });
 
+test('REAL delayed Start cannot restore the clock of the previous exercise', { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const held = f.hold('/api/session/start');
+  const starting = f.client.startTimer();
+  await held.arrived.promise;
+  assert.equal(f.app.session.state.timer.status, 'RUNNING');
+  await f.openOnServer(f.other);
+  await until(() => !f.client.getState().isOffline && f.client.getState().scenario.title === f.other, 'connected to second exercise');
+  assert.equal(f.client.getState().sessionStatus, 'STOPPED');
+  held.release.resolve();
+  await starting;
+  assert.equal(f.client.getState().sessionStatus, 'STOPPED');
+  assert.equal(f.client.getState().scenario.title, f.other);
+});
+
+test('REAL delayed Start cannot overwrite a more recent Pause', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  const held = f.hold('/api/session/start');
+  const starting = f.client.startTimer();
+  await held.arrived.promise;
+  await until(() => f.client.getState().sessionStatus === 'RUNNING', 'Start WebSocket state reached the client');
+  f.client.pauseTimer();
+  await until(() => f.client.getState().sessionStatus === 'PAUSED', 'newer Pause reached the client');
+  held.release.resolve();
+  await starting;
+  assert.equal(f.client.getState().sessionStatus, 'PAUSED');
+});
+
 for (const dropOld of [false, true]) {
   test(`REAL close guard: delayed ${dropOld ? 'error' : 'success'} publishes nothing after disposal`, async t => {
     const f = await fixture(t), old = f.hold('/api/snapshots', dropOld), oldRead = f.client.refreshSnapshots(); await old.arrived.promise;

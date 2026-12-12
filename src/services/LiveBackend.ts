@@ -1547,7 +1547,23 @@ export class LiveBackend {
   }
   async startTimer() {
     if(this.localeSwitching){this.fail(Error('LOCALE_SYNC_REQUIRED: Reconnect to synchronize the coach language.'));return;}
-    try { this.sessionState(await this.http<Wire.Session>('/api/session/start', 'POST', this.commandBody({ limitMs: this.state.limitMs || null, pauseOnHidden: this.state.pauseOnHidden }))); this.publish(); } catch (error) { this.fail(error); }
+    const scope = this.getReportHistoryScope();
+    if (!scope) { this.fail(new Error('Połącz z sesją przed uruchomieniem zegara.')); return; }
+    const current = () => scope === this.getReportHistoryScope();
+    try {
+      const session = await this.http<Wire.Session>('/api/session/start', 'POST', this.commandBody({
+        limitMs: this.state.limitMs || null, pauseOnHidden: this.state.pauseOnHidden,
+      }));
+      if (!current()) return;
+      if (session.sessionId !== this.session?.sessionId || session.projectId !== this.project?.projectId)
+        throw new Error('Odpowiedź uruchomienia dotyczy innej sesji.');
+      // The WebSocket may already have published a later Pause or session change.
+      if (session.lastServerSeq < this.lastSeq) return;
+      this.sessionState(session);
+      this.publish();
+    } catch (error) {
+      if (current()) this.fail(error);
+    }
   }
   private safeSend(type: string, payload: object) { try { this.send(type, payload); } catch (error) { this.fail(error); } }
   pauseTimer() { this.safeSend('TIMER_ACTION', { action: 'PAUSE', pauseOnHidden: null }); }
