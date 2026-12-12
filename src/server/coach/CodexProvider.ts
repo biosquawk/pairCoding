@@ -49,7 +49,7 @@ export function codexCoachArgs(schemaPath:string,instructionsPath:string,configu
     'features.shell_tool=false', 'features.unified_exec=false', 'features.apply_patch_freeform=false', 'features.apply_patch_streaming_events=false', 'features.shell_snapshot=false', 'features.apps=false',
     'features.plugins=false', 'features.hooks=false', 'features.remote_plugin=false', 'features.skill_search=false', 'features.skill_mcp_dependency_install=false',
     'features.browser_use=false', 'features.computer_use=false', 'features.image_generation=false',
-    'features.view_image=false', 'features.multi_agent=false', 'features.memories=false',
+    'features.view_image=false', 'features.multi_agent=false', 'features.memories=false', 'features.sleep_tool=false',
     'model_reasoning_effort='+JSON.stringify(configuration.reasoning_effort), 'shell_environment_policy.inherit="none"',
     'model_instructions_file='+JSON.stringify(instructionsPath),
   ];
