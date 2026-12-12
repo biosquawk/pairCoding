@@ -138,6 +138,19 @@ export interface ExecutionServices {
 function fail(status: number, code: string, message: string): never { throw new TransportError(status,code,message); }
 const clone = <T>(value:T):T => structuredClone(value);
 
+const httpMutationRoutes = new Map<string, { status: number; validate: (body: unknown) => boolean }>([
+  ['POST /api/project/open', { status: 201, validate: validateRuntimeOpenProjectRequest }],
+  ['PUT /api/project/settings', { status: 200, validate: body => validateV2Request('UpdateSettingsRequest', body) }],
+  ['POST /api/file', { status: 200, validate: body => validateRequest('FileOperationRequest', body) }],
+  ['POST /api/file-history', { status: 200, validate: body => validateRequest('EditHistoryRequest', body) }],
+  ['POST /api/session/start', { status: 200, validate: body => validateRequest('StartSessionRequest', body) }],
+  ['POST /api/session/veto', { status: 200, validate: body => validateRequest('VetoRequest', body) }],
+  ['POST /api/run', { status: 202, validate: body => validateV2Request('RunRequest', body) }],
+  ['POST /api/session/finish', { status: 202, validate: body => validateRequest('FinishRequest', body) }],
+  ['POST /api/session/report/retry', { status: 202, validate: body => validateRequest('SessionCommand', body) }],
+]);
+const httpStopRun = { status: 202, validate: (body: unknown) => validateRequest('SessionCommand', body) };
+
 export function createPairCoachServer(options: ServerOptions = {}) {
   const usageStores = new Map<string, WeakRef<TokenUsageStore>>();
   const token = options.token || randomBytes(32).toString('hex');
@@ -782,10 +795,6 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     }
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return fail(400,'INVALID_JSON','Niepoprawny JSON.'); }
   }
-  function validateOpenProject(body:unknown):boolean {
-    // Reuse the strict existing OpenProject schema with V2 Settings via a V2 request validator.
-    return validateRuntimeOpenProjectRequest(body);
-  }
   function authInput(clientId:string,sessionId:string,controlEpoch:number,actor:'STUDENT'|'COACH'='STUDENT') { return {clientId,sessionId,controlEpoch,actor}; }
   function assertVersion(value:number) { if(value!==workspace.workspaceVersion) fail(409,'WORKSPACE_VERSION_CONFLICT','Projekt zmienił się; zsynchronizuj stan.'); }
   function vetoKey(id:string) { return `${session.state.sessionId}:VETO:${id}`; }
@@ -1328,22 +1337,15 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         if(!validateReconcileMutationRequestV2(body)) fail(400,'VALIDATION_ERROR','Reconcile requires the exact original immutable request.');
         respond(res,200,await reconcileMutation(body as ReconcileMutationRequestV2));return;
       }
-      const routes:Record<string,[string,number]>={
-        'POST /api/project/open':['OpenProjectRequest',201], 'PUT /api/project/settings':['UpdateSettingsRequest',200],
-        'POST /api/file':['FileOperationRequest',200], 'POST /api/file-history':['EditHistoryRequest',200], 'POST /api/session/start':['StartSessionRequest',200],
-        'POST /api/session/veto':['VetoRequest',200], 'POST /api/run':['RunRequest',202],
-        'POST /api/session/finish':['FinishRequest',202], 'POST /api/session/report/retry':['SessionCommand',202],
-      };
       const key=`${req.method} ${url.pathname}`;
       const stopRunId = req.method === 'POST' ? /^\/api\/run\/([A-Za-z0-9._:-]+)\/stop$/.exec(url.pathname)?.[1] ?? null : null;
-      const route=routes[key] || (stopRunId ? ['SessionCommand',202] as [string,number]:undefined);
+      const route = stopRunId ? httpStopRun : httpMutationRoutes.get(key);
       if(!route) fail(404,'NOT_FOUND','Nieznana komenda.');
       const body=await readBody(req); requestId=validId(body?.requestId) ? body.requestId : null;
-      if(!(route[0]==='RunRequest' || route[0]==='UpdateSettingsRequest' ? validateV2Request(route[0],body) :
-        route[0]==='OpenProjectRequest' ? validateOpenProject(body) : validateRequest(route[0],body))) fail(400,'VALIDATION_ERROR','Komenda niezgodna z kontraktem.');
+      if (!route.validate(body)) fail(400,'VALIDATION_ERROR','Komenda niezgodna z kontraktem.');
       if(url.pathname==='/api/session/veto') {
         const op=await veto(body.requestId,body.clientId,body.sessionId,{controlEpoch:body.controlEpoch,activeInterventionId:body.activeInterventionId,lastAppliedSeq:body.lastAppliedSeq});
-        respond(res,route[1],await op.result);return;
+        respond(res,route.status,await op.result);return;
       }
       if(url.pathname!=='/api/project/open') session.assertClient(body.clientId,body.sessionId);
       if(url.pathname==='/api/project/settings') {
@@ -1358,7 +1360,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       }
       const commandLedger=url.pathname==='/api/project/open' ? openLedger : ledger;
       const operation=commandLedger.run(`HTTP:${body.requestId}`,{route:key,body},()=>applyHttpCommand(url,body,stopRunId));
-      respond(res,route[1],await operation.result);
+      respond(res,route.status,await operation.result);
     } catch(error) {
       if(!res.headersSent) {const problem=apiError(error,requestId);problem.message=localizeDiagnostic(problem.code+': '+problem.message,locale).replace(problem.code+': ','');respond(res,(error as any)?.status || 500,problem);} else res.end();
     }
