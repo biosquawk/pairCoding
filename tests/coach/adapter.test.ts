@@ -904,6 +904,31 @@ test('STEP_RENDERED timeout after 2s returns control, no second step', async t =
   assert.ok(f.events.some(event => event.type === 'ERROR' && event.payload.code === 'COACH_RENDER_TIMEOUT'));
 });
 
+test('the coach context scope changes when the authorized document patterns narrow', async t => {
+  const contexts: CoachContext[] = [];
+  const f = fixture(t, {name:'fixture',mode:'CODEX',async decide(context) {
+    contexts.push(context);
+    return {kind:'REPLY',text:'Done.'};
+  }});
+  f.session.state.activeFilePath = 'main.py';
+  f.workspace.updateSettings({...f.workspace.settings,contextPatterns:['main.py','tests.py']});
+  f.adapter.trigger('CHAT',chat('before-scope'));
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'before-scope'));
+  assert.ok(contexts[0].documents.some(doc => doc.path === 'tests.py'));
+  assert.match(contexts[0].contextScopeFingerprint ?? '',/^[a-f0-9]{64}$/);
+
+  f.workspace.updateSettings({...f.workspace.settings,contextPatterns:['tests.py','main.py']});
+  f.adapter.trigger('CHAT',chat('reordered-scope'));
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'reordered-scope'));
+  assert.equal(contexts[1].contextScopeFingerprint,contexts[0].contextScopeFingerprint);
+
+  f.workspace.updateSettings({...f.workspace.settings,contextPatterns:['main.py']});
+  f.adapter.trigger('CHAT',chat('after-scope'));
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'after-scope'));
+  assert.notEqual(contexts[2].contextScopeFingerprint,contexts[1].contextScopeFingerprint);
+  assert.deepEqual(contexts[2].documents.map(doc => doc.path),['main.py']);
+});
+
 test('TEST-025 real provider boundary excludes .env and scrubs token in document/chat/run', async t => {
   const contexts: Readonly<CoachContext>[] = [];
   const f = fixture(t, { name: 'injected', decide: async ctx => { contexts.push(ctx); return { kind: 'SILENT', reason: 'checked' }; } });

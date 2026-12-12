@@ -25,6 +25,7 @@ export interface CoachContext {
   allowedProposalKinds?: (typeof ALLOWED_PROPOSAL_KINDS)[number][];
   allowedEvidenceIds?: string[];
   view?: (VersionedEditorView & { selectedText: string | null; selectionTruncated: boolean }) | null;
+  contextScopeFingerprint?: string;
   workspaceVersion: number;
   controlEpoch: number;
   taskMode: Settings['taskMode'];
@@ -175,6 +176,9 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
       paths:snapshot.paths.filter(isContextPathAllowed),
     })).filter(snapshot=>snapshot.paths.length>0),
     workspaceVersion: workspace.workspaceVersion, controlEpoch: session.controlEpoch, modelTier: session.coachModelTier,
+    contextScopeFingerprint: createHash('sha256').update(JSON.stringify([
+      settings.taskMode, settings.taskFilePath, settings.reviewNotesPath, [...new Set(settings.contextPatterns)].sort(),
+    ])).digest('hex'),
     taskMode: settings.taskMode, taskFilePath: allowed(settings.taskFilePath),
     reviewNotesPath: isContextPathAllowed(settings.reviewNotesPath) ? settings.reviewNotesPath : '[EXCLUDED]',
     activeFilePath: allowed(activePath),

@@ -18,6 +18,7 @@ export interface ExerciseContext {
   projectFingerprint?: string;
   sprintFingerprint?: string;
   numberedSourceFingerprint?: string;
+  contextScopeFingerprint?: string;
 }
 
 export interface ExerciseCheckpoint {
@@ -32,6 +33,7 @@ export interface ExerciseCheckpoint {
   projectFingerprint?: string;
   sprintFingerprint?: string;
   numberedSourceFingerprint?: string;
+  contextScopeFingerprint?: string;
   freshTurnsRemaining?: number;
 }
 
@@ -51,7 +53,7 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
     (c.lastUsedAtMs === undefined || validNumber(c.lastUsedAtMs)) &&
     (c.freshTurnsRemaining === undefined || validNumber(c.freshTurnsRemaining) && c.freshTurnsRemaining <= freshTurnsAfterCacheMiss) &&
     validFingerprint(c.projectFingerprint) && validFingerprint(c.sprintFingerprint) &&
-    validFingerprint(c.numberedSourceFingerprint);
+    validFingerprint(c.numberedSourceFingerprint) && validFingerprint(c.contextScopeFingerprint);
 }
 
 function documentDiff(before: string, after: string) {
@@ -255,7 +257,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   };
   const runId = includeRun ? run?.runId ?? null : previous?.runId ?? null;
   const state = { observed, runId, projectFingerprint: memory.fingerprint, sprintFingerprint: sprint.fingerprint,
-    numberedSourceFingerprint: numbered?.fingerprint };
+    numberedSourceFingerprint: numbered?.fingerprint, contextScopeFingerprint: context.contextScopeFingerprint };
   if (previous) {
     addChangedObservedDocuments(targets, observed, previous);
     const sent = new Map(previous.sent);

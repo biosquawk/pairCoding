@@ -307,6 +307,50 @@ test('a project reopened after ten idle minutes uses fresh Codex context while q
   assert.equal(await ask(), true);
 });
 
+test('a narrower context never resumes a Codex thread that received the old scope', async t => {
+  const f = await fake(t, `
+    ${nativeUsageFixture}
+    const resume=argv.indexOf('resume');
+    const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];
+    emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
+      decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:''
+    })}});
+    recordUsage(id,{input_tokens:100,cached_input_tokens:resume===-1?0:80,output_tokens:5});
+  `);
+  let project = DurableProjectStore.create(f.base, 'Reuse within the authorized scope');
+  f.closeBeforeCleanup(async () => project.close());
+  project.recordExercise(f.rootPath);
+  const provider = () => new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000,
+    undefined, undefined, scope => project.nativeSession(scope));
+  const signal = new AbortController().signal;
+  const broad = {...context, contextScopeFingerprint:'a'.repeat(64), taskFilePath:'task.md',
+    documents:[...context.documents,{path:'task.md',version:2,content:'Previously shared exercise material.'}]};
+  const narrow = {...context, contextScopeFingerprint:'b'.repeat(64), taskFilePath:null};
+  const strict = {...narrow, contextScopeFingerprint:'c'.repeat(64)};
+  const engine = provider();
+  await engine.decide(broad, signal);
+  assert.match((await f.read()).input,/Previously shared exercise material/);
+  await engine.decide(broad, signal);
+  assert.ok((await f.read()).argv.includes('resume'));
+  await engine.decide(narrow, signal);
+  const firstNarrow = await f.read();
+  assert.equal(firstNarrow.argv.includes('resume'),false);
+  assert.doesNotMatch(firstNarrow.input,/Previously shared exercise material|task\.md/);
+  assert.equal(project.snapshot().exerciseThread?.checkpoint.contextScopeFingerprint,narrow.contextScopeFingerprint);
+
+  const projectFile = project.projectFile;
+  project.close();
+  project = DurableProjectStore.open(projectFile);
+  const reopened = provider();
+  await reopened.decide(narrow, signal);
+  assert.ok((await f.read()).argv.includes('resume'));
+  const reopenAgain = provider();
+  await reopenAgain.decide(strict, signal);
+  assert.equal((await f.read()).argv.includes('resume'),false);
+  assert.equal(project.snapshot().exerciseThread?.checkpoint.contextScopeFingerprint,strict.contextScopeFingerprint);
+});
+
 test('auto model routing starts fresh across models and resumes only within the same model', async t => {
   const f = await fake(t, `
     ${nativeUsageFixture}

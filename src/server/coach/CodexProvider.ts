@@ -172,15 +172,19 @@ export class CodexCoachProvider implements CoachProvider {
     } catch { return false; }
   }
 
-  private previousExerciseThread(model: string, native?: NativeCoachSession): ExerciseThread | undefined {
-    if (this.exerciseThread) return this.exerciseThread.model === model ? this.exerciseThread : undefined;
+  private previousExerciseThread(model: string, contextScopeFingerprint: string | undefined,
+    native?: NativeCoachSession): ExerciseThread | undefined {
+    if (this.exerciseThread) {
+      const { model: previousModel, context } = this.exerciseThread;
+      return previousModel === model && context?.contextScopeFingerprint === contextScopeFingerprint ? this.exerciseThread : undefined;
+    }
     const saved = native?.restoreExercise?.();
-    // Older checkpoints are readable, but carry no record of the model that received their context.
-    if (!saved || saved.model !== model) return;
+    // Older checkpoints remain readable. A configured scope must match a recorded scope before resuming.
+    if (!saved || saved.model !== model || saved.contextScopeFingerprint !== contextScopeFingerprint) return;
     return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens,
       lastUsedAtMs: saved.lastUsedAtMs, freshTurnsRemaining: saved.freshTurnsRemaining,
       context: { runId: saved.runId, projectFingerprint: saved.projectFingerprint, sprintFingerprint: saved.sprintFingerprint,
-        numberedSourceFingerprint: saved.numberedSourceFingerprint,
+        numberedSourceFingerprint: saved.numberedSourceFingerprint, contextScopeFingerprint: saved.contextScopeFingerprint,
         sent: new Map(saved.sent.map(document => [document.path, document])),
         observed: new Map(saved.observed.map(document => [document.path, document])) } };
   }
@@ -206,6 +210,7 @@ export class CodexCoachProvider implements CoachProvider {
       ...(state.projectFingerprint !== undefined && { projectFingerprint: state.projectFingerprint }),
       ...(state.sprintFingerprint !== undefined && { sprintFingerprint: state.sprintFingerprint }),
       ...(state.numberedSourceFingerprint !== undefined && { numberedSourceFingerprint: state.numberedSourceFingerprint }),
+      ...(state.contextScopeFingerprint !== undefined && { contextScopeFingerprint: state.contextScopeFingerprint }),
       ...(thread.freshTurnsRemaining && { freshTurnsRemaining: thread.freshTurnsRemaining }),
       sent: [...state.sent.values()], observed: [...state.observed.values()] });
   }
@@ -215,7 +220,7 @@ export class CodexCoachProvider implements CoachProvider {
     if (this.exerciseBusy) throw Error('COACH_EXERCISE_BUSY');
     const route = routeCodex(this.configuration, context);
     const native = this.nativeSessions?.(this.exerciseScope);
-    const previous = this.previousExerciseThread(route.model, native);
+    const previous = this.previousExerciseThread(route.model, context.contextScopeFingerprint, native);
     let thread = previous && canResume(previous)
       ? previous : { model: route.model, turns: 0, inputTokens: 0, freshTurnsRemaining: Math.max(0, (previous?.freshTurnsRemaining ?? 0) - 1) };
     let generation = this.exerciseGeneration;
