@@ -118,6 +118,20 @@ test('pending draft/conflict block selection publication; external version repla
   assert.equal(f.sent.some(m => m.type === 'CHAT_MESSAGE'), false);
 });
 
+test('removing the selected file clears its view and leaves general chat available', async t => {
+  const f = await fixture(t);
+  await f.live.selectFile('a.ts');
+  f.ack(f.views().at(-1));
+  f.receive('EXTERNAL_FILE_SYNC', { path: 'a.ts', operation: 'DELETED', document: null, version: 8, workspaceVersion: 2 });
+  assert.equal(f.live.getState().activePath, '');
+  assert.equal(f.live.getState().files.some(file => file.path === 'a.ts'), false);
+  assert.deepEqual(f.views().at(-1).payload, { path: null, documentVersion: null, cursor: null, selection: null });
+  assert.equal(await f.live.sendChatMessage('Question without a file'), true);
+  assert.deepEqual(f.sent.at(-1).payload, {
+    text: 'Question without a file', path: null, documentVersion: null, selection: null,
+  });
+});
+
 test('old-scope unACK flight uses bounded queue, old ACK never acknowledges new view or old chat', async t => {
   const f = await fixture(t); t.mock.timers.enable({ apis: ['setTimeout'] });
   f.observe();
@@ -285,5 +299,9 @@ test('REAL selection/reconnect ordering: old server path never supplants settled
   assert.equal(fs.readFileSync(path.join(root, 'slow.py'), 'utf8'), 'value = 1\n');
   assert.equal(fs.readFileSync(path.join(root, 'challenge.md'), 'utf8'), '# Task\n');
   assert.equal(client.getState().connectionError, null);
+  await client.mutateFile('DELETE', 'slow.py');
+  await until(() => !client.getState().isOffline && client.getState().activePath !== 'slow.py');
+  assert.equal(fs.existsSync(path.join(root, 'slow.py')), false);
+  assert.equal(fs.readFileSync(path.join(root, 'challenge.md'), 'utf8'), '# Task\n');
   console.log('REAL publication trace', JSON.stringify(trace));
 });

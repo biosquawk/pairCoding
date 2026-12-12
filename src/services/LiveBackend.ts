@@ -1111,10 +1111,21 @@ export class LiveBackend {
         }
         this.documents.delete(path);
         this.projectState(this.project);
+        if (operation === 'DELETED') this.clearDeletedFileSelection(path);
       }
     }
     this.state.activePointer = null;
     this.state.activeHintBubble = null;
+  }
+
+  private clearDeletedFileSelection(path: string) {
+    if (this.saves.has(path)) return;
+    if (this.selectedView?.path === path) this.selectedView = null;
+    if (this.state.activePath !== path) return;
+    this.state.activePath = '';
+    const scope = this.getEditorViewScope();
+    if (scope) this.clearEditorView(scope);
+    else this.invalidateEditorView();
   }
 
   private hasLiveCoachAnchor(path: string, version: number | null): boolean {
@@ -1784,6 +1795,7 @@ export class LiveBackend {
         this.wiring.fileOperation(operation, path, newPath ?? undefined);
         this.documents.delete(path);
         this.projectState(project);
+        if (operation === 'DELETE') this.clearDeletedFileSelection(path);
         this.publish();
       }
       const target = newPath ?? path;
