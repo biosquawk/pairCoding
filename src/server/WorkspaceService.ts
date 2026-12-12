@@ -242,25 +242,25 @@ export class WorkspaceService extends EventEmitter {
         'Hard-linked file is unavailable; no bytes were opened. For an incomplete rename consult .paircoach/rename-recovery before removing any private alias.') };
     if (stat.size > BigInt(MAX_BYTES)) return { stamp, raw: null, document: null,
       error: new AppError(413, 'FILE_TOO_LARGE', 'File exceeds 1 MiB UTF-8; it was not truncated or rewritten.') };
+    const expectedSize = Number(stat.size);
     const fd = fs.openSync(absolute, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     let raw: Buffer;
     try {
       if (metadata(fs.fstatSync(fd, { bigint: true })) !== stamp) throw new AppError(409, 'DISK_CONFLICT', 'File changed while opening.');
-      // Bounded read, including detection of growth after stat.
-      const buffer = Buffer.alloc(MAX_BYTES + 1);
+      // One extra byte detects growth without allocating 1 MiB for each small file.
+      const buffer = Buffer.alloc(expectedSize + 1);
       let read = 0;
       while (read < buffer.length) {
         const n = fs.readSync(fd, buffer, read, buffer.length - read, null);
         if (!n) break;
         read += n;
       }
-      raw = Buffer.from(buffer.subarray(0, read));
       if (metadata(fs.fstatSync(fd, { bigint: true })) !== stamp ||
-          metadata(fs.lstatSync(absolute, { bigint: true })) !== stamp) {
+          metadata(fs.lstatSync(absolute, { bigint: true })) !== stamp || read !== expectedSize) {
         throw new AppError(409, 'DISK_CONFLICT', 'File changed while reading; reload and preserve your draft.');
       }
+      raw = buffer.subarray(0, read);
     } finally { fs.closeSync(fd); }
-    if (raw.length > MAX_BYTES) throw new AppError(413, 'FILE_TOO_LARGE', 'File exceeds 1 MiB UTF-8.');
     const fingerprint = stamp + ':' + hash(raw);
     const utf8Bom = raw.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
     let content: string;
