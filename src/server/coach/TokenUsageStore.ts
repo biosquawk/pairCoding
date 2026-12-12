@@ -44,6 +44,7 @@ export class TokenUsageStore {
   readonly file: string;
   private readonly owner = randomUUID();
   private current: State;
+  private summary?: Omit<TokenUsageView, 'storageError'>;
   private lastBytes?: Buffer;
   private storageError = false;
   private readonly unwritten = new Map<string, Entry>();
@@ -92,6 +93,7 @@ export class TokenUsageStore {
           this.lastBytes = bytes;
         }
         this.current = state;
+        this.summary = undefined;
         this.storageError = false;
       } finally { lease.close(); }
     } catch { this.storageError = true; }
@@ -138,9 +140,14 @@ export class TokenUsageStore {
   }
 
   snapshot(measurementId: string): TokenUsageView {
-    const entries = this.current.entries;
-    const session = entries.filter(entry => entry.measurementId === measurementId);
-    return { measurementId, revision: this.current.revision, startedAt: this.current.startedAt, storageError: this.storageError || this.lostReceipts,
-      session: sum(session), project: sum(entries), recent: entries.slice(-12).reverse().map(({ measurementId, owner, ...call })=>call) };
+    if (this.summary?.measurementId !== measurementId) {
+      const { entries, revision, startedAt } = this.current;
+      const session = entries.filter(entry => entry.measurementId === measurementId);
+      this.summary = {
+        measurementId, revision, startedAt, session: sum(session), project: sum(entries),
+        recent: entries.slice(-12).reverse().map(({ measurementId, owner, ...call }) => call),
+      };
+    }
+    return structuredClone({ ...this.summary, storageError: this.storageError || this.lostReceipts });
   }
 }

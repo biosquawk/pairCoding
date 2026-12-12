@@ -42,6 +42,12 @@ test('durable receipts deduplicate, recover interrupted calls, and accept a late
   assert.equal(result.snapshot(second).session.totalTokens,0);
   assert.equal(result.snapshot(second).project.totalTokens,107);
   assert.equal(result.snapshot(second).recent[0].reason,'CHAT');
+  const view=result.snapshot(first);
+  view.recent[0].counts!.inputTokens=500;
+  view.session.totalTokens=507;
+  assert.equal(result.snapshot(first).recent[0].counts!.inputTokens,100);
+  assert.equal(result.snapshot(first).session.inputTokens,100);
+  assert.equal(result.snapshot(first).session.totalTokens,107);
   const bytes=fs.readFileSync(result.file,'utf8');
   fs.writeFileSync(result.file,'invalid receipt');
   assert.equal(new TokenUsageStore(directory,project).snapshot(first).storageError,true);
