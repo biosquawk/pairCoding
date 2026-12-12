@@ -26,7 +26,7 @@ function bundle(): Wire.SessionBundle {
     activeDocument: document(), proposals: [], lastRun: null, chat: [], report: null,
   };
 }
-async function fixture(t: any) {
+async function fixture(t: any, fileResponse = (path: string) => document(path)) {
   const b = bundle(), sent: any[] = [], reads: string[] = [];
   const socket = () => ({ readyState: 1 as 0 | 1 | 2 | 3, onopen: null, onmessage: null, onclose: null, onerror: null,
     send(raw: string) { sent.push(JSON.parse(raw)); }, close() { this.readyState = 3; } });
@@ -36,7 +36,7 @@ async function fixture(t: any) {
       if(url.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
       if (url.pathname === '/api/file') reads.push(url.searchParams.get('path')!);
       return Response.json(url.pathname === '/api/project' ? b.project : url.pathname === '/api/session' ? b.session
-        : url.pathname === '/api/snapshots' ? [] : document(url.searchParams.get('path')!));
+        : url.pathname === '/api/snapshots' ? [] : fileResponse(url.searchParams.get('path')!));
     }) as typeof fetch });
   t.after(() => live.close());
   let seq = 0;
@@ -51,6 +51,25 @@ async function fixture(t: any) {
     cursor: { line: 1, column }, selection: { startLine: 1, startColumn: 2, endLine: 1, endColumn: column } });
   return { live, b, sent, reads, views, ack, observe, receive, snapshot };
 }
+
+test('a document returned for a different path cannot replace a cached file or settle selection', async t => {
+  let mismatched = true;
+  const f = await fixture(t, path => mismatched && path === 'b.ts'
+    ? document('a.ts', 99, 'wrong response for b.ts') : document(path));
+  await f.live.selectFile('b.ts');
+  const failed = f.live.getState();
+  assert.equal(failed.activePath, 'a.ts');
+  assert.equal(failed.files.find(file => file.path === 'a.ts')?.content, 'A😀B');
+  assert.equal(failed.files.find(file => file.path === 'b.ts')?.loaded, false);
+  assert.match(failed.connectionError ?? '', /Dokument zmienił się podczas odczytu/);
+  assert.equal(f.views().length, 0);
+
+  mismatched = false;
+  await f.live.selectFile('b.ts');
+  assert.equal(f.live.getState().activePath, 'b.ts');
+  assert.equal(f.live.getState().files.find(file => file.path === 'b.ts')?.loaded, true);
+  assert.deepEqual(f.views().at(-1).payload, { path: 'b.ts', documentVersion: 7, cursor: null, selection: null });
+});
 
 test('await selection publishes fresh path-only, cancels old coordinates; real motion keeps 120ms throttle and singleflight', async t => {
   const f = await fixture(t); t.mock.timers.enable({ apis: ['setTimeout'] });

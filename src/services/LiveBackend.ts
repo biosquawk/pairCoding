@@ -681,7 +681,13 @@ export class LiveBackend {
   private async loadFile(path: string, external = false, expected?: { version: number; current: () => boolean }) {
     const generation = this.generation;
     let doc: Wire.Document;
-    try { doc = await this.http<Wire.Document>(`/api/file?path=${encodeURIComponent(path)}`); }
+    try {
+      doc = await this.http<Wire.Document>(`/api/file?path=${encodeURIComponent(path)}`);
+      if (!doc || doc.path !== path || !Number.isSafeInteger(doc.version) || doc.version < 1 ||
+        typeof doc.content !== 'string' || typeof doc.readOnly !== 'boolean') {
+        throw new Error('Dokument zmienił się podczas odczytu. Zachowano lokalną pracę.');
+      }
+    }
     catch (error) {
       if (generation !== this.generation || this.stopped) return;
       this.loadErrors.set(path, error instanceof Error ? error.message : String(error));
@@ -689,8 +695,8 @@ export class LiveBackend {
     }
     if (generation !== this.generation || this.stopped) return;
     if (expected) {
-      if (!expected.current() || !doc || doc.path !== path || doc.version !== expected.version ||
-        typeof doc.content !== 'string' || typeof doc.readOnly !== 'boolean') throw new Error('Dokument zmienił się podczas odczytu. Zachowano lokalną pracę.');
+      if (!expected.current() || doc.version !== expected.version)
+        throw new Error('Dokument zmienił się podczas odczytu. Zachowano lokalną pracę.');
       const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(doc.content)))].map(n => n.toString(16).padStart(2, '0')).join('');
       if (!expected.current() || generation !== this.generation || this.stopped || digest !== doc.contentHash)
         throw new Error('Nie potwierdzono bieżącej treści dokumentu. Zachowano lokalną pracę.');
