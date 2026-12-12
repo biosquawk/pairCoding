@@ -585,6 +585,31 @@ test('history preview receives a fresh 30-second deadline on the same permitted 
   assert.equal(f.workspace.getDocument('main.py').content,'new content\n');
 });
 
+test('a refused history write answers the original chat without changing the file', async t => {
+  let calls = 0;
+  const f = fixture(t, {name: 'history fixture', mode: 'CODEX', async decide(context) {
+    calls++;
+    assert.equal(context.fileHistory?.undo, 1);
+    return {kind: 'HISTORY_APPLY', action: 'UNDO'};
+  }});
+  f.controls.autoReady = false;
+  f.session.state.activeFilePath = 'main.py';
+  f.studentWrite('new content\n');
+
+  f.adapter.trigger('CHAT', chat('refused-history', 'Cofnij ostatnią zmianę.'));
+  await until(() => f.events.some(event => event.type === 'CONTROL_PREPARE'));
+  const prepare = f.events.find(event => event.type === 'CONTROL_PREPARE')!.payload;
+  f.adapter.controlReady({requestId: prepare.requestId, workspaceVersion: prepare.basedOnWorkspaceVersion, ready: false});
+
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'refused-history'));
+  const replies = f.events.filter(event => event.type === 'CHAT_REPLY');
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].payload.text, /Nie wykonano polecenia historii/);
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'new content\n');
+  assert.equal(f.session.state.writeOwner, 'STUDENT');
+  assert.equal(calls, 1);
+});
+
 test('a chat history lookup still answers after blur when the saved file stayed current', async t => {
   const calls: { context: Readonly<CoachContext>; respond: (decision: CoachDecision) => void }[] = [];
   const f = fixture(t, {name:'synthetic Codex',mode:'CODEX', decide: context =>

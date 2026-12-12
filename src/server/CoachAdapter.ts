@@ -826,7 +826,13 @@ export class CoachAdapter {
       (action === 'UNDO' ? 'Cofnięcie zmiany' : 'Ponowienie zmiany');
     const ready = this.waitReady(requestId, context.workspaceVersion, signal);
     emit('CONTROL_PREPARE', { requestId, purpose, path, basedOnWorkspaceVersion: context.workspaceVersion });
-    if (await ready !== 'READY' || !this.fresh(context, generation, signal) || session.state.activeFilePath !== path) return;
+    if (await ready !== 'READY' || !this.fresh(context, generation, signal) || session.state.activeFilePath !== path) {
+      if (this.canDeliverChat(context, generation, signal))
+        this.replyToChat(context.locale === 'en'
+          ? 'The history command was not applied. Check the active file and try again.'
+          : 'Nie wykonano polecenia historii. Sprawdź aktywny plik i spróbuj ponownie.', pending);
+      return;
+    }
     const clientId = session.leaseClientId;
     if (!clientId) return;
     const id = randomUUID();
