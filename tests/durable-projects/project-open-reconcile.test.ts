@@ -146,3 +146,37 @@ test('a late Close response cannot hide a new project opened after the close', a
     await delay(10);
   }
 });
+
+for (const drop of [false, true]) test(`a late Close confirmation ${drop ? 'failure' : 'read'} preserves the project synchronized by reconnect`, async t => {
+  const f = await fixture(t);
+  await f.stale.connect();
+  assert.equal(f.stale.getState().durableProject?.projectFile, f.file);
+  let announce!: () => void, release!: () => void;
+  const committed = new Promise<void>(resolve => { announce = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  f.holdRead = async response => {
+    assert.equal(response.status, 200);
+    assert.equal((await response.clone().json()).durableProject, null);
+    f.holdRead = undefined;
+    announce();
+    await resume;
+    if (drop) throw new TypeError('Controlled connection loss after readback');
+    return response;
+  };
+
+  const closing = f.stale.closeDurableProject();
+  await committed;
+  await f.other.connect();
+  assert.equal(await f.other.createDurableProject(f.Q, 'Latest'), true);
+  const latest = f.other.getState().durableProject?.id;
+  assert.ok(latest);
+  await f.stale.connect();
+  assert.equal(f.stale.getState().durableProject?.id, latest);
+
+  release();
+  const result = await closing;
+  assert.equal(f.stale.getState().durableProject?.id, latest);
+  assert.equal(f.stale.getState().projectError, null);
+  assert.equal(result, false);
+});

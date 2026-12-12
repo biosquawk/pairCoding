@@ -1589,9 +1589,26 @@ export class LiveBackend {
   private async confirmProjectCommand(receipt: DurableProjectState): Promise<boolean> {
     if (this.stopped) return false;
     if (!validateDurableProjectState(receipt)) throw Error('Invalid durable project state.');
-    const latest = await this.http<DurableProjectState>('/api/durable-project');
+    const priorSelection = this.state.durableProject;
+    const priorLocale = this.state.locale;
+    const current = () => !this.stopped && this.state.durableProject === priorSelection && this.state.locale === priorLocale;
+    let latest: DurableProjectState;
+    try {
+      latest = await this.http<DurableProjectState>('/api/durable-project');
+      if (!validateDurableProjectState(latest)) throw Error('Invalid durable project state.');
+    } catch (error) {
+      if (!current()) return false;
+      throw error;
+    }
     if (this.stopped) return false;
-    if (latest.durableProject?.id !== receipt.durableProject?.id) {
+    const confirmedId = latest.durableProject?.id;
+    const matchesReceipt = confirmedId === receipt.durableProject?.id;
+    if (!current()) {
+      // Reconnect or a live update already supplied newer state. Do not reinstall the shell.
+      const selected = this.state.durableProject;
+      return matchesReceipt && selected?.id === confirmedId && selected?.exercisePath === latest.durableProject?.exercisePath;
+    }
+    if (!matchesReceipt) {
       this.reconnect();
       throw Error('PROJECT_STATE_CHANGED: Projekt zmienił się przed potwierdzeniem operacji.');
     }
@@ -1604,6 +1621,15 @@ export class LiveBackend {
     if (!stillEmpty() || !isLocale(latest.locale) || !selected || selected.projectFile !== projectFile) return false;
     this.installDurableSelection(latest);
     return true;
+  }
+  private async recoverRejectedProjectOpen(projectFile: string | undefined, error: unknown, stillEmpty: () => boolean): Promise<boolean | null> {
+    // Reconcile an explicit conflict only when there is no local project or draft to discard.
+    if (!(error instanceof HttpRejectedError) || error.status !== 409 ||
+        error.code !== 'PROJECT_STATE_CHANGED' || !stillEmpty()) return null;
+    try {
+      if (await this.adoptAlreadyOpenProject(projectFile, stillEmpty)) return true;
+    } catch { /* Keep the original rejection when authoritative readback fails. */ }
+    return stillEmpty() ? null : false;
   }
   private async projectCommand(action:'create'|'open'|'close',extra:object={}):Promise<boolean> {
     if(this.projectCommandPending || this.openingProject)return false;
@@ -1623,16 +1649,11 @@ export class LiveBackend {
       return await this.confirmProjectCommand(receipt);
     } catch(error) {
       if (this.stopped) return false;
-      // Another tab can open the selected project while this tab still shows the
-      // empty shell. Reconcile only an explicit rejection and the exact requested
-      // project, with no local session/drafts to discard. Never replay the POST.
-      if(action==='open' && error instanceof HttpRejectedError && error.status===409 &&
-        error.code==='PROJECT_STATE_CHANGED' && emptySelection()) {
-        try {
-          if (await this.adoptAlreadyOpenProject((extra as {projectFile?: string}).projectFile, emptySelection)) return true;
-        } catch { /* Keep the original rejection when authoritative readback fails. */ }
-        if (!emptySelection()) return false;
+      if (action === 'open') {
+        const recovered = await this.recoverRejectedProjectOpen((extra as { projectFile?: string }).projectFile, error, emptySelection);
+        if (recovered !== null) return recovered;
       }
+      if (this.stopped) return false;
       this.state.projectError=error instanceof Error?error.message:String(error);this.publish();return false;
     }
     finally {this.projectCommandPending=false;}
