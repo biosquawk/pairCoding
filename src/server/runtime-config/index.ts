@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ExecutionPort } from '../execution/ports';
-import type { ExecutionView, ImageLock, ImageLockEntry, ModeReadiness, RunKind, RunProfileV2, RuntimeCatalog, RuntimeConfigV1, RuntimeProblem, RuntimeProfile, TaskField } from '../../shared/runtime-v2';
+import type { ExecutionView, ImageLock, ImageLockEntry, ModeReadiness, RunKind, RunProfileV2, RuntimeCatalog, RuntimeConfigV1, RuntimeProblem, RuntimeProfile, SettingsV2, TaskField } from '../../shared/runtime-v2';
 import { validateCatalogImageReferences, validateImageLock, validateRuntimeCatalog, validateRuntimeConfigV1, validateSettingsV2, validateTaskForProfile } from '../../shared/validation-v2';
 
 export interface RuntimeEnvironment { PAIRCOACH_RUNTIME_PROFILE?: string; PAIRCOACH_WORKSPACE_DIR?: string }
@@ -98,6 +98,17 @@ async function bounded<T>(operation: () => Promise<T>, timeoutMs: number): Promi
   try { return await Promise.race([Promise.resolve().then(operation), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ReadinessDeadlineError('readiness timeout')), timeoutMs); })]); }
   finally { clearTimeout(timer); }
 }
+
+export function describeRunSelector(settings: SettingsV2, profile: RuntimeProfile, mode: RunKind):
+  { run: RunProfileV2; problem: null } | { run: null; problem: RuntimeProblem } {
+  const run = settings.runProfiles.find(item => item.kind === mode);
+  if (!run) return { run: null, problem: runtimeProblem('TASK_CONFIG_INVALID',
+    'This run mode has no approved task configuration.', 'Explicitly configure this mode in project settings.') };
+  if (!validateTaskForProfile(profile, run)) return { run: null, problem: runtimeProblem('TASK_CONFIG_INVALID',
+    'Task selectors are incompatible with the active runtime.', 'Review the task entry, working directory and test selectors.') };
+  return { run, problem: null };
+}
+
 /** No execution/mutation. A false mode never disables the editor. Every invocation re-probes dependency readiness. */
 export async function aggregateRuntimeReadiness(configuration: RuntimeConfiguration, settings: unknown, dependencies: RuntimeReadinessDependencies): Promise<ExecutionView> {
   const selected=configuration.resolved??configuration.local;
@@ -108,6 +119,14 @@ export async function aggregateRuntimeReadiness(configuration: RuntimeConfigurat
   if (configuration.problem !== null) return failBoth(configuration.problem, 'CONFIG_ERROR');
   if (!validateSettingsV2(settings)) return failBoth(runtimeProblem('LEGACY_RUN_PROFILE_REQUIRES_MIGRATION', 'Execution requires explicitly saved V2 settings; original settings are preserved.', 'Review task selectors and explicitly save V2 settings. No commands are inferred. You can keep editing.'), 'CONFIG_ERROR');
   const resolved = configuration.resolved;
+  const selectors = {
+    RUN_MAIN: describeRunSelector(settings, resolved.profile, 'RUN_MAIN'),
+    RUN_TESTS: describeRunSelector(settings, resolved.profile, 'RUN_TESTS'),
+  };
+  const failMeasurement = (problem: RuntimeProblem, state: ExecutionView['runtime']['state']): ExecutionView => ({
+    runtime: { ...runtime, state, problem },
+    modes: { RUN_MAIN: denied(selectors.RUN_MAIN.problem ?? problem), RUN_TESTS: denied(selectors.RUN_TESTS.problem ?? problem) },
+  });
   const timeoutMs = dependencies.timeoutMs ?? resolved.config.execution.readinessTimeoutMs ?? 30000;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) throw Error('Invalid readiness timeout');
   let readiness: Awaited<ReturnType<ExecutionPort['readiness']>>;
@@ -116,17 +135,16 @@ export async function aggregateRuntimeReadiness(configuration: RuntimeConfigurat
   } catch (error) {
     // The deadline covers cache/source/ownership AND engine/image observers. Its expiry
     // (or an opaque port rejection) is not evidence that the Docker daemon is off.
-    return failBoth(error instanceof ReadinessDeadlineError
+    return failMeasurement(error instanceof ReadinessDeadlineError
       ? runtimeProblem('RUNTIME_READINESS_TIMEOUT', 'Execution readiness measurement exceeded its deadline.', 'Retry current readiness. Cache, engine and image checks must complete before Run; editing remains available.', true)
       : runtimeProblem('RUNTIME_READINESS_UNAVAILABLE', 'Execution readiness could not be measured.', 'Retry current readiness and check the runtime configuration. No host fallback is used; editing remains available.', true), 'PREPARE_REQUIRED');
   }
   if (readiness?.configurationGeneration !== configuration.configurationGeneration || !wellFormed(readiness?.modes?.RUN_MAIN) || !wellFormed(readiness?.modes?.RUN_TESTS))
-    return failBoth(runtimeProblem('RUNTIME_READINESS_INVALID', 'Execution readiness evidence is stale or invalid.', 'Reload the current configuration and measure readiness again. No execution is permitted from invalid evidence.', true), 'CONFIG_ERROR');
+    return failMeasurement(runtimeProblem('RUNTIME_READINESS_INVALID', 'Execution readiness evidence is stale or invalid.', 'Reload the current configuration and measure readiness again. No execution is permitted from invalid evidence.', true), 'CONFIG_ERROR');
   const modes = {} as ExecutionView['modes'];
   for (const mode of ['RUN_MAIN','RUN_TESTS'] as const) {
-    const run = settings.runProfiles.find(p => p.kind === mode);
-    if (!run) { modes[mode] = denied(runtimeProblem('TASK_CONFIG_INVALID', 'This run mode has no approved task configuration.', 'Explicitly configure this mode in project settings.')); continue; }
-    if (!validateTaskForProfile(resolved.profile, run)) { modes[mode] = denied(runtimeProblem('TASK_CONFIG_INVALID', 'Task selectors are incompatible with the active runtime.', 'Review the task entry, working directory and test selectors.')); continue; }
+    const { run, problem } = selectors[mode];
+    if (problem !== null) { modes[mode] = denied(problem); continue; }
     if (!readiness.modes[mode].canRun) { modes[mode] = structuredClone(readiness.modes[mode]); continue; }
     try {
       const probed = await bounded(() => dependencies.probe.probe(resolved, mode, structuredClone(run)), timeoutMs);

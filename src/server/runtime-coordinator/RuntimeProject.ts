@@ -2,10 +2,10 @@
 import type { SettingsV2Store, SettingsReadResult } from '../settings-v2';
 import type { WorkspaceService } from '../WorkspaceService';
 import type { RuntimeConfiguration, RuntimeReadinessDependencies } from '../runtime-config';
-import { aggregateRuntimeReadiness, runtimeProblem, runtimeTaskFields } from '../runtime-config';
+import { aggregateRuntimeReadiness, describeRunSelector, runtimeProblem, runtimeTaskFields } from '../runtime-config';
 import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ExecutionView, type ProjectV2, type RunKind, type RuntimeProblem, type SettingsV2 } from '../../shared/runtime-v2';
 import type { LanguageView } from '../../shared/language-v2';
-import { validateLanguageView, validateSettingsV2, validateTaskForProfile, validateV2WireShape } from '../../shared/validation-v2';
+import { validateLanguageView, validateSettingsV2, validateV2WireShape } from '../../shared/validation-v2';
 import { AppError } from '../errors';
 import { readRecord, sha256 } from './storage';
 
@@ -61,8 +61,7 @@ export function describeUnmeasuredExecution(configuration: RuntimeConfiguration,
     : runtimeProblem('RUNTIME_READINESS_PENDING', 'Execution readiness has not been measured for this editor snapshot.',
       'Keep editing. The connected session will receive the actual runtime readiness separately.', true));
   const mode = (kind: RunKind) => {
-    const run = settings.runProfiles.find(profile => profile.kind === kind);
-    const taskInvalid = resolved && (!run || !validateTaskForProfile(resolved.profile, run));
+    const taskInvalid = resolved && describeRunSelector(settings, resolved.profile, kind).problem;
     return { canRun: false, problem: taskInvalid
       ? runtimeProblem('TASK_CONFIG_INVALID', 'Task selectors are absent or incompatible with the active runtime.', 'Review task selectors in project settings.')
       : problem };

@@ -32,12 +32,13 @@ async function fixture(t:any,coach=false,waitOwnVersion=false){
   write('catalog.json',{schemaVersion:1,profiles:[profile]});write('images.json',{schemaVersion:1,images:[image]});
   write('runtime.json',{schemaVersion:1,activeProfile:profile.id,workspaceRoot:workspace,runtimeCatalog:'catalog.json',imageLock:'images.json',languageFeatures:{completion:true,diagnostics:true},execution:{backend:'docker',pullPolicy:'never'}});
   const start=performance.now(),events:any[]=[],mark=(name:string,detail:any={})=>{const event={ms:+(performance.now()-start).toFixed(3),name,...detail};events.push(event);};
-  let hold=false,providerCalls=0,readyCalls=0,probeCalls=0;
+  let hold=false,providerCalls=0,readyCalls=0,probeCalls=0,readinessUnavailable=false;
   const entered=latch(),release=latch(),finished=latch();
   const token='synthetic-local-fixture-not-host-auth',app=createPairCoachServer({port:0,rootPath:workspace,token,enableCoach:coach,enableExecution:false,runtimeEnvironment:{},runtimeArguments:['--runtime-config',path.join(root,'runtime.json')],
     coachProvider:{name:'NEVER_INVOKED_DIAGNOSTIC',mode:'INJECTED',async decide(){providerCalls++;throw Error('No provider call permitted');}},
     runtimeReadiness:{execution:{async readiness(_p:any,generation:string){
       readyCalls++;if(hold){mark('SAVE_READINESS_ENTER');entered.release();await release.promise;mark('SAVE_READINESS_RELEASE');}
+      if (readinessUnavailable) throw Error('Controlled execution readiness failure');
       return {configurationGeneration:generation,modes:{RUN_MAIN:{canRun:true,problem:null},RUN_TESTS:{canRun:true,problem:null}}};
     }},probe:{async probe(){probeCalls++;return {canRun:true,problem:null};}}}});
   app.server.on('request',(req:any,res:any)=>{if(req.method==='PUT'&&req.url==='/api/project/settings'){
@@ -62,7 +63,8 @@ async function fixture(t:any,coach=false,waitOwnVersion=false){
   const journal=()=>fs.readdirSync(path.join(workspace,'.paircoach/runtime-mutations')).filter((n:string)=>n.endsWith('.json')).map((n:string)=>JSON.parse(fs.readFileSync(path.join(workspace,'.paircoach/runtime-mutations',n),'utf8')).body);
   const http=async(method:string,url:string,body:any)=>{const r=await fetch(base+url,{method,headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(body)});return {status:r.status,body:await r.json() as any};};
   t.after(async()=>{release.release();live.close();await app.close();assert.equal(providerCalls,0);assert.equal(fs.readFileSync(path.join(workspace,'main.js'),'utf8'),'ORIGINAL\n');fs.rmSync(root,{recursive:true,force:true});});
-  return {beforeSaveReturn:(callback:()=>Promise<void>)=>{beforeSaveReturn=callback;},app,live,socket,settings,calls,events,mark,entered,release,finished,journal,http,hold:()=>{hold=true;},counts:()=>({providerCalls,readyCalls,probeCalls}),save:()=>live.saveRuntimeSettings({...settings,aiConsent:true},0)};
+  return {beforeSaveReturn:(callback:()=>Promise<void>)=>{beforeSaveReturn=callback;},app,live,socket,settings,calls,events,mark,entered,release,finished,journal,http,hold:()=>{hold=true;},
+    failReadiness: () => { readinessUnavailable = true; }, counts:()=>({providerCalls,readyCalls,probeCalls}),save:()=>live.saveRuntimeSettings({...settings,aiConsent:true},0)};
 }
 test('CONTROL: fast real HTTP SAVE confirms once and clears only its own uncertainty',async t=>{
   const f=await fixture(t),result=await f.save();
@@ -134,7 +136,17 @@ test('a saved incompatible Main selector leaves a valid Tests selector independe
   assert.equal(modes.RUN_TESTS.canRun, false);
   assert.equal(modes.RUN_TESTS.problem.code, 'RUNTIME_READINESS_PENDING');
   assert.deepEqual(f.counts(), counts);
+  f.failReadiness();
   f.release.release();
+  const actual = await f.http('GET', '/api/project?readiness=actual', undefined);
+  assert.equal(actual.status, 200);
+  const checked = actual.body.capabilities.execution;
+  assert.equal(checked.runtime.problem.code, 'RUNTIME_READINESS_UNAVAILABLE');
+  assert.equal(checked.modes.RUN_MAIN.canRun, false);
+  assert.equal(checked.modes.RUN_MAIN.problem.code, 'TASK_CONFIG_INVALID');
+  assert.equal(checked.modes.RUN_TESTS.canRun, false);
+  assert.equal(checked.modes.RUN_TESTS.problem.code, 'RUNTIME_READINESS_UNAVAILABLE');
+  assert.equal(f.counts().probeCalls, counts.probeCalls, 'no task probe after global readiness failed');
 });
 test('genuine postcommit Veto epoch before original HTTP200 remains fail-closed even after student control returns',async t=>{
   const f=await fixture(t,true,true);
