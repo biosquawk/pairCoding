@@ -15,6 +15,42 @@ test('explicit action only: same authenticated exact POST6/controlEpoch, durable
   assert.equal(f.live.getState().runtime?.execution?.modes.RUN_MAIN.canRun,false);assert.equal(f.live.getState().runtime?.execution?.modes.RUN_TESTS.canRun,true);
   assert.equal(f.maintenance().blocked,false);assert.deepEqual(JSON.parse(f.storage.data.get(storageKey)!).entries,[]);
 });
+
+test('ordinary editor state updates avoid rebuilding maintenance authority until a command needs it', async t=>{
+  const f=await fixture(t);
+  const client=f.live as unknown as {maintenanceStamp(): string};
+  const stamp=t.mock.method(client,'maintenanceStamp');
+  for(let turn=0;turn<20;turn++) f.receive('SESSION_STATE',{...f.b.session});
+  assert.equal(stamp.mock.callCount(),0);
+  assert.equal(f.maintenance().canPrepare,true);
+
+  const receipt=deferred();
+  f.post=()=>receipt.promise;
+  const pending=f.live.prepareRuntimeEnvironment();
+  assert.ok(stamp.mock.callCount()>0);
+  const before=stamp.mock.callCount();
+  f.receive('SESSION_STATE',{...f.b.session});
+  assert.ok(stamp.mock.callCount()>before);
+  receipt.resolve(prepared());
+  assert.equal(await pending,true);
+});
+
+test('a brief coach takeover still invalidates an in-flight preparation after student control returns', async t=>{
+  const f=await fixture(t), receipt=deferred();
+  let reads=0;
+  f.post=()=>receipt.promise;
+  f.get=async()=>{reads++;return f.b.project;};
+  const pending=f.live.prepareRuntimeEnvironment();
+  f.receive('CONTROL_PREPARE',{requestId:'temporary-coach-prepare',purpose:'fixture',path:'main.txt',basedOnWorkspaceVersion:1});
+  f.receive('CONTROL_STATE',{
+    controlEpoch:f.b.session.controlEpoch, writeOwner:'STUDENT', coachMode:f.b.session.coachMode,
+    interventionId:null, cooldownAfterVeto:false, purpose:null,
+  });
+  receipt.resolve(prepared());
+  assert.equal(await pending,false);
+  assert.equal(f.maintenance().uncertain,true);
+  assert.equal(reads,0);
+});
 test('lost response keeps SAME original, explicit recovery only; reconnect/version/epoch/session change never rewrites original',async t=>{
   const f=await fixture(t);f.post=async()=>{throw Error('response lost after server admission');};
   assert.equal(await f.live.prepareRuntimeEnvironment(),false);const original=f.posts()[0];assert.equal(f.maintenance().uncertain,true);

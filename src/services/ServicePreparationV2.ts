@@ -50,12 +50,13 @@ export class ServicePreparationV2 {
   private busy=false;
   private notice:{scope:string;message:string}|null=null;
   constructor(private readonly deps:{
-    current():Authority|null;requestId():string;publish():void;
+    current(captureStamp: boolean):Authority|null;requestId():string;publish():void;
     post(body:ServicePrepareRequest):Promise<unknown>;
     /** NEW real authenticated GET /api/project, validated/current before synchronous install. */
     refresh(authority:Readonly<Authority>):Promise<boolean>;
     isAbsence(error:unknown):boolean;
   }) {}
+  get inFlight(): boolean { return this.busy; }
   initialize(storage:StoragePort|undefined,key:string,clientId:string,priorError?:unknown) {
     this.storage=storage;this.key=key;this.store={version:1,clientId,entries:[]};
     try {
@@ -71,7 +72,7 @@ export class ServicePreparationV2 {
   }
   private entry(a:Authority|null) {return a&&a.clientId===this.store.clientId?this.store.entries.find(e=>e.projectId===a.projectId):undefined;}
   snapshot():ServicePreparationState {
-    const a=this.deps.current(),e=this.entry(a),uncertain=e?.phase==='UNKNOWN';
+    const a=this.deps.current(this.busy),e=this.entry(a),uncertain=e?.phase==='UNKNOWN';
     const notice=this.notice?.scope===a?.projectId?this.notice?.message:null;
     const continuation=uncertain?'Wynik przygotowania nieznany. „Dokończ przygotowanie” wyśle dokładnie oryginalne żądanie. Jeśli serwer go nie otrzymał, może wykonać pierwsze przygotowanie; wcześniej przyjęte żądanie zostanie uzgodnione bez ponownego tworzenia.':null;
     return {pending:this.busy,blocked:this.busy||!!this.fault&&!!this.storage||uncertain,uncertain,
@@ -95,10 +96,12 @@ export class ServicePreparationV2 {
     if(next.entries.length>64)throw Error('Limit zachowanych przygotowań. Nie usunięto nierozstrzygniętych żądań.');
     this.persist(next);
   }
-  private current(a:Authority):boolean {return equal(this.deps.current(),a)&&a.allowed;}
+  private current(a:Authority):boolean {return equal(this.deps.current(true),a)&&a.allowed;}
   async perform(reconcile=false):Promise<boolean> {
-    const view=this.snapshot(),a=this.deps.current();
-    if(!a||!(reconcile?view.canReconcile:view.canPrepare))return false;
+    const view=this.snapshot();
+    if(!(reconcile?view.canReconcile:view.canPrepare))return false;
+    const a=this.deps.current(true);
+    if(!a?.allowed)return false;
     this.busy=true;this.notice=null;this.deps.publish();
     let original=this.entry(a);
     try {

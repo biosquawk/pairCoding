@@ -232,8 +232,15 @@ export class LiveBackend {
   private connectionGeneration = id();
   private maintenanceSourceRevision = 0;
   private sourceRequests = 0;
+  private settingsMetadataReads = 0;
   private maintenanceRevision = 0;
   private maintenanceVector: unknown;
+  private get observingMaintenance(): boolean {
+    return this.servicePreparation.inFlight || this.settingsMetadataReads > 0;
+  }
+  private noteMaintenanceChange(): void {
+    if (this.observingMaintenance) this.maintenanceStamp();
+  }
   /** Maintenance authority, not the editor cache/WS publication generation. Observe at
    * semantic transitions, BEFORE snapshot handlers can clear hard guards. The monotonic
    * revision retains real change-and-return (ABA); READY/PENDING, presence and seq do not.
@@ -256,7 +263,7 @@ export class LiveBackend {
     return String(this.maintenanceRevision);
   }
   private readonly servicePreparation = new ServicePreparationV2({
-    current: () => this.servicePreparationAuthority(),requestId:id,publish:()=>this.publish(),
+    current: captureStamp => this.servicePreparationAuthority(captureStamp),requestId:id,publish:()=>this.publish(),
     // Explicit maintenance is not a 5s editor read. PreparedRuntimeResolver permits
     // 16 output roots: one engine read plus up to three Docker reads/root at3s.
     // RuntimeServiceNetwork needs at most ten sequential 10s commands (fresh create
@@ -285,7 +292,7 @@ export class LiveBackend {
     },
   });
 
-  private servicePreparationAuthority() {
+  private servicePreparationAuthority(captureStamp = true) {
     const p=this.project,s=this.session,e=p&&'execution' in p.capabilities?p.capabilities.execution:null,r=this.wiring.runtime.snapshot();
     if(!p||!s||!e)return null;
     const active=r.run&&['QUEUED','RUNNING','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(r.run.status);
@@ -298,7 +305,7 @@ export class LiveBackend {
       active?'Zatrzymaj i rozlicz bieżące wykonanie przed przygotowaniem.':undefined;
     return {projectId:p.projectId,clientId:this.clientId,sessionId:s.sessionId,workspaceVersion:this.state.workspaceVersion,
       configurationGeneration:e.runtime.configurationGeneration,controlEpoch:s.controlEpoch,
-      stamp:this.maintenanceStamp(),
+      stamp:captureStamp || this.observingMaintenance ? this.maintenanceStamp() : '',
       allowed:reason===undefined,reason};
   }
   private servicePreparationAuthorityMatches(a: Omit<NonNullable<ReturnType<LiveBackend['servicePreparationAuthority']>>,'reason'> & {reason?:string}): boolean {
@@ -644,7 +651,7 @@ export class LiveBackend {
   }
   private projectState(project: ProjectSnapshot) {
     this.bindDraftScope(project);
-    this.maintenanceStamp();
+    this.noteMaintenanceChange();
     this.clearForeignSnapshots(project.projectId);
     const previous=this.project;
     if (previous && previous.projectId!==project.projectId) {
@@ -652,7 +659,7 @@ export class LiveBackend {
     }
     if(previous && previous!==project && (previous.projectId!==project.projectId || JSON.stringify(previous.files)!==JSON.stringify(project.files))) this.wiring.sourceChanged();
     this.project = project;
-    this.maintenanceStamp();
+    this.noteMaintenanceChange();
     this.languagePresentation();
     // A same-cache file projection must not undo a newer global SESSION_STATE.
     this.state.workspaceVersion = previous === project
@@ -678,14 +685,14 @@ export class LiveBackend {
       content: this.saves.get(f.path)?.draft.content ?? this.documents.get(f.path)?.content ?? '', loaded: this.documents.has(f.path) || this.saves.has(f.path), loadError: this.loadErrors.get(f.path), readOnly: this.documents.get(f.path)?.readOnly }));
   }
   private sessionState(session: Wire.Session) {
-    this.maintenanceStamp();
+    this.noteMaintenanceChange();
     this.replaceFinishSession(session.sessionId);
     if (this.session && session.controlEpoch < this.session.controlEpoch) return;
     const authorityChanged=!this.session || session.sessionId!==this.session.sessionId ||
       session.controlEpoch!==this.session.controlEpoch || session.writeOwner!==this.session.writeOwner;
     if(this.session && authorityChanged) this.wiring.sourceChanged();
     this.session = session;
-    this.maintenanceStamp();
+    this.noteMaintenanceChange();
     // VIEW_CHANGED/timer/presence publications do not change editor authority. Clearing a
     // current completion here races its keyboard acceptance with our own view ACK.
     // Real ownership/epoch changes still invalidate synchronously; same-epoch PREPARE
@@ -841,7 +848,7 @@ export class LiveBackend {
   private installSnapshot(bundle: BundleSnapshot, seq: number) {
     // Never let synchronous cache replacement erase an observed PREPARE/Veto/write
     // or operation guard before maintenance has recorded its invalidation.
-    this.maintenanceStamp();
+    this.noteMaintenanceChange();
     const incoming=bundle.activeDocument,prior=incoming&&this.documents.get(incoming.path);
     if(prior&&incoming&&(prior.version!==incoming.version||prior.content!==incoming.content||prior.readOnly!==incoming.readOnly))this.maintenanceSourceRevision++;
     this.wiring.invalidate('SCOPE');
@@ -2096,6 +2103,31 @@ export class LiveBackend {
       session.workspaceVersion !== expectedVersion) return false;
     return !this.preparing && !this.vetoPending && !this.saves.size && !this.pendingSteps.size && !this.state.fileConflict;
   }
+
+  private async refreshSettingsProject(before: ProjectSnapshot, expectedVersion: number) {
+    // The session version can advance through a late committed coach step even
+    // when the editor correctly dropped rendering after Veto.
+    const runtime = this.wiring.runtime.snapshot();
+    const allowed = () => this.canReadSettingsProject(before, expectedVersion);
+    if (!allowed() || runtime.pending || runtime.reconciliationRequired || before.workspaceVersion >= expectedVersion ||
+        expectedVersion !== this.state.workspaceVersion) throw new Error('Stan projektu wymaga synchronizacji. Zachowano formularz.');
+    this.settingsMetadataReads++;
+    try {
+      const stamp = this.maintenanceStamp();
+      const generation = this.generation;
+      const current = () => allowed() && generation === this.generation && stamp === this.maintenanceStamp();
+      const value = await this.http<ProjectV2>('/api/project');
+      if (!current() || !validateV2WireShape('Project', value) ||
+          !matchesSettingsProject(value, before, expectedVersion) || !matchesSettingsRuntime(value, before) ||
+          !this.wiring.runtime.applyProject(value, runtime.run) || !current()) {
+        throw new Error('Odczyt projektu nie potwierdził bieżącej sesji i wersji. Zachowano formularz.');
+      }
+      this.invalidateEditorView();
+      if (sameJSON(value.files, before.files)) this.wiring.sourceChanged();
+      this.projectState(value);
+    } finally { this.settingsMetadataReads--; }
+  }
+
   async saveRuntimeSettings(settings:SettingsV2,expectedWorkspaceVersion:number):Promise<SettingsSaveResultV2> {
     if(this.wiring.runtime.snapshot().pending||this.servicePreparation.snapshot().blocked)return {ok:false,message:'Operacja trwa lub przygotowanie wymaga uzgodnienia. Zachowano formularz.'};
     const scope=this.getReportHistoryScope();
@@ -2103,22 +2135,8 @@ export class LiveBackend {
       await this.flushAll(()=>scope===this.getReportHistoryScope());
       if(!scope || scope!==this.getReportHistoryScope()) throw new Error('Sesja zmieniła się. Zachowano formularz.');
       if(this.project && this.project.workspaceVersion!==this.state.workspaceVersion) {
-        // Veto may cut off rendering of a step which the server already committed.
-        // ACK/session version alone cannot supply its Project/files or rebind runtime.
-        // Read current metadata once; never render that late step or replay a SAVE.
-        const before=this.project, runtime=this.wiring.runtime.snapshot();
-        const allowed=()=>this.canReadSettingsProject(before, expectedWorkspaceVersion);
-        if(!allowed()||runtime.pending||runtime.reconciliationRequired||before.workspaceVersion>=expectedWorkspaceVersion||
-          expectedWorkspaceVersion!==this.state.workspaceVersion)throw new Error('Stan projektu wymaga synchronizacji. Zachowano formularz.');
-        const stamp=this.maintenanceStamp(), generation=this.generation;
-        const current=()=>allowed()&&generation===this.generation&&stamp===this.maintenanceStamp();
-        const value=await this.http<ProjectV2>('/api/project');
-        if(!current()||!validateV2WireShape('Project',value)||
-          !matchesSettingsProject(value,before,expectedWorkspaceVersion)||!matchesSettingsRuntime(value,before)||
-          !this.wiring.runtime.applyProject(value,runtime.run)||!current())throw new Error('Odczyt projektu nie potwierdził bieżącej sesji i wersji. Zachowano formularz.');
-        this.invalidateEditorView();
-        if(sameJSON(value.files,before.files))this.wiring.sourceChanged();
-        this.projectState(value);
+        await this.refreshSettingsProject(this.project,expectedWorkspaceVersion);
+        if(scope!==this.getReportHistoryScope()) throw new Error('Sesja zmieniła się. Zachowano formularz.');
       }
       this.applyRuntimeProject();
       const result=await this.wiring.runtime.saveSettings(settings,expectedWorkspaceVersion);
