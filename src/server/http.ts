@@ -433,6 +433,22 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(languageProjection(bound).providerGeneration!==project.capabilities.language.providerGeneration)fail(409,'PROJECT_STATE_CHANGED','Local provider configuration changed during snapshot.');
     return {session:state,project,activeDocument,proposals:clone(proposals),lastRun:clone(currentRuntimeRun()),report:clone(report),chat:clone(chat),languageBootstrap:binding?.bootstrap()??null};
   }
+  function captureReadinessSource(core: ReturnType<typeof currentCore>) {
+    return {
+      workspaceVersion: core.workspace.workspaceVersion,
+      settingsHash: core.readSettings().sourceSha256,
+      controlEpoch: core.session.state.controlEpoch,
+      viewPath: core.session.state.activeFilePath,
+    };
+  }
+
+  function readinessSourceChanged(core: ReturnType<typeof currentCore>, source: ReturnType<typeof captureReadinessSource> | undefined) {
+    return source !== undefined && (core.workspace.workspaceVersion !== source.workspaceVersion ||
+      core.readSettings().sourceSha256 !== source.settingsHash ||
+      core.session.state.controlEpoch !== source.controlEpoch ||
+      core.session.state.activeFilePath !== source.viewPath);
+  }
+
   /** Read-only, one in-flight measurement per authenticated peer. Never holds the source
    * FIFO across a probe or queues CODE_CHANGED/Veto behind readiness. No cached authority. */
   function refreshReadiness(ws:WebSocket) {
@@ -454,22 +470,22 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     void (async()=>{
       while(current()) {
         const core=currentCore();
-        let version:number|undefined,hash:string|null|undefined,epoch:number|undefined,viewPath:string|null|undefined;
-        const changed=()=>version!==undefined && (core.workspace.workspaceVersion!==version || core.readSettings().sourceSha256!==hash || core.session.state.controlEpoch!==epoch || core.session.state.activeFilePath!==viewPath);
+        let source: ReturnType<typeof captureReadinessSource> | undefined;
         try {
           const bundle=await getBundle(true,()=>{
             if(!current())fail(409,'PROJECT_STATE_CHANGED','Readiness peer changed before source materialization.');
-            version=core.workspace.workspaceVersion;hash=core.readSettings().sourceSha256;epoch=core.session.state.controlEpoch;viewPath=core.session.state.activeFilePath;
+            source = captureReadinessSource(core);
           });
           if(!current())return;
           if(controlPreparing || core.session.state.writeOwner!=='STUDENT'){peer.readinessDeferred=true;return;}
           // An intervening edit/settings/Veto may invalidate a measured projection, never
           // the original edit ACK. Re-read only on witnessed source/control change.
-          if(changed() || bundle.session.lastServerSeq!==core.session.state.lastServerSeq)continue;
+          if(readinessSourceChanged(core, source) || bundle.session.lastServerSeq!==core.session.state.lastServerSeq)continue;
           emit('SESSION_SNAPSHOT',bundle);return;
         } catch(error) {
-          if(current() && (error as {code?:string}).code==='PROJECT_STATE_CHANGED' && changed())continue;
-          if(current())emit('ERROR',apiError(error));
+          if(!current())return;
+          if((error as {code?:string}).code==='PROJECT_STATE_CHANGED' && readinessSourceChanged(core, source))continue;
+          emit('ERROR',apiError(error));
           return; // A failed read grants nothing; a later refresh/reconnect retries.
         }
       }
