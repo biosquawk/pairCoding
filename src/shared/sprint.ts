@@ -81,6 +81,27 @@ export function closeAttempt(a:SprintAttempt,version:number,action:SprintAction)
 function validId(value: unknown): boolean {
   return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value);
 }
+const sprintActionFields: Record<SprintAction, readonly string[]> = {
+  start: ['topics', 'level', 'budgetMinutes'],
+  new: ['topics', 'level', 'budgetMinutes'],
+  next: [], easier: [], harder: [], deeper: [], bugfix: [], example: [], resume: [],
+  selfAssess: ['selfAssessment'],
+  topic: ['topicId'],
+  extend: ['budgetMinutes'],
+};
+const sprintCommandFields = ['requestId', 'clientId', 'projectId', 'sessionId', 'expectedSprintId', 'expectedAttemptId', 'action'];
+
+/** Validate the wire envelope. Action-specific values are checked against the current sprint. */
+export function validSprintCommandEnvelope(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const command = value as SprintCommand;
+  if (typeof command.action !== 'string' || !Object.hasOwn(sprintActionFields, command.action)) return false;
+  const requiredIds = [command.requestId, command.clientId, command.projectId];
+  const optionalIds = [command.sessionId, command.expectedSprintId, command.expectedAttemptId];
+  const fields = [...sprintCommandFields, ...sprintActionFields[command.action]];
+  return requiredIds.every(validId) && optionalIds.every(id => id === null || validId(id)) &&
+    Object.keys(command).every(key => fields.includes(key));
+}
 function integerInRange(value: number, min: number, max: number): boolean {
   return Number.isSafeInteger(value) && value >= min && value <= max;
 }

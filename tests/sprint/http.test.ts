@@ -99,6 +99,16 @@ test('TEST201 forged results/task IDs are rejected, old projects and unavailable
  const f=await fixture(t);
  assert.equal((await f.req('POST','/api/durable-project/sprint',f.body('start',{topics:['http'],level:1,budgetMinutes:60,testOutcome:'PASSED'}))).status,400);
  assert.equal((await f.req('POST','/api/durable-project/sprint',f.body('next',{taskId:'foreign'}))).status,400);
+ const invalid = [
+   { ...f.body('next'), action: 'constructor' },
+   { ...f.body('next'), expectedSprintId: undefined },
+   { ...f.body('next'), clientId: ['sprint-tab'] },
+ ];
+ for (const command of invalid) {
+   const rejected = await f.req('POST', '/api/durable-project/sprint', command);
+   assert.equal(rejected.status, 400);
+   assert.equal(rejected.body.code, 'INVALID_SPRINT_COMMAND');
+ }
  await f.command('start',{topics:['missing'],level:1,budgetMinutes:60},400);assert.equal(f.view.sprint,null);
  const curriculum=JSON.parse(fs.readFileSync(path.join(f.pack,'curriculum.json'),'utf8'));curriculum.tasks.forEach((task:any)=>task.ready=false);fs.writeFileSync(path.join(f.pack,'curriculum.json'),JSON.stringify(curriculum));
  // No fabricated exercise is opened.

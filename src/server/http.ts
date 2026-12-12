@@ -48,7 +48,7 @@ import { RuntimeClientOwnership } from './runtime-coordinator/RuntimeClientOwner
 import {canonical,sha256} from './runtime-coordinator/storage';
 import {readLearningPack,installLearningTask,learningTaskPath} from './sprint/LearningPack';
 import {sprintContext,sprintReportFacts} from './sprint/sprintFacts';
-import {selectTask,currentAttempt,closeAttempt,type SprintState,type SprintView,type SprintCommand} from '../shared/sprint';
+import {selectTask,currentAttempt,closeAttempt,validSprintCommandEnvelope,type SprintState,type SprintView,type SprintCommand} from '../shared/sprint';
 import type { ReconcileMutationRequestV2 } from '../shared/runtime-mutation-v2';
 
 /** Network AI receives structural Run facts, never local stdout/stderr or future Run fields. */
@@ -865,17 +865,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   async function sprintHttp(req:IncomingMessage,res:ServerResponse):Promise<void> {
     if(req.method==='GET'){respond(res,200,sprintView());return;}
     if(req.method!=='POST')fail(404,'NOT_FOUND','Unknown sprint method.');
-    const b=await readBody(req) as SprintCommand;
-    const id=(v:unknown)=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
-    const actions=['start','new','next','easier','harder','deeper','bugfix','example','selfAssess','resume','topic','extend'];
-    const fields=['requestId','clientId','projectId','sessionId','expectedSprintId','expectedAttemptId','action'];
-    if(b?.action==='start'||b?.action==='new')fields.push('topics','level','budgetMinutes');
-    if(b?.action==='selfAssess')fields.push('selfAssessment');
-    if(b?.action==='extend')fields.push('budgetMinutes');
-    if(b?.action==='topic')fields.push('topicId');
-    if(!b||!id(b.requestId)||!id(b.clientId)||!id(b.projectId)||!(b.sessionId===null||id(b.sessionId))||
-      !(b.expectedSprintId===null||id(b.expectedSprintId))||!(b.expectedAttemptId===null||id(b.expectedAttemptId))||
-      !actions.includes(b.action)||Object.keys(b).some(k=>!fields.includes(k)))fail(400,'INVALID_SPRINT_COMMAND','Invalid sprint action/fields.');
+    const b = await readBody(req) as SprintCommand;
+    if (!validSprintCommandEnvelope(b)) fail(400, 'INVALID_SPRINT_COMMAND', 'Invalid sprint action/fields.');
     if(!durable||b.projectId!==durable.view().id)fail(409,'DURABLE_PROJECT_REQUIRED','Open the expected training project.');
     const hash=sha256(Buffer.from(JSON.stringify(b)));
     const duplicate=durable.snapshot().sprint?.requests.find(r=>r.requestId===b.requestId);
