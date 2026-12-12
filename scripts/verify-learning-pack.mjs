@@ -19,6 +19,18 @@ export function selectTasks(pack, ids) {
  check(new Set(names).size===names.length,'Duplicate task ID');
  return names.map(id=>{const task=pack.tasks.find(t=>t.id===id);check(task,'Unknown task ID: '+id);return task;});
 }
+
+function readPreparedJob(prepared) {
+ check(prepared&&path.isAbsolute(prepared),'Explicit prepared job required');
+ const {bytes}=readPrivate(path.join(prepared,'receipt.json'),4*1024*1024);
+ const receipt=JSON.parse(bytes.toString('utf8'));
+ const cacheRoot=receipt?.cacheEvidence?.root;
+ check(receipt?.status==='PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION'&&/^sha256:[a-f0-9]{64}$/.test(receipt.imageId)&&
+  receipt.request?.family==='java-maven'&&receipt.request.workingDirectory==='.'&&typeof cacheRoot==='string'&&path.isAbsolute(cacheRoot),
+ 'Prepared Java receipt required');
+ return receipt;
+}
+
 export function main(args=process.argv.slice(2)) {
 const [mode,output,...rest]=args;
 const prepared=mode==='verify'?rest.shift():undefined;
@@ -28,6 +40,7 @@ check(['stage','verify'].includes(mode)&&output&&path.isAbsolute(output),'Use st
 const pack=JSON.parse(fs.readFileSync(path.join(root,'curriculum.json'),'utf8'));
 const tasks=rest.length?selectTasks(pack,rest[1]):pack.tasks;
 check(!fs.existsSync(output),'Evidence/output already exists; preserve it, do not retry blindly.');
+const receipt=mode==='verify'?readPreparedJob(prepared):undefined;
 fs.mkdirSync(output,{mode:0o700});
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const copy=(from,to)=>{
@@ -46,10 +59,6 @@ if(mode==='stage'){
  }
  console.log(JSON.stringify({project:path.join(output,tasks[0].id),profile:'java-maven-21',tasks:tasks.map(t=>t.id)}));
 } else {
- check(prepared&&path.isAbsolute(prepared),'Explicit prepared job required');
- const receipt=JSON.parse(fs.readFileSync(path.join(prepared,'receipt.json'),'utf8'));
- check(receipt.status==='PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION'&&/^sha256:[a-f0-9]{64}$/.test(receipt.imageId)&&
-  receipt.request.family==='java-maven'&&receipt.request.workingDirectory==='.'&&receipt.cacheEvidence.root,'Prepared Java receipt required');
  const deadline=Date.now()+275000,results=[];
  let active=null,cleaning=false;
  const cleanup=()=>{

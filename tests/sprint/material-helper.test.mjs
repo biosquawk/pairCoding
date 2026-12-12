@@ -19,6 +19,19 @@ test('verify requires explicit IDs before creating output or calling Docker',t=>
   assert.throws(()=>main(args));assert.equal(fs.existsSync(out),false);
  }
 });
+test('invalid prepared receipts leave the requested evidence path available for retry', t => {
+ const dir=temporary(t),out=path.join(dir,'output'),prepared=path.join(dir,'prepared');
+ fs.mkdirSync(prepared);
+ const args=['verify',out,prepared,'--ids','map-dto'];
+ for(const receipt of [null, '{}', '{', JSON.stringify({
+   status:'PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION',imageId:'sha256:'+'1'.repeat(64),
+   request:{family:'java-maven',workingDirectory:'.'},cacheEvidence:{root:'relative/cache'},
+ })]) {
+  if(receipt!==null) fs.writeFileSync(path.join(prepared,'receipt.json'),receipt);
+  assert.throws(()=>main(args));
+  assert.equal(fs.existsSync(out),false);
+ }
+});
 test('stage copies only selected exercises, leaves originals untouched and refuses overwrite',t=>{
  const dir=temporary(t),out=path.join(dir,'stage');
  main(['stage',out,'--ids','map-dto,validate-input']);

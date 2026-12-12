@@ -10,6 +10,7 @@ export const boundedFiles = [
   'tests/sprint/app-workspace-view.test.ts',
   'tests/sprint/http.test.ts',
   'tests/sprint/late-snapshots.test.ts',
+  'tests/sprint/material-helper.test.mjs',
   'tests/sprint/selector.test.ts',
   'tests/snapshots/snapshot.test.ts',
   'tests/core/core.test.ts',
