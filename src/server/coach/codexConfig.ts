@@ -61,7 +61,9 @@ export function routeCodex(configuration: Readonly<CodexConfig>, context?: Reado
   const tier = override ?? context?.modelTier ?? configuration.tier;
   const turnText = context?.editorRequest?.text ?? context?.messages.at(-1)?.text ?? '';
   const failed = !!context?.lastRun && (context.lastRun.status !== 'SUCCEEDED' || context.lastRun.testOutcome === 'FAILED');
-  const advanced = failed || !!context?.editorRequest?.fullSolution ||
+  const asksAboutRun = context?.trigger?.reason === 'RUN' ||
+    /\b(?:last (?:test )?run|failing tests?|failed tests?|ostatn\p{L}* (?:uruchomieni\p{L}*|test\p{L}*)|nieudan\p{L}* (?:uruchomieni\p{L}*|test\p{L}*))\b/iu.test(turnText);
+  const advanced = failed && asksAboutRun || !!context?.editorRequest?.fullSolution ||
     /\b(?:debug\w*|stack trace|segfault|diagnose|full solution|błąd|kompilacj\w*|następny krok)\b/iu.test(turnText);
   const trivial = !!context && context.editorRequest?.intent === 'COMMENT' && !advanced;
   const modelTier = tier === 'auto' ? trivial ? 'luna' : advanced ? 'sol' : 'terra' : tier;

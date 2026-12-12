@@ -6,6 +6,7 @@ import path from 'node:path';
 import {loadCodexConfig,routeCodex,DEFAULT_CONFIG_PATH} from '../../src/server/coach/codexConfig';
 import {codexCoachArgs} from '../../src/server/coach/CodexProvider';
 import {selectedCoachProvider} from '../../src/server/coach/provider';
+import type {CoachContext} from '../../src/server/coach/context';
 
 test('configured Codex is enabled by default and an explicit off wins',()=>{
   assert.equal(selectedCoachProvider({}),'codex');
@@ -46,6 +47,26 @@ test('explicit operator overrides reach Codex arguments even when the exercise u
     assert.equal(args[args.indexOf('--model') + 1], expectedModel);
     assert.ok(args.includes(`model_reasoning_effort="${expectedEffort}"`));
   }
+});
+
+test('a past failed run escalates its diagnosis without escalating an unrelated later turn', () => {
+  const config = loadCodexConfig(DEFAULT_CONFIG_PATH, {});
+  const createdAt = '2026-01-01T10:00:00Z';
+  const context: CoachContext = {
+    workspaceVersion: 4, controlEpoch: 0, taskMode: 'IMPLEMENTATION', taskFilePath: null, reviewNotesPath: 'review.md',
+    activeFilePath: 'main.py', timer: {status:'STOPPED',elapsedMs:0,limitMs:null}, documents: [], omittedPaths: [],
+    trigger: {reason:'CHAT',messageId:'question'}, previousInterventions: [],
+    messages: [{messageId:'question',author:'STUDENT',text:'Hi, can you see the active file?',createdAt}],
+    lastRun: {runId:'past-run',mode:'RUN_TESTS',status:'FAILED',exitCode:1,workspaceVersionAtStart:3,
+      workspaceChangedDuringRun:false,testOutcome:'FAILED',testCount:3,startedAt:createdAt,finishedAt:createdAt},
+  };
+  assert.deepEqual(routeCodex(config, context), {model:'gpt-6.1-terra',reasoning_effort:'low'});
+  const comment = {intent:'COMMENT',text:'Dopisz krótki komentarz.',line:1,path:'main.py',documentVersion:4} as const;
+  assert.deepEqual(routeCodex(config, {...context, editorRequest:comment}), {model:'gpt-6-luna',reasoning_effort:'none'});
+  const followup = {...context, messages:[{...context.messages[0],text:'What happened on the last test run?'}]};
+  assert.deepEqual(routeCodex(config, followup), {model:'gpt-6.1-sol',reasoning_effort:'medium'});
+  assert.deepEqual(routeCodex(config, {...context, modelTier:'luna'}), {model:'gpt-6-luna',reasoning_effort:'low'});
+  assert.deepEqual(routeCodex(config, {...followup, modelTier:'luna'}), {model:'gpt-6-luna',reasoning_effort:'medium'});
 });
 
 test('invalid or missing configuration fails explicitly rather than silently switching models',t=>{

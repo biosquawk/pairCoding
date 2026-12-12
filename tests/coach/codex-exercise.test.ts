@@ -162,7 +162,8 @@ test('automatic routing selects fast comments, normal teaching and failed-run de
   assert.deepEqual(routeCodex(config, context), {model:'gpt-6.1-terra',reasoning_effort:'low'});
   const comment = { path: 'main.py', documentVersion: 1, line: 1, text: 'Add a comment', intent: 'COMMENT' as const };
   assert.equal(routeCodex(config, { ...context, editorRequest: comment }).reasoning_effort, 'none');
-  assert.deepEqual(routeCodex(config, { ...context, lastRun: failed }), {model:'gpt-6.1-sol',reasoning_effort:'medium'});
+  assert.deepEqual(routeCodex(config, { ...context, lastRun: failed, trigger:{reason:'RUN',messageId:null} }),
+    {model:'gpt-6.1-sol',reasoning_effort:'medium'});
   assert.equal(routeCodex(config, undefined, 'sol').reasoning_effort, 'medium');
 });
 
