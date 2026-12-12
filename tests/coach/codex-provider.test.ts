@@ -55,6 +55,27 @@ test('Codex accepts error notices and planning items, and discards a poisoned re
   assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
 });
 
+test('a resumed turn that has already started is accounted for and is not automatically sent again', async t => {
+  const f = await fake(t, `
+    fs.appendFileSync(record+'.attempts',argv.includes('resume')?'resume\\n':'fresh\\n');
+    if(argv.includes('resume')){
+      emit({type:'thread.started',thread_id:'synthetic'});
+      emit({type:'turn.started'});
+      emit({type:'turn.failed',error:{message:'stream disconnected before completion'}});
+    }else{${success}}
+  `);
+  const budget = new ModelBudget();
+  const provider = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000, undefined, undefined, undefined, budget);
+  const signal = new AbortController().signal;
+  await provider.decide(context, signal);
+  await assert.rejects(provider.decide(context, signal), {message:'COACH_CODEX_INCOMPLETE',requestStarted:true});
+  assert.equal(budget.snapshot().calls, 2);
+  assert.equal(budget.snapshot().unmeasuredAborts, 1);
+  assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\n');
+  await provider.decide(context, signal);
+  assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
+});
+
 test('a stale managed credential is refreshed regardless of mtime and one auth retry is allowed', async t => {
   const f = await fake(t, `
     const target=require('node:path').join(process.env.CODEX_HOME,'auth.json');

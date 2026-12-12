@@ -66,7 +66,7 @@ function classifyCodexFailure(text: unknown): CoachFailureCode | undefined {
 
 export class CodexFailure extends Error {
   readonly diagnostic: CoachFailure;
-  constructor(code: string, exitCode: number | null = null, readonly retryAuth = false) {
+  constructor(code: string, exitCode: number | null = null, readonly retryAuth = false, readonly requestStarted = false) {
     super(code);
     const safeCode = code === 'COACH_CODEX_ABSOLUTE_EXE_REQUIRED' ? 'COACH_CODEX_START_FAILED' :
       coachFailureCodes.find(value => value === code) ?? 'COACH_CODEX_INCOMPLETE';
@@ -173,8 +173,11 @@ export class CodexCoachProvider implements CoachProvider {
           }
           if (!retriedResume && thread.id &&
               ['COACH_CODEX_TOOL_EVENT', 'COACH_CODEX_UNEXPECTED_EVENT', 'COACH_CODEX_INCOMPLETE'].includes(error.diagnostic.code)) {
-            retriedResume = true;
             this.resetExerciseThread();
+            // The first request may already have incurred usage. A new user
+            // request can use the fresh thread without silently paying twice.
+            if (error.requestStarted) throw error;
+            retriedResume = true;
             generation = this.exerciseGeneration;
             thread = { turns: 0, inputTokens: 0 };
             continue;
@@ -255,7 +258,13 @@ export class CodexCoachProvider implements CoachProvider {
         let threadId: string | undefined;
         let diagnostic: CoachFailureCode | undefined, stderrTail = '';
         let stdoutUsage: NativeUsage | undefined;
-        const dispatched = () => { audit?.started(); recordUsage?.markStarted(); };
+        let requestStarted = false;
+        const dispatched = () => {
+          if (requestStarted) return;
+          requestStarted = true;
+          audit?.started();
+          recordUsage?.markStarted();
+        };
         const stop=(code:string)=>{
           failure??=code;
           if(kill||settled)return;
@@ -362,6 +371,7 @@ export class CodexCoachProvider implements CoachProvider {
             const fromRollout = rollout && await readTurnUsage(rollout.file, previousRollout?.size).catch(() => undefined);
             // Without a native rollout, a compatible wrapper may supply per-invocation JSONL.
             const measured = fromRollout || (completed && !rollout && !previousRollout ? stdoutUsage : undefined);
+            if (measured || completed) dispatched();
             if (measured) {
               audit?.measured({ ...measured, totalTokens: measured.inputTokens + measured.outputTokens,
                 cachedInputTokens: measured.cachedInputTokens ?? null });
@@ -379,7 +389,7 @@ export class CodexCoachProvider implements CoachProvider {
             recordUsage?.abort();
             auditCode = diagnostic ?? failure ?? (answerInvalid ? 'COACH_CODEX_INVALID_RESPONSE' : 'COACH_CODEX_INCOMPLETE');
             reject(new CodexFailure(auditCode, code ?? running.exitCode,
-              auditCode === 'COACH_CODEX_AUTH_REQUIRED' && !!credentialHome?.shouldRetryAuth()));
+              !requestStarted && auditCode === 'COACH_CODEX_AUTH_REQUIRED' && !!credentialHome?.shouldRetryAuth(), requestStarted));
           }
           else {
             try {
