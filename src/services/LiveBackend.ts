@@ -1192,8 +1192,13 @@ export class LiveBackend {
     }
     this.projectState(this.project!); this.persist(); this.schedule(path); this.publish();
   }
+  private ownsCoachStep(p: ServerPayloads['COACH_STEP_EDIT']) {
+    return this.synced && !this.vetoPending && !this.invalidInterventions.has(p.interventionId) &&
+      this.session?.writeOwner === 'COACH' && this.session.controlEpoch === p.controlEpoch &&
+      this.session.interventionId === p.interventionId;
+  }
   private async coachStep(p: ServerPayloads['COACH_STEP_EDIT']) {
-    if (!this.synced || this.vetoPending || this.invalidInterventions.has(p.interventionId) || this.session?.writeOwner !== 'COACH' || this.session.controlEpoch !== p.controlEpoch || this.session.interventionId !== p.interventionId) {
+    if (!this.ownsCoachStep(p)) {
       if (this.saves.has(p.path)) void this.loadFile(p.path, true).catch(e => this.fail(e));
       return;
     }
@@ -1203,7 +1208,8 @@ export class LiveBackend {
       const content = applyWireEdit(doc.content, p.range, p.textBlock);
       const generation = this.generation;
       const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content)))].map(n => n.toString(16).padStart(2, '0')).join('');
-      if (generation !== this.generation || this.vetoPending || this.invalidInterventions.has(p.interventionId) || this.session?.controlEpoch !== p.controlEpoch) return;
+      if (generation !== this.generation || !this.ownsCoachStep(p)) return;
+      if (!this.hasLiveCoachAnchor(p.path, p.baseVersion) || this.pendingSteps.size) { this.resync(); return; }
       if (hash !== p.contentHash) throw new Error('Niezgodny hash kroku. Wymagana synchronizacja.');
       this.invalidateEditorView();
       this.selectedView = null; this.selectionRequest++;
@@ -1213,9 +1219,11 @@ export class LiveBackend {
   }
   stepRendered(step: CoachEditStep, actualContent: string) {
     const pending = step.stepId && this.pendingSteps.get(step.stepId);
-    if (!pending || this.invalidInterventions.has(step.interventionId) || this.vetoPending || !this.synced || this.session?.controlEpoch !== step.controlEpoch) return;
-    if (actualContent !== pending.content) { this.fail(new Error('Model edytora nie zgadza się z zapisanym krokiem.')); this.resync(); return; }
+    if (!pending) return;
     const p = pending.step;
+    if (!this.ownsCoachStep(p) || p.interventionId !== step.interventionId || p.controlEpoch !== step.controlEpoch) return;
+    if (!this.hasLiveCoachAnchor(p.path, p.baseVersion)) { this.resync(); return; }
+    if (actualContent !== pending.content) { this.fail(new Error('Model edytora nie zgadza się z zapisanym krokiem.')); this.resync(); return; }
     this.invalidateEditorView();
     this.documents.set(p.path, { ...this.documents.get(p.path)!, content: pending.content, version: p.version, contentHash: p.contentHash });
     if (this.project) { this.project.workspaceVersion = p.workspaceVersion; const f = this.project.files.find(f => f.path === p.path); if (f) f.version = p.version; this.projectState(this.project); }

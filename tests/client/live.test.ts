@@ -5,6 +5,7 @@ import { LiveBackend, applyWireEdit } from '../../src/services/LiveBackend';
 import { PairCoachClient } from '../../src/services/PairCoachClient';
 import { mapProposal, mapRun, mapReport } from '../../src/services/liveMapper';
 import type * as Wire from '../../src/shared/protocol';
+import type { CoachEditStep } from '../../src/types/paircoach';
 
 const pause = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 const document = (content = 'hello', version = 1): Wire.Document => ({ path: 'solution.ts', version, content, contentHash: createHash('sha256').update(content).digest('hex'), languageId: 'typescript', eol: 'LF', utf8Bom: false, readOnly: false });
@@ -109,14 +110,37 @@ test('TEST010/011 veto stops old steps synchronously, permits protected local dr
   const veto = f.ws.sent.find(m => m.type === 'VETO_ESCAPE'); f.ack(veto, 2, { controlEpoch: 3, documentVersion: null });
   assert.equal(f.client.getState().controlEpoch, 3); assert.equal(f.changes().length, 0, 'conflict must not autosave over disk');
 });
-test('STEP_RENDERED only after renderer callback; coach content never echoes CODE_CHANGED', async t => {
+test('STEP_RENDERED only after renderer callback; coach content never echoes CODE_CHANGED', {timeout:3000}, async t => {
   const f = await fixture(); t.after(() => f.client.close());
   f.receive('CONTROL_STATE', { writeOwner: 'COACH', controlEpoch: 2, coachMode: 'INTERVENING', cooldownAfterVeto: false, interventionId: 'intervention', purpose: 'demo' });
-  let step: any; f.client.subscribe('step', payload => { step = payload; });
+  const rendered = new Promise<CoachEditStep>(resolve => f.client.subscribe('step', resolve));
   f.receive('COACH_STEP_EDIT', { stepId: 'step', interventionId: 'intervention', controlEpoch: 2, path: 'solution.ts', baseVersion: 1, version: 2, workspaceVersion: 2, range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 6 }, textBlock: 'coach', contentHash: document('coach').contentHash });
-  await pause(15); assert.ok(step); assert.equal(f.ws.sent.filter(m => m.type === 'STEP_RENDERED').length, 0);
+  const step = await rendered;
+  assert.equal(f.ws.sent.filter(m => m.type === 'STEP_RENDERED').length, 0);
   f.client.stepRendered(step, 'coach');
   assert.equal(f.ws.sent.filter(m => m.type === 'STEP_RENDERED').length, 1); assert.equal(f.changes().length, 0); assert.equal(f.client.getState().files.find(x => x.path === 'solution.ts')?.version, 2);
+});
+for (const timing of ['before hash verification', 'before renderer acknowledgement']) test(
+  `external edit ${timing} prevents a stale coach step from replacing the document`, {timeout:3000}, async t => {
+  const f = await fixture(); t.after(() => f.client.close());
+  f.receive('CONTROL_STATE', { writeOwner: 'COACH', controlEpoch: 2, coachMode: 'INTERVENING', cooldownAfterVeto: false, interventionId: 'intervention', purpose: 'demo' });
+  const steps: CoachEditStep[] = [];
+  const received = new Promise<CoachEditStep>(resolve => f.client.subscribe('step', step => { steps.push(step); resolve(step); }));
+  const resyncing = new Promise<void>(resolve => f.client.subscribe('state', state => { if (state.isOffline) resolve(); }));
+  f.receive('COACH_STEP_EDIT', { stepId: 'step', interventionId: 'intervention', controlEpoch: 2, path: 'solution.ts',
+    baseVersion: 1, version: 2, workspaceVersion: 2,
+    range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 6 }, textBlock: 'coach',
+    contentHash: document('coach').contentHash });
+  const step = timing === 'before renderer acknowledgement' ? await received : null;
+  const external = document('external', 3);
+  f.setRemote(external);
+  f.receive('EXTERNAL_FILE_SYNC', { operation: 'UPDATED', path: external.path, version: 3, workspaceVersion: 3, document: external });
+  if (step) f.client.stepRendered(step, 'coach');
+  await resyncing;
+  assert.equal(steps.length, step ? 1 : 0);
+  assert.equal(f.client.getState().files.find(file => file.path === external.path)?.content, external.content);
+  assert.equal(f.ws.sent.some(message => message.type === 'STEP_RENDERED'), false);
+  assert.equal(f.changes().length, 0);
 });
 test('seq gap halts steps, disconnects and retains draft; duplicate seq does not apply', async t => {
   const f = await fixture(); t.after(() => f.client.close());
