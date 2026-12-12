@@ -20,6 +20,27 @@ function measuredFreshInput(totals: TokenUsageTotals): number | null {
   return freshInputFromCounts(totals.observedSubtotal ?? totals);
 }
 
+function usageIncomplete(totals: TokenUsageTotals, storageError: boolean): boolean {
+  return storageError || totals.pending > 0 || totals.unmeasured > 0;
+}
+
+function sessionTokenCounts(usage: TokenUsageView | undefined, emptyProject: boolean) {
+  if (!usage) {
+    const count = emptyProject ? 0 : null;
+    return { fresh: count, cached: count, lowerBound: false };
+  }
+  const { session, storageError } = usage;
+  const freshInput = measuredFreshInput(session);
+  const subtotal = session.observedSubtotal;
+  const output = subtotal?.outputTokens ?? session.outputTokens ?? 0;
+  return {
+    fresh: (freshInput ?? 0) + output,
+    cached: subtotal?.cachedInputTokens ?? session.cachedInputTokens ?? 0,
+    lowerBound: usageIncomplete(session, storageError) || !!session.missingCacheCalls ||
+      freshInput === null || session.cachedInputTokens === null || session.outputTokens === null,
+  };
+}
+
 export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offline, receivedAt }: {
   usage?: TokenUsageView; locale: 'pl' | 'en'; projectName?: string; exerciseOpen: boolean; offline: boolean; receivedAt?: number;
 }) {
@@ -33,27 +54,18 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
   const label = text('Tokeny sesji', 'Session tokens');
   const pending = usage?.session.pending ?? 0;
   const missing = usage?.session.unmeasured ?? 0;
-  const session = usage?.session;
-  const empty = !!projectName && !exerciseOpen && !offline;
-  const subtotal = session?.observedSubtotal;
-  const freshInput = session ? measuredFreshInput(session) : null;
-  const lowerBound = pending > 0 || missing > 0 || !!session?.missingCacheCalls ||
-    (!!session && (freshInput === null || session.cachedInputTokens === null || session.outputTokens === null)) ||
-    !!usage?.storageError;
-  const cached = session ? (subtotal?.cachedInputTokens ?? session.cachedInputTokens ?? 0) : empty ? 0 : null;
-  const output = subtotal?.outputTokens ?? session?.outputTokens ?? 0;
-  const fresh = session ? (freshInput ?? 0) + output : empty ? 0 : null;
+  const { lowerBound, cached, fresh } = sessionTokenCounts(usage, !!projectName && !exerciseOpen && !offline);
   const credits = new Intl.NumberFormat(localeTag, { maximumFractionDigits: 4 });
   const creditLabel = t('Szacowane kredyty', {}, locale);
   const caption = (f: Intl.NumberFormat) => {
     const show = (count: number | null) => count === null ? '—' : (lowerBound ? '≥ ' : '') + f.format(count);
     return show(fresh) + ' ' + t('świeże + wyjście', {}, locale) + ' · ' + show(cached) + ' ' + text('cache', 'cached');
   };
-  const inFlight = offline ? undefined : usage?.recent.find(call=>call.status === 'PENDING');
   const callLabel = (reason: TokenUsageReason) => text(...reasons[reason]);
+  const inFlight = offline ? undefined : usage?.recent.find(call=>call.status === 'PENDING');
+  const inProgress = text('W toku', 'In progress') + (inFlight ? ' · ' + callLabel(inFlight.reason) : '');
   const lastReading = offline && !!usage;
-  const status = lastReading ? text('Ostatni odczyt', 'Last reading') :
-    pending > 0 && inFlight ? text('W toku', 'In progress')+' · '+callLabel(inFlight.reason) : '';
+  const status = lastReading ? text('Ostatni odczyt', 'Last reading') : pending > 0 ? inProgress : '';
   const unmeasured = missing ? format(missing)+' '+text('bez pomiaru', 'unmeasured') : '';
   function breakdown(counts: TokenCounts, uncached = freshInputFromCounts(counts)) {
     return text('Wejście', 'Input')+' '+format(counts.inputTokens)+' · '+text('z cache', 'cached')+' '+format(counts.cachedInputTokens)+
@@ -82,16 +94,18 @@ export function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offl
           text('Brak połączenia. Ostatnia synchronizacja', 'Disconnected. Last synced')+' '+(receivedAt ? time.format(receivedAt) : '—')}
       </p>}
       {usage && <div className="mt-2 space-y-3">
-        {([[text('Ta sesja','This session'),usage.session],[text('Ten projekt od początku pomiaru','This project since tracking began'),usage.project]] as const).map(([title, total])=>
-          <div key={title}>
-            <h3 className="font-semibold">{title} · {total.pending || total.unmeasured || usage.storageError ? '≥ ' : ''}{format(total.totalTokens)}</h3>
+        {([[text('Ta sesja','This session'),usage.session],[text('Ten projekt od początku pomiaru','This project since tracking began'),usage.project]] as const).map(([title, total])=>{
+          const incomplete = usageIncomplete(total, usage.storageError);
+          return <div key={title}>
+            <h3 className="font-semibold">{title} · {incomplete ? '≥ ' : ''}{format(total.totalTokens)}</h3>
             <p>{format(total.calls)} {text('wywołań', 'calls')} · {format(total.pending)} {text('w toku', 'in progress')} · {format(total.unmeasured)} {text('bez pomiaru', 'unmeasured')}</p>
             <p className="text-zinc-400">{breakdown(total, measuredFreshInput(total))}</p>
             {!!total.missingCacheCalls && <p>{text('Wywołania bez danych o cache', 'Calls missing cache counts')} {format(total.missingCacheCalls)}</p>}
             {!!total.missingReasoningCalls && <p>{text('Wywołania bez danych o rozumowaniu', 'Calls missing reasoning counts')} {format(total.missingReasoningCalls)}</p>}
             {total.estimatedCredits !== undefined && <p>{creditLabel}{' '}
-              {!!total.missingCreditCalls && '≥ '}{credits.format(total.estimatedCredits)}</p>}
-          </div>)}
+              {(incomplete || !!total.missingCreditCalls) && '≥ '}{credits.format(total.estimatedCredits)}</p>}
+          </div>;
+        })}
         {usage.recent.length>0 && <div>
           <h3 className="font-semibold">{text('Ostatnie wywołania w projekcie','Recent project calls')}</h3>
           <ol className="mt-1 space-y-2">

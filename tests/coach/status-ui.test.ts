@@ -147,3 +147,16 @@ test('the offline meter distinguishes the last received total from live usage', 
   assert.match(offline, />Last reading<\/span>/);
   assert.doesNotMatch(offline, /In progress/);
 });
+
+test('the meter labels credits as incomplete when storage failed and shows pending usage without a recent call', () => {
+  const totals: TokenUsageTotals = { totalTokens: 110, inputTokens: 100, cachedInputTokens: 60,
+    outputTokens: 10, calls: 2, pending: 1, unmeasured: 0, estimatedCredits: 1.25, missingCreditCalls: 0 };
+  const html = renderToStaticMarkup(createElement(TokenUsageMeter, {
+    locale: 'en', exerciseOpen: true, offline: false,
+    usage: { measurementId: 'measurement', revision: 3, startedAt: '2026-12-01T10:00:00Z', storageError: true,
+      session: totals, project: { ...totals, calls: 1, pending: 0 }, recent: [] },
+  }));
+  assert.match(html.split('</button>')[0], /aria-label="[^"]*, In progress"/);
+  assert.equal((html.match(/Estimated credits ≥ 1\.25/g) ?? []).length, 2);
+  assert.match(html, /Usage storage error/);
+});
