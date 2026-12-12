@@ -205,6 +205,23 @@ test('nested helper does not dispatch if Docker client setup consumes the remain
   mod.finishDockerCommand(state, unused);
 });
 
+test('nested helper does not dispatch if cancellation arrives during Docker client setup', async t => {
+  const { mod, request, state } = await installedHelper(t);
+  let checks = 0, calls = 0;
+  const transport = {
+    endpoint: 'unix:///var/run/docker.sock', configDirectory: state.configDirectory, clientState: state,
+    control: { cancelled: () => ++checks > 1, progress() {} },
+    spawnSync() { calls++; return {status:1,stdout:'',stderr:'UNIT unexpected dispatch'}; },
+  };
+  assert.throws(() => mod.prepare(request, true, Infinity, engine, transport), /Preparation cancelled/);
+  assert.equal(calls, 0);
+  const receipt = json(path.join(request.outputRoot, 'receipt.json'));
+  assert.equal(receipt.status, 'CANCELLED_RETAIN_AND_RECONCILE');
+  assert.deepEqual(receipt.commands, []);
+  const unused = mod.beginDockerCommand(state);
+  mod.finishDockerCommand(state, unused);
+});
+
 test('nested helper refuses external config/forged capability/nonempty config before output or child', async t => {
   for (const kind of ['external', 'alias', 'forged', 'nonempty']) {
     const { root, mod, request, state } = await installedHelper(t);
