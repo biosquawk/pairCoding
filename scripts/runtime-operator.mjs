@@ -11,7 +11,6 @@ import {createImageRetention,imagePin,imageCommandOutput} from './runtime-image-
 import {canonicalDirectory,readPrivate,receiptWriter} from './runtime-files.mjs';
 import {dependencyHash} from './runtime-dependencies.mjs';
 import {encodeSpec} from './runtime-spec.mjs';
-import {readJUnitEvidence} from './runtime-artifacts.mjs';
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const json=p=>JSON.parse(readPrivate(p,4*1024*1024).bytes);
@@ -62,6 +61,47 @@ export function buildOperatorPlan(operatorRoot,phase='PREPARE_ONLY') {
 function validateFrozen(plan,buildPlan=buildOperatorPlan) {
  if(JSON.stringify(plan)!==JSON.stringify(buildPlan(plan.operatorRoot,plan.phase))) throw new Error('Frozen plan/source/pins/assets differ; do not execute');
 }
+// Host-side JUnit verification. The prepared dispatcher only exports raw Surefire reports.
+export const MAX_JUNIT_BYTES = 4 * 1024 * 1024;
+
+const xmlChildren = value => value === undefined ? [] : Array.isArray(value) ? value : [value];
+
+function countSuite(suite, depth = 0) {
+  if (depth > 64) throw new Error('JUnit suite nesting limit');
+  const cases = xmlChildren(suite?.testcase);
+  const totals = { tests: cases.length, failures: 0, errors: 0, skipped: 0 };
+  for (const testcase of cases) {
+    const failed = Number(testcase?.failure !== undefined);
+    const error = Number(testcase?.error !== undefined);
+    const skipped = Number(testcase?.skipped !== undefined);
+    if (failed + error + skipped > 1) throw new Error('JUnit case has conflicting outcomes');
+    totals.failures += failed;
+    totals.errors += error;
+    totals.skipped += skipped;
+  }
+  for (const child of xmlChildren(suite?.testsuite)) {
+    const counts = countSuite(child, depth + 1);
+    for (const key of Object.keys(totals)) totals[key] += counts[key];
+  }
+  for (const [key, count] of Object.entries(totals)) {
+    const declared = suite?.['@_' + key];
+    if (declared !== undefined && (!/^\d+$/.test(declared) || Number(declared) !== count)) {
+      throw new Error('JUnit suite count differs: ' + key);
+    }
+  }
+  return totals;
+}
+
+export function readJUnitEvidence(xml, parser, validator) {
+  if (Buffer.byteLength(xml) > MAX_JUNIT_BYTES || /<!\s*(?:DOCTYPE|ENTITY)/i.test(xml) || validator.validate(xml) !== true) {
+    throw new Error('Unsafe JUnit');
+  }
+  const tree = new parser({ ignoreAttributes: false, parseTagValue: false, processEntities: false }).parse(xml);
+  const root = tree.testsuite ?? tree.testsuites;
+  if (root === undefined) throw new Error('JUnit root');
+  return countSuite(root);
+}
+
 export function junitSmoke(xmls,expectFailure) {
  if(!xmls.length) throw new Error('Missing fresh JUnit XML');
  let tests=0,failures=0,skipped=0;

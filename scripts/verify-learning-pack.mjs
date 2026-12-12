@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {XMLParser,XMLValidator} from 'fast-xml-parser';
-import {MAX_JUNIT_BYTES,readJUnitEvidence} from './runtime-artifacts.mjs';
+import {MAX_JUNIT_BYTES,readJUnitEvidence} from './runtime-operator.mjs';
 import {readPrivate} from './runtime-files.mjs';
 import {encodeSpec} from './runtime-spec.mjs';
 const root=fileURLToPath(new URL('../learning-packs/rest-spring/',import.meta.url));
