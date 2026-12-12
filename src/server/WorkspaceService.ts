@@ -948,9 +948,11 @@ export class WorkspaceService extends EventEmitter {
     } finally { this.mutationBusy = false; activeRoots.delete(this.rootPath); }
   }
 
-  private *captureSnapshotSteps(paths?: string[]): Generator<void, { files: RestoreBefore[]; validate: () => Generator<void, void, void>; version: number }, void> {
+  private *captureSnapshotSteps(paths?: string[], expectedWorkspaceVersion?: number): Generator<void, { files: RestoreBefore[]; validate: () => Generator<void, void, void>; version: number }, void> {
     yield* this.scanSteps();
     const version = this.workspaceVersion;
+    if (expectedWorkspaceVersion !== undefined && version !== expectedWorkspaceVersion)
+      throw new AppError(409, 'WORKSPACE_VERSION_CONFLICT', 'Projekt zmienił się przed wykonaniem kopii końcowej.');
     const baseline = new Map([...this.records].map(([p, r]) => [p, r.stamp]));
     const selected = paths === undefined ? [...baseline.keys()].filter(snapshotAllowed).sort() : paths;
     yield* this.snapshotStore.pathSteps(selected);
@@ -995,13 +997,13 @@ export class WorkspaceService extends EventEmitter {
   }
 
   /** Yieldable capture for public finish; legacy internal sync API remains compatible. */
-  createSnapshotAsync(label: string, paths?: string[]): Promise<Snapshot> {
+  createSnapshotAsync(label: string, paths?: string[], expectedWorkspaceVersion?: number): Promise<Snapshot> {
     const selected = Array.isArray(paths) ? [...paths] : paths;
-    return this._withMutationAsync(() => drainStepsAsync(this.createSnapshotSteps(label, selected)));
+    return this._withMutationAsync(() => drainStepsAsync(this.createSnapshotSteps(label, selected, expectedWorkspaceVersion)));
   }
 
-  private *createSnapshotSteps(label: string, paths?: string[]): Generator<void, Snapshot, void> {
-    const captured = yield* this.captureSnapshotSteps(paths);
+  private *createSnapshotSteps(label: string, paths?: string[], expectedWorkspaceVersion?: number): Generator<void, Snapshot, void> {
+    const captured = yield* this.captureSnapshotSteps(paths, expectedWorkspaceVersion);
     return yield* this.snapshotStore.putSteps(label, captured.version, captured.files, captured.validate);
   }
 

@@ -175,3 +175,34 @@ test('G3 finish awaits yieldable capture before persistence and FINISHED; identi
   assert.equal(a.body.status,'PENDING');assert.equal(captures,1);assert.equal(f.app.workspace.listSnapshots().length,1);
   assert.equal((await f.http('GET','/api/session')).body.lifecycle,'FINISHED');
 });
+
+test('G3 Finish rejects a disk change before capture and can be retried on the observed version', async t => {
+  const f = await fixture(t);
+  const capture = f.app.workspace.createSnapshotAsync.bind(f.app.workspace);
+  let release!: () => void, captures = 0;
+  t.after(() => release?.());
+  t.mock.method(f.app.workspace, 'createSnapshotAsync', async (...args: Parameters<typeof capture>) => {
+    if (++captures === 1) await new Promise<void>(resolve => { release = resolve; });
+    return capture(...args);
+  });
+  const finish = (expectedWorkspaceVersion: number) => f.http('POST', '/api/session/finish',
+    { ...f.command(), reason: 'COMPLETED', expectedWorkspaceVersion });
+  const before = f.app.workspace.workspaceVersion;
+  const stale = finish(before);
+  await until(async () => !!release, Boolean);
+  const file = path.join(f.rootPath, 'main.py');
+  fs.writeFileSync(file, 'EXTERNAL SAVE\n');
+  release();
+  const rejected = await stale;
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.body.code, 'WORKSPACE_VERSION_CONFLICT');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'EXTERNAL SAVE\n');
+  assert.equal(f.app.session.state.lifecycle, 'READY');
+  assert.deepEqual(f.app.workspace.listSnapshots(), []);
+  assert.equal((await f.http('GET', `/api/session/report?sessionId=${f.sessionId}`)).status, 404);
+  const current = f.app.workspace.workspaceVersion;
+  assert.ok(current > before);
+  const result = await finish(current);
+  assert.equal(result.status, 202);
+  assert.equal(result.body.sourceWorkspaceVersion, current);
+});

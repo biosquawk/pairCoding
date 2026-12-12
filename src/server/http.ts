@@ -761,7 +761,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     await runtimeExecution?.stopAll();
     if(requireNoPendingAdmission && options.enableExecution && !options.executionFactory)binding?.mutations.assertNoPendingRuns();
   }
-  async function finish(reason:Report['reason']) {
+  async function finish(reason:Report['reason'], expectedWorkspaceVersion: number) {
     if(transitioning) fail(409,'SESSION_TRANSITION','Poczekaj na utrwalenie bieżącej operacji; lokalny draft pozostaje niezapisany.');
     if (!reports) fail(503,'REPORTS_NOT_ENABLED','Reports are not enabled.');
     if(session.state.lifecycle==='FINISHED') return reports.get(session.state.sessionId);
@@ -770,7 +770,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       coach?.abort(); session.releaseCoach();
       await execution?.runner.stopAll();
       await stopRuntimeForTransition();
-      const finalSnapshot=await workspace.createSnapshotAsync('Stan końcowy próby');
+      const finalSnapshot=await workspace.createSnapshotAsync('Stan końcowy próby', undefined, expectedWorkspaceVersion);
       const finalMaterial=workspace.readSnapshot(finalSnapshot.snapshotId);
       const finalSession=session.getSession();
       // Persist the prospective closed state first; a storage error must not announce FINISHED.
@@ -1182,7 +1182,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     }
     if(url.pathname==='/api/session/start') { const state=session.start(body.limitMs,body.pauseOnHidden);coach?.trigger('START');return clone(state); }
     if(stopMatch) { if(!execution && !runtimeExecution) fail(503,'GATE003_NOT_ENABLED','Runner nie jest jeszcze włączony.');return (execution?.runner ?? runtimeExecution!.runner).stop(url.pathname.split('/')[3]); }
-    if(url.pathname==='/api/session/finish') { assertVersion(body.expectedWorkspaceVersion); return finish(body.reason); }
+    if(url.pathname==='/api/session/finish') { assertVersion(body.expectedWorkspaceVersion); return finish(body.reason,body.expectedWorkspaceVersion); }
     if(url.pathname==='/api/session/report/retry') { if(!reports) fail(503,'REPORTS_NOT_ENABLED','Raport nie jest jeszcze włączony.'); report=reports.retry(body.sessionId);return clone(report); }
     return fail(404,'NOT_FOUND','Nieznana komenda.');
   }
@@ -1486,7 +1486,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
                         fail(409,'STALE_PROPOSAL','Nie można bezpiecznie wykonać kopii lub projekt zmienił się. Pliki nie zostały przywrócone.');
                       throw error;
                     } finally {transitioning=false;}
-                  } else if(proposal.kind==='FINISH_EXERCISE') await finish('COMPLETED');
+                  } else if(proposal.kind==='FINISH_EXERCISE') await finish('COMPLETED',proposal.basedOnWorkspaceVersion);
                   else fail(503,'GENERATION_UNAVAILABLE','Generowanie testów wymaga aktualnego, zwalidowanego planu AI; istniejące asercje pozostają chronione.');
                 }
                 return null;
