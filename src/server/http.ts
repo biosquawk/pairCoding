@@ -50,7 +50,7 @@ import { RuntimeClientOwnership } from './runtime-coordinator/RuntimeClientOwner
 import {canonical,sha256} from './runtime-coordinator/storage';
 import {readLearningPack,installLearningTask,learningTaskPath} from './sprint/LearningPack';
 import {sprintContext,sprintReportFacts} from './sprint/sprintFacts';
-import {selectTask,currentAttempt,closeAttempt,hasCurrentSprintPass,validSprintCommandEnvelope,type SprintState,type SprintView,type SprintCommand} from '../shared/sprint';
+import {selectTask,selectTopicTask,currentAttempt,closeAttempt,hasCurrentSprintPass,validSprintCommandEnvelope,type SprintState,type SprintView,type SprintCommand} from '../shared/sprint';
 import type { ReconcileMutationRequestV2 } from '../shared/runtime-mutation-v2';
 
 /** Network AI receives structural Run facts, never local stdout/stderr or future Run fields. */
@@ -963,16 +963,10 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           fail(409, 'SPRINT_NOT_SUSPENDED', 'The current sprint is already open or finished.');
         return currentAttempt(sprint).taskId;
       case 'topic': {
-        const topicId = command.topicId;
-        if (!topicId || !pack.topics.some(topic => topic.id === topicId) || !sprint.topics.includes(topicId))
-          fail(400, 'INVALID_SPRINT_TOPIC', 'Choose a selected topic.');
-        const activeTask = currentAttempt(sprint).taskId;
-        const candidates = pack.tasks.filter(task => task.ready && task.topicId === topicId && task.id !== activeTask)
-          .sort((a, b) => a.difficulty - b.difficulty || a.id.localeCompare(b.id));
-        const remaining = sprint.budgetMinutes - sprint.elapsedMs / 60000;
-        const target = candidates.find(task => task.estimatedMinutes <= remaining)?.id ?? null;
-        sprint.recommendation = { taskId: target, reason: target ? 'SELECTED_TOPIC' : 'NO_AVAILABLE_TASK' };
-        return target;
+        const recommendation = selectTopicTask(pack, sprint, command.topicId);
+        if (!recommendation) fail(400, 'INVALID_SPRINT_TOPIC', 'Choose a selected topic.');
+        sprint.recommendation = recommendation;
+        return recommendation.taskId;
       }
       default:
         sprint.recommendation = selectTask(pack, sprint, command.action, version);

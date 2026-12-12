@@ -103,6 +103,20 @@ test('TEST201 backend Run identities/dedup, stale version not passing, failure o
  for(const m of f.frames)assert.ok(validateV2WireShape('ServerMessage',m),'Invalid wire '+m.type);
  const seq=f.frames.map(m=>m.seq);assert.deepEqual(seq,[...seq].sort((a,b)=>a-b));
 });
+test('choosing a topic requires one selected for the sprint and opens its eligible exercise', async t=>{
+ const f=await fixture(t);
+ await f.command('start',{topics:['http','dto'],level:1,budgetMinutes:60});
+ await f.connect();
+ const previous=currentAttempt(f.view.sprint!);
+ assert.equal(previous.taskId,'get-item');
+ const rejected=await f.command('topic',{topicId:'errors'},400);
+ assert.equal(rejected.r.body.code,'INVALID_SPRINT_TOPIC');
+ assert.equal(currentAttempt(f.view.sprint!).attemptId,previous.attemptId);
+ await f.command('topic',{topicId:'dto'});
+ await f.connect();
+ assert.equal(currentAttempt(f.view.sprint!).taskId,'map-dto');
+ assert.notEqual(currentAttempt(f.view.sprint!).sessionId,previous.sessionId);
+});
 test('TEST201 forged results/task IDs are rejected, old projects and unavailable material remain usable',async t=>{
  const f=await fixture(t);
  assert.equal((await f.req('POST','/api/durable-project/sprint',f.body('start',{topics:['http'],level:1,budgetMinutes:60,testOutcome:'PASSED'}))).status,400);

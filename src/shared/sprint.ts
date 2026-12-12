@@ -78,6 +78,18 @@ export function selectTask(pack:LearningPack,s:SprintState,action:SprintAction,v
   });
   return {taskId:fitting[0].id,reason:easier?'EASIER':harder?'HARDER':passed?'PASSED_NEXT':'AVAILABLE_IN_SELECTED_TOPICS'};
 }
+
+export function selectTopicTask(pack: LearningPack, sprint: SprintState, topicId: string | undefined): SprintState['recommendation'] | undefined {
+  if (!topicId || !sprint.topics.includes(topicId) || !pack.topics.some(topic => topic.id === topicId)) return;
+  const activeTask = currentAttempt(sprint).taskId;
+  const remaining = sprint.budgetMinutes - sprint.elapsedMs / 60000;
+  const fitting = pack.tasks.filter(task =>
+    task.ready && task.topicId === topicId && task.id !== activeTask && task.estimatedMinutes <= remaining);
+  fitting.sort((a, b) => a.difficulty - b.difficulty || a.id.localeCompare(b.id));
+  const taskId = fitting[0]?.id ?? null;
+  return { taskId, reason: taskId ? 'SELECTED_TOPIC' : 'NO_AVAILABLE_TASK' };
+}
+
 export function currentAttempt(s:SprintState):SprintAttempt {
   const a=s.attempts.find(a=>a.attemptId===s.activeAttemptId);
   if(!a)throw Error('SPRINT_ATTEMPT_MISSING');
