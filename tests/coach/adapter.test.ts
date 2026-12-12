@@ -1023,7 +1023,7 @@ test('ordinary autosave during context admission keeps the explicit chat request
     [{ replyTo: 'admitted-chat', text: 'Read the saved value.' }]);
 });
 
-test('ordinary autosave keeps a newer explicit chat queued behind a settling turn', async t => {
+for (const source of ['editor', 'disk'] as const) test(`a save from ${source} keeps a newer explicit chat queued behind a settling turn`, async t => {
   let settle!: () => void;
   const captured: (string | null | undefined)[] = [];
   const f = fixture(t, { name: 'queued-chat', mode: 'CODEX', async decide(context) {
@@ -1036,7 +1036,11 @@ test('ordinary autosave keeps a newer explicit chat queued behind a settling tur
   f.adapter.trigger('CHAT', chat('superseded'));
   await until(() => !!settle);
   f.adapter.trigger('CHAT', chat('queued-chat'));
-  f.studentWrite('value = 8\n');
+  if (source === 'editor') f.studentWrite('value = 8\n');
+  else {
+    writeFileSync(join(f.root, 'main.py'), 'value = 8\n');
+    assert.equal(f.workspace.getDocument('main.py').content, 'value = 8\n');
+  }
   settle();
   await until(() => f.events.some(event => event.type === 'CHAT_REPLY'));
   assert.deepEqual(captured, ['superseded', 'queued-chat']);

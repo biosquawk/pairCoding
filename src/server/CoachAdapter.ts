@@ -920,6 +920,7 @@ export class CoachAdapter {
   };
   private keepExternalAnalysis(change?: ExternalSync): boolean {
     if (this.owned) return false;
+    if (this.explicitOnly && this.pending?.reason === 'CHAT') return true;
     const request = this.activeRequest?.editorRequest ?? this.editorRequest;
     if (request?.intent === 'EDIT' || this.chatAnalysis || this.readyWaiter?.editMode) return true;
     if (!request) return false;
