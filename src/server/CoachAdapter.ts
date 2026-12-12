@@ -446,55 +446,99 @@ export class CoachAdapter {
     if (decision.evidenceIds.some(id => !evidence.has(id))) throw new CoachResponseRejected('EVIDENCE');
   }
 
-  private async applyDecision(decision: CoachDecision, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
-    if (pending.editorRequest) {
-      const request = context.editorRequest!;
-      try {
-        const { session, workspace } = this.options;
-        const focusedDocument = () => {
-          if (session.state.activeFilePath !== request.path || session.state.presence === 'HIDDEN') return;
-          try { return workspace.getDocument(request.path); }
-          catch (error) {
-            if (!(error instanceof AppError) || error.code !== 'FILE_NOT_FOUND') throw error;
-          }
-        };
-        const current = focusedDocument();
-        const writable = !!current && !current.readOnly && isCoachWriteAllowed(request.path, workspace.settings);
-        const stale = current?.version !== request.documentVersion;
-        const mayWrite = !stale && this.fresh(context, generation, signal, request.intent !== 'HINT');
-        if (request.intent === 'EDIT' && writable && mayWrite && decision.kind !== 'EDIT') throw new CoachResponseRejected('EDITOR_SCOPE');
-        if (decision.kind === 'SILENT') return;
-        if (decision.kind === 'EDIT') {
-          if (request.intent !== 'EDIT' || decision.path !== request.path || decision.documentVersion !== request.documentVersion ||
-              decision.workspaceVersion !== context.workspaceVersion)
-            throw new CoachResponseRejected('EDITOR_SCOPE');
-          if (!mayWrite) {
-            if (stale || workspace.workspaceVersion !== context.workspaceVersion) this.offerStaleEditorPlan(decision, pending, context);
-            return;
-          }
-          await this.executePlan(decision, context, generation, signal, request, rejected => {
-            if (this.canDeliverChat(context, generation, signal)) this.offerStaleEditorPlan(decision, pending, context, rejected);
-          });
-          return;
+  private async applyEditorDecision(decision: CoachDecision, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
+    const request = context.editorRequest!;
+    try {
+      const { session, workspace } = this.options;
+      const focusedDocument = () => {
+        if (session.state.activeFilePath !== request.path || session.state.presence === 'HIDDEN') return;
+        try { return workspace.getDocument(request.path); }
+        catch (error) {
+          if (!(error instanceof AppError) || error.code !== 'FILE_NOT_FOUND') throw error;
         }
-        if ((decision.kind !== 'REPLY' && decision.kind !== 'HINT') || !decision.text.trim())
+      };
+      const current = focusedDocument();
+      const writable = !!current && !current.readOnly && isCoachWriteAllowed(request.path, workspace.settings);
+      const stale = current?.version !== request.documentVersion;
+      const mayWrite = !stale && this.fresh(context, generation, signal, request.intent !== 'HINT');
+      if (request.intent === 'EDIT' && writable && mayWrite && decision.kind !== 'EDIT') throw new CoachResponseRejected('EDITOR_SCOPE');
+      if (decision.kind === 'SILENT') return;
+      if (decision.kind === 'EDIT') {
+        if (request.intent !== 'EDIT' || decision.path !== request.path || decision.documentVersion !== request.documentVersion ||
+            decision.workspaceVersion !== context.workspaceVersion)
           throw new CoachResponseRejected('EDITOR_SCOPE');
-        if (decision.kind === 'HINT') this.assertHintEvidence(decision, context);
-        if (request.intent === 'COMMENT' && decision.kind === 'REPLY' && writable && mayWrite) {
-          if (Array.from(decision.text).length > 400) this.deliverEditorText(decision.text, request, pending);
-          const document = context.documents.find(doc => doc.path === request.path)!;
-          const step = commentInsertion(document.content, request, /\.py$/i.test(request.path), decision.text);
-          const purpose = context.locale === 'en' ? 'Add a comment' : 'Dopisanie komentarza';
-          await this.executePlan({ kind: 'EDIT', purpose, path: request.path, documentVersion: request.documentVersion,
-            workspaceVersion: context.workspaceVersion, steps: [step] }, context, generation, signal, request);
+        if (!mayWrite) {
+          if (stale || workspace.workspaceVersion !== context.workspaceVersion) this.offerStaleEditorPlan(decision, pending, context);
           return;
         }
-        this.deliverEditorText(decision.text, request, pending);
-      } finally {
-        if (this.editorRequest === pending.editorRequest && generation === this.generation) this.editorRequest = undefined;
+        await this.executePlan(decision, context, generation, signal, request, rejected => {
+          if (this.canDeliverChat(context, generation, signal)) this.offerStaleEditorPlan(decision, pending, context, rejected);
+        });
+        return;
       }
-      return;
+      if ((decision.kind !== 'REPLY' && decision.kind !== 'HINT') || !decision.text.trim())
+        throw new CoachResponseRejected('EDITOR_SCOPE');
+      if (decision.kind === 'HINT') this.assertHintEvidence(decision, context);
+      if (request.intent === 'COMMENT' && decision.kind === 'REPLY' && writable && mayWrite) {
+        const alreadyShared = Array.from(decision.text).length > 400;
+        if (alreadyShared) this.deliverEditorText(decision.text, request, pending);
+        const document = context.documents.find(doc => doc.path === request.path)!;
+        const step = commentInsertion(document.content, request, /\.py$/i.test(request.path), decision.text);
+        const purpose = context.locale === 'en' ? 'Add a comment' : 'Dopisanie komentarza';
+        await this.executePlan({ kind: 'EDIT', purpose, path: request.path, documentVersion: request.documentVersion,
+          workspaceVersion: context.workspaceVersion, steps: [step] }, context, generation, signal, request, () => {
+          if (!alreadyShared && this.canDeliverChat(context, generation, signal)) this.replyToChat(decision.text, pending);
+        });
+        return;
+      }
+      this.deliverEditorText(decision.text, request, pending);
+    } finally {
+      if (this.editorRequest === pending.editorRequest && generation === this.generation) this.editorRequest = undefined;
     }
+  }
+
+  private async applyHintDecision(decision: Extract<CoachDecision, { kind: 'HINT' }>, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
+    this.assertHintEvidence(decision, context);
+    if (Array.from(decision.text).length > 400) return this.replyToChat(decision.text, pending);
+    if (decision.path) {
+      const document = context.documents.find(doc => doc.path === decision.path);
+      if (!document) throw new Error('STALE_HINT');
+      const source = this.options.workspace.getDocument(decision.path);
+      if (document.version !== decision.documentVersion || source.version !== decision.documentVersion) throw new Error('STALE_HINT');
+      // A redacted view is not a coordinate system for the original document.
+      if (document.content !== source.content) throw new Error('UNMAPPED_HINT');
+      if (decision.range) {
+        try { viewOffsets(document.content, null, decision.range); }
+        catch (error) {
+          if (!(error instanceof AppError) || error.code !== 'INVALID_VIEW') throw error;
+          // Keep a valid hint's text without pointing at invalid coordinates.
+          this.clearPointer();
+          if (pending.reason === 'EDIT') return this.inlineHint(decision.text, document, decision.range.startLine);
+          return this.replyToChat(decision.text, pending);
+        }
+      }
+    }
+    const id = randomUUID();
+    this.clearPointer();
+    // A warning tied to code always points at that code; its visibility must
+    // not depend on the model's independent showPointer preference.
+    if ((decision.showPointer || decision.severity === 'WARNING') && decision.range !== null && decision.path !== null && decision.documentVersion !== null) {
+      this.pointer = { id, path: decision.path, version: decision.documentVersion };
+      this.options.emit('COACH_POINTER', { id, path: decision.path, documentVersion: decision.documentVersion, range: decision.range, clear: false });
+    }
+    const { kind: _, showPointer: __, ...hint } = decision;
+    // Quotes are selected by the application from the exact admitted fragment, never reconstructed by the model.
+    const citations=context.sprint?.sources.filter(s=>decision.evidenceIds.includes(s.id)).map(s=>
+      s.sourceTitle+' / '+s.section+(s.quote?' — „'+s.quote+'”':''))??[];
+
+    this.options.emit('COACH_HINT_BUBBLE', { id, ...hint, text: redactSecrets(hint.text, this.sensitive) });
+    this.rememberReply(redactSecrets(hint.text, this.sensitive));
+    if(citations.length)this.options.emit('CHAT_REPLY',{replyTo:null,text:redactSecrets(citations.slice(0,2).join('\n'),this.sensitive)});
+    await this.remember(decision.kind, decision.path, generation, signal);
+  }
+
+  private async applyDecision(decision: CoachDecision, context: CoachContext, pending: Pending, generation: number, signal: AbortSignal): Promise<void> {
+    if (pending.editorRequest) return this.applyEditorDecision(decision, context, pending, generation, signal);
     switch (decision.kind) {
       case 'SILENT': return;
       case 'HISTORY_READ': throw new CoachResponseRejected('EDITOR_SCOPE');
@@ -503,46 +547,7 @@ export class CoachAdapter {
         if (pending.reason === 'EDIT') return this.inlineHint(decision.text, context.documents.find(doc => doc.path === context.activeFilePath),
           context.view?.cursor?.line ?? 1);
         return this.replyToChat(decision.text, pending);
-      case 'HINT': {
-        this.assertHintEvidence(decision, context);
-        if (Array.from(decision.text).length > 400) return this.replyToChat(decision.text, pending);
-        if (decision.path) {
-          const document = context.documents.find(doc => doc.path === decision.path);
-          if (!document) throw new Error('STALE_HINT');
-          const source = this.options.workspace.getDocument(decision.path);
-          if (document.version !== decision.documentVersion || source.version !== decision.documentVersion) throw new Error('STALE_HINT');
-          // A redacted view is not a coordinate system for the original document.
-          if (document.content !== source.content) throw new Error('UNMAPPED_HINT');
-          if (decision.range) {
-            try { viewOffsets(document.content, null, decision.range); }
-            catch (error) {
-              if (!(error instanceof AppError) || error.code !== 'INVALID_VIEW') throw error;
-              // Keep a valid hint's text without pointing at invalid coordinates.
-              this.clearPointer();
-              if (pending.reason === 'EDIT') return this.inlineHint(decision.text, document, decision.range.startLine);
-              return this.replyToChat(decision.text, pending);
-            }
-          }
-        }
-        const id = randomUUID();
-        this.clearPointer();
-        // A warning tied to code always points at that code; its visibility must
-        // not depend on the model's independent showPointer preference.
-        if ((decision.showPointer || decision.severity === 'WARNING') && decision.range !== null && decision.path !== null && decision.documentVersion !== null) {
-          this.pointer = { id, path: decision.path, version: decision.documentVersion };
-          this.options.emit('COACH_POINTER', { id, path: decision.path, documentVersion: decision.documentVersion, range: decision.range, clear: false });
-        }
-        const { kind: _, showPointer: __, ...hint } = decision;
-        // Quotes are selected by the application from the exact admitted fragment, never reconstructed by the model.
-        const citations=context.sprint?.sources.filter(s=>decision.evidenceIds.includes(s.id)).map(s=>
-          s.sourceTitle+' / '+s.section+(s.quote?' — „'+s.quote+'”':''))??[];
-
-        this.options.emit('COACH_HINT_BUBBLE', { id, ...hint, text: redactSecrets(hint.text, this.sensitive) });
-        this.rememberReply(redactSecrets(hint.text, this.sensitive));
-        if(citations.length)this.options.emit('CHAT_REPLY',{replyTo:null,text:redactSecrets(citations.slice(0,2).join('\n'),this.sensitive)});
-        await this.remember(decision.kind, decision.path, generation, signal);
-        return;
-      }
+      case 'HINT': return this.applyHintDecision(decision, context, pending, generation, signal);
       case 'PROPOSE':
         if (decision.proposalKind === 'GENERATE_TESTS' || !context.allowedProposalKinds?.some(kind => kind === decision.proposalKind))
           throw new CoachResponseRejected('CAPABILITY');
@@ -718,8 +723,7 @@ export class CoachAdapter {
     if (readiness !== 'READY' || signal.aborted || !this.allowed(false, explicitEditor) || workspace.workspaceVersion !== plan.workspaceVersion ||
       (request && session.getSession().activeFilePath !== request.path) ||
       session.getSession().controlEpoch !== context.controlEpoch || workspace.getDocument(plan.path).version !== plan.documentVersion) {
-      if (readiness === 'REJECTED' || (!signal.aborted && workspace.workspaceVersion !== plan.workspaceVersion) ||
-          (readiness === 'READY' && !signal.aborted)) offerInChat?.(readiness === 'REJECTED');
+      if (!signal.aborted) offerInChat?.(readiness !== 'READY');
       return;
     }
     const id = randomUUID();

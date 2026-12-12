@@ -116,6 +116,28 @@ test('writable edit requests reject provider replies and hints while inline ques
   await until(() => f.events.some(event => event.type === 'COACH_HINT_BUBBLE' && event.payload.text === 'Sprawdź warunek.'));
 });
 
+test('a refused editor write keeps a generated code comment in chat without another model call', async t => {
+  let calls = 0;
+  const suggestion = 'Zapisuje wynik ostatniego kroku.';
+  const f = fixture(t, { name: 'editor fixture', mode: 'CODEX', async decide(context) {
+    calls++;
+    assert.equal(context.editorRequest?.intent, 'COMMENT');
+    return { kind: 'REPLY', text: suggestion };
+  } });
+  f.controls.autoReady = false;
+  f.session.state.activeFilePath = 'main.py';
+  const source = 'a\n# dodaj krótki komentarz\n';
+  f.adapter.savedEdit(f.studentWrite(source), 'a\n');
+  const preparation = () => f.events.find(event => event.type === 'CONTROL_PREPARE')?.payload;
+  await until(() => !!preparation());
+  f.adapter.controlReady({ requestId: preparation().requestId, workspaceVersion: f.workspace.workspaceVersion, ready: false });
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.text === suggestion));
+  assert.equal(f.events.filter(event => event.type === 'CHAT_REPLY').length, 1);
+  assert.equal(f.events.some(event => event.type === 'COACH_STEP_EDIT'), false);
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), source);
+  assert.equal(calls, 1);
+});
+
 test('TEST-025 consent off = zero provider invocations, fallback honestly OFF', async t => {
   let calls = 0;
   const f = fixture(t, { name: 'injected', decide: async () => { calls++; return { kind: 'SILENT', reason: 'test' }; } });
