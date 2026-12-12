@@ -140,7 +140,7 @@ async function until<T>(read: () => T, valid: (value: T) => boolean, label: stri
 // cherry-picks this client commit. Default is this repo once G3 is integrated.
 const serverRoot = process.env.PAIRCOACH_PROPOSAL_SERVER_ROOT ?? fileURLToPath(new URL('../../', import.meta.url));
 for (const mode of ['success', 'recovery'] as const) for (const lost of [false, true]) {
-  test(`REAL separate-process >5s restore: ${mode}, ${lost ? 'lost ACK + client ledger reconnect' : 'late ACK'}`, { timeout: 25000 }, async t => {
+  test(`REAL separate-process >5s restore: ${mode}, ${lost ? 'lost ACK + client ledger reconnect' : 'late ACK'}`, { timeout: 40000 }, async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2-proposal-unknown-'));
     const root = path.join(dir, 'workspace'), data = path.join(root, '.paircoach'); fs.mkdirSync(root);
     fs.writeFileSync(path.join(root, 'main.py'), 'ORIGINAL\n');
@@ -177,9 +177,12 @@ for (const mode of ['success', 'recovery'] as const) for (const lost of [false, 
       fs.rmSync(dir, { recursive: true, force: true });
     });
     const ready = await new Promise<{ port: number; snapshotId: string }>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Server start timeout: ' + stderr)), 8000);
+      // Starting the separate TypeScript server is fixture setup. The restore
+      // deadline measured below still starts only when the client sends acceptance.
+      const timer = setTimeout(() => reject(new Error('Server start timeout: ' + stderr)), 20000);
       child.once('message', message => { clearTimeout(timer); resolve(message as any); });
       child.once('exit', code => { clearTimeout(timer); reject(new Error('Server exit ' + code + ': ' + stderr)); });
+      child.once('error', error => { clearTimeout(timer); reject(error); });
     });
     assert(![8765, 8766, 8767, 8768].includes(ready.port));
     const baseUrl = `http://127.0.0.1:${ready.port}`, stored = new Map<string, string>();
