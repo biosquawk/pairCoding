@@ -1,5 +1,5 @@
 import { t, problemText } from '../i18n';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ExecutionView, RunKind, SettingsV2, TaskFieldKey } from '../shared/runtime-v2';
 import { validateExecutionView, validateSettingsV2 } from '../shared/validation-v2';
 import { buildRuntimeSettingsV2, createRuntimeSettingsDraftV2, runtimeRawProfileV2, isRuntimeTaskFieldVisibleV2, type SettingsSaveResultV2, type RuntimeSettingsDraftV2 } from '../services/RuntimeClientV2';
@@ -14,22 +14,27 @@ export interface RuntimeSettingsV2Props {
 }
 export function RuntimeSettingsV2(props: RuntimeSettingsV2Props) {
   const { open, settings, expectedWorkspaceVersion, execution, migrationDraft, connected, canSave, onSave, onClose } = props;
+  const validExecution = open && execution && validateExecutionView(execution) ? execution : null;
+  const executionGeneration = validExecution?.runtime.configurationGeneration ?? null;
   const closeCallback = useRef(onClose); closeCallback.current = onClose;
   const errorElement = useRef<HTMLParagraphElement>(null);
-  const id = useId(), dialog = useRef<HTMLDivElement>(null), wasOpen = useRef(false), saveLock = useRef(false), opening = useRef(0);
+  const id = useId(), dialog = useRef<HTMLDivElement>(null), saveLock = useRef<symbol | null>(null);
   const [base, setBase] = useState<SettingsV2 | null>(() => validateSettingsV2(settings) ? clone(settings) : null);
   const [draft, setDraft] = useState<RuntimeSettingsDraftV2>(() => createRuntimeSettingsDraftV2(validateSettingsV2(settings) ? settings : { runProfiles: [] } as unknown as SettingsV2));
-  const [generation, setGeneration] = useState(execution?.runtime.configurationGeneration ?? null);
+  const [generation, setGeneration] = useState(executionGeneration);
   const [version, setVersion] = useState(expectedWorkspaceVersion), [saving, setSaving] = useState(false), [error, setError] = useState('');
-  useEffect(() => {
-    if (open && !wasOpen.current) {
-      const s = validateSettingsV2(settings) ? clone(settings) : null;
-      setBase(s); setDraft(s ? createRuntimeSettingsDraftV2(s) : { RUN_MAIN: runtimeRawProfileV2(), RUN_TESTS: runtimeRawProfileV2() });
-      setVersion(expectedWorkspaceVersion); setGeneration(execution?.runtime.configurationGeneration ?? null); setError(''); opening.current++;
-    }
-    if (!open && wasOpen.current) opening.current++;
-    wasOpen.current = open;
-  }, [open, settings, expectedWorkspaceVersion, execution?.runtime.configurationGeneration]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const s = validateSettingsV2(settings) ? clone(settings) : null;
+    setBase(s); setDraft(s ? createRuntimeSettingsDraftV2(s) : { RUN_MAIN: runtimeRawProfileV2(), RUN_TESTS: runtimeRawProfileV2() });
+    setVersion(expectedWorkspaceVersion); setGeneration(executionGeneration);
+    setError(''); setSaving(false);
+    return () => { saveLock.current = null; };
+  }, [open]);
+  useLayoutEffect(() => {
+    if (open && generation === null && executionGeneration !== null && version === expectedWorkspaceVersion)
+      setGeneration(executionGeneration);
+  }, [open, generation, executionGeneration, version, expectedWorkspaceVersion]);
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -48,22 +53,27 @@ export function RuntimeSettingsV2(props: RuntimeSettingsV2Props) {
   }, [open]);
   useEffect(() => { if (error) { errorElement.current?.focus(); errorElement.current?.scrollIntoView({block:'nearest'}); } }, [error]);
   if (!open) return null;
-  const validExecution = execution && validateExecutionView(execution) ? execution : null;
   const migrationRequired = validExecution?.runtime.state === 'CONFIG_ERROR'
     && validExecution.runtime.problem?.code === 'LEGACY_RUN_PROFILE_REQUIRES_MIGRATION';
   const fields = validExecution?.runtime.taskFields ?? [];
-  const conflict = version !== expectedWorkspaceVersion || generation !== validExecution?.runtime.configurationGeneration;
+  const conflict = version !== expectedWorkspaceVersion ||
+    (generation !== null && executionGeneration !== null && generation !== executionGeneration);
+  const descriptorsReady = generation !== null && validExecution !== null;
   const setField = (mode: RunKind, key: TaskFieldKey, value: string) => setDraft(d => ({ ...d, [mode]: { ...d[mode], fields: { ...d[mode].fields, [key]: value } } }));
   const submit = async (event: React.FormEvent) => {
-    event.preventDefault(); if (saveLock.current || !base || !connected || !canSave || conflict || !validExecution) return;
+    event.preventDefault(); if (saveLock.current || !base || !connected || !canSave || conflict || !descriptorsReady) return;
+    const request = Symbol();
+    saveLock.current = request; setSaving(true); setError('');
     try {
-      const next = buildRuntimeSettingsV2(base, draft, fields), epoch = opening.current;
-      saveLock.current = true; setSaving(true); setError('');
+      const next = buildRuntimeSettingsV2(base, draft, fields);
       const result = await onSave(next, version);
-      if (epoch !== opening.current) return;
-      if (result.ok) onClose(); else setError('message' in result ? result.message : t("Nie potwierdzono zapisu."));
-    } catch (error) { setError(error instanceof Error ? error.message : t("Zapis niepotwierdzony. Zachowano formularz.")); }
-    finally { saveLock.current = false; setSaving(false); }
+      if (saveLock.current !== request) return;
+      if (result.ok) closeCallback.current(); else setError(result.message);
+    } catch (error) {
+      if (saveLock.current === request) setError(error instanceof Error ? error.message : t("Zapis niepotwierdzony. Zachowano formularz."));
+    } finally {
+      if (saveLock.current === request) { saveLock.current = null; setSaving(false); }
+    }
   };
   return <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3">
     <div ref={dialog} role="dialog" aria-modal="true" aria-busy={saving} aria-labelledby={`${id}-title`} tabIndex={-1} className="bg-zinc-950 text-zinc-300 border border-zinc-700 rounded-xl p-4 w-full max-w-xl max-h-[90dvh] overflow-y-auto min-w-0 [overflow-wrap:anywhere]">
@@ -92,9 +102,9 @@ export function RuntimeSettingsV2(props: RuntimeSettingsV2Props) {
             </div>;
           })}
         </fieldset>)}
-        {(!connected || !canSave || conflict || !validExecution) && <p role="alert">{conflict ? t("Konflikt wersji. Zachowano wpisane pola; skopiuj je przed zamknięciem i odczytaniem nowej wersji.") : !connected ? t("Offline. Zachowano wpisane pola; połącz ponownie.") : !canSave ? t("Brak uprawnienia do zapisu ustawień.") : t("Ładowanie deskryptorów profilu. Zapis niedostępny.")}</p>}
+        {(!connected || !canSave || conflict || !descriptorsReady) && <p role="alert">{conflict ? t("Konflikt wersji. Zachowano wpisane pola; skopiuj je przed zamknięciem i odczytaniem nowej wersji.") : !connected ? t("Offline. Zachowano wpisane pola; połącz ponownie.") : !canSave ? t("Brak uprawnienia do zapisu ustawień.") : t("Ładowanie deskryptorów profilu. Zapis niedostępny.")}</p>}
         {error && <p ref={errorElement} role="alert" tabIndex={-1}>{problemText(error)} {' '}{t("Zachowano wpisane pola.")}</p>}
-        <button type="submit" className="border rounded px-3 py-2 disabled:opacity-50" disabled={saving || !connected || !canSave || conflict || !validExecution}>{saving ? t("Zapisywanie…") : t("Zapisz ustawienia")}</button>
+        <button type="submit" className="border rounded px-3 py-2 disabled:opacity-50" disabled={saving || !connected || !canSave || conflict || !descriptorsReady}>{saving ? t("Zapisywanie…") : t("Zapisz ustawienia")}</button>
       </form>}
       <button type="button" disabled={saving} className="underline mt-3" onClick={onClose}>{t("Anuluj — bez zapisu")}</button>
     </div>

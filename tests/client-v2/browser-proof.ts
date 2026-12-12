@@ -1,6 +1,6 @@
 /** Scoped real-browser rendering/behavior proof of production components with controlled props/callbacks.
  * NOT App/HTTP/WS/Docker/Monaco integration. Existing browser+private libraries only, no installs. */
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import { createServer } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwind from '@tailwindcss/vite';
@@ -31,11 +31,11 @@ try {
   // Tests-only task has no fake main. Named descriptors, multiline selectors, one save callback.
   const paths=dialog.getByLabel('Ścieżki testów');await paths.fill('../escape.txt');
   await dialog.getByRole('button',{name:'Zapisz ustawienia'}).click();await dialog.getByRole('alert').waitFor();
-  assert.equal(await page.getByLabel('Zapisy').textContent(),'0');assert.equal(await paths.inputValue(),'../escape.txt');
+  assert.equal(await page.getByLabel('Zapisy',{exact:true}).textContent(),'0');assert.equal(await paths.inputValue(),'../escape.txt');
   await paths.fill('tests/Zażółć 😀.txt');
   await dialog.getByRole('button',{name:'Zapisz ustawienia'}).click();
   await page.getByText('409 VERSION_CONFLICT — zachowaj formularz',{exact:false}).waitFor();
-  assert.equal(await paths.inputValue(),'tests/Zażółć 😀.txt');assert.equal(await page.getByLabel('Zapisy').textContent(),'1');
+  assert.equal(await paths.inputValue(),'tests/Zażółć 😀.txt');assert.equal(await page.getByLabel('Zapisy',{exact:true}).textContent(),'1');
   await page.screenshot({path:path.join(output,'desktop-conflict-1365x900.png')});
   // Tab stays in dialog, Escape closes without a second save, opener focus returns.
   await dialog.getByRole('button',{name:'Anuluj — bez zapisu'}).focus();await page.keyboard.press('Tab');
@@ -68,6 +68,40 @@ try {
   assert.equal(await dialog.getByRole('button',{name:'Zapisz ustawienia'}).isDisabled(),true);await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'Potwierdź następny zapis',exact:true}).click();await page.getByRole('button',{name:'Ustawienia wykonania'}).click();
   await dialog.getByRole('button',{name:'Zapisz ustawienia'}).click();await dialog.waitFor({state:'detached'});
+
+  const fixtureClick = (name:string) => page.getByRole('button',{name,exact:true}).evaluate(el=>(el as HTMLButtonElement).click());
+  const save = dialog.getByRole('button',{name:'Zapisz ustawienia',exact:true});
+  await fixtureClick('Wstrzymaj następny zapis');
+  await page.getByRole('button',{name:'Ustawienia wykonania'}).click();
+  await dialog.getByLabel('Ścieżki testów').fill('old/paths.txt');
+  await save.click();
+  await expect(dialog).toHaveAttribute('aria-busy','true');
+  await fixtureClick('Zamknij z zewnątrz');
+  await dialog.waitFor({state:'detached'});
+  await fixtureClick('Wstrzymaj następny zapis');
+  await page.getByRole('button',{name:'Ustawienia wykonania'}).click();
+  await expect(save).toBeEnabled();
+  await dialog.getByLabel('Ścieżki testów').fill('new/paths.txt');
+  await save.click();
+  await expect(dialog).toHaveAttribute('aria-busy','true');
+  await fixtureClick('Odrzuć oczekujący zapis');
+  await expect(page.getByLabel('Rozliczone zapisy')).toHaveText('1');
+  await expect(dialog).toHaveAttribute('aria-busy','true');
+  await expect(dialog.getByText('Spóźniony błąd poprzedniego zapisu',{exact:false})).toHaveCount(0);
+  await expect(dialog.getByLabel('Ścieżki testów')).toHaveValue('new/paths.txt');
+  await fixtureClick('Potwierdź oczekujący zapis');
+  await dialog.waitFor({state:'detached'});
+  await expect(page.getByLabel('Wynik testu')).toContainText('new/paths.txt');
+
+  await fixtureClick('Przełącz opis profilu');
+  await page.getByRole('button',{name:'Ustawienia wykonania'}).click();
+  await expect(dialog.getByRole('alert')).toContainText('Ładowanie deskryptorów profilu');
+  await expect(save).toBeDisabled();
+  await fixtureClick('Przełącz opis profilu');
+  await expect(save).toBeEnabled();
+  await expect(dialog.getByLabel('Ścieżki testów')).toHaveValue('tests/spec.txt');
+  await page.keyboard.press('Escape');
+
   // Same-run Stop retry; manual editor remains available. Loading state explicit.
   await page.getByRole('button',{name:'Niepotwierdzony Stop',exact:true}).click();assert.equal(await page.getByRole('button',{name:'Uruchom testy',exact:true}).isDisabled(),true);
   await page.getByLabel('Ręczna edycja',{exact:true}).fill('still editable');await page.screenshot({path:path.join(output,'mobile-stop-unconfirmed-390x844.png')});
@@ -75,7 +109,7 @@ try {
   await page.getByRole('button',{name:'Ładowanie',exact:true}).click();await page.getByText('Ładowanie gotowości środowiska…',{exact:false}).waitFor();
   assert.deepEqual(errors,[]);
   await writeFile(path.join(output,'proof.json'),JSON.stringify({revision:process.env.RUNTIME_REVISION,utc:new Date().toISOString(),browser:browser.version(),node:process.version,viewports:['1365x900','390x844'],status:'PASS_COMPONENT_BROWSER_ONLY',pageErrors:errors,boundary:'Actual production RuntimeSettingsV2/RuntimeStatusV2 React components; controlled props and onSave/onRun/onStop, NOT live API/App/Docker/LSP proof.'},null,2));
-  console.log('PASS component browser proof: failed/conflict draft, permissions/offline, keyboard/Escape/focus, mobile migration/[]disable, same-run Stop and manual editing; 0 pageerrors.');
+  console.log('PASS component browser proof: draft conflicts, late save after reopening, delayed profile, permissions/offline, keyboard/focus, mobile migration and Stop; 0 page errors.');
 } catch (error) {
   await writeFile(path.join(output,'failure.json'),JSON.stringify({utc:new Date().toISOString(),revision:process.env.RUNTIME_REVISION,error:String(error),pageErrors:errors},null,2));
   throw error;
