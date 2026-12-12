@@ -35,41 +35,66 @@ export function canRequestCoachFromEdit(editKind?: string): boolean {
 const normalizedComment = (text: string) => text.normalize('NFC').trim().replace(/\s+/gu, ' ');
 const requestLineText = (line: string) => line.replace(/^\s*\* ?/, '').trim();
 
+// A text block can contain comment delimiters as data. Match it before
+// single-line strings so an internal // or # never becomes a source comment.
+const doubleTextBlock = /"""(?:\\(?:[\s\S]|$)|"(?!"")|[^"\\])*(?:"""|$)/;
+const singleTextBlock = /'''(?:\\(?:[\s\S]|$)|'(?!'')|[^'\\])*(?:'''|$)/;
+const commonLiterals = /"(?:[^"\\\n]|\\[^\n])*"?|'(?:[^'\\\n]|\\[^\n])*'?/;
+const pythonTokens = new RegExp([doubleTextBlock, singleTextBlock, /#[^\n]*/, commonLiterals].map(p => p.source).join('|'), 'g');
+const sourceTokens = new RegExp([doubleTextBlock, /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/,
+  commonLiterals, /`(?:[^`\\\n]|\\[^\n])*`?/].map(p => p.source).join('|'), 'g');
+
+function commandIntent(text: string, inComment: boolean): SourceRequest['intent'] | undefined {
+  if (inComment && javadocAction.test(text)) return 'EDIT';
+  const command = editAction.exec(text);
+  const target = command ? text.slice(command[0].length) : '';
+  const javadoc = javadocTarget.test(target);
+  const edit = editTarget.test(target) && (inComment || !javadoc);
+  if (edit && javadoc) return 'EDIT';
+  if (commentAction.test(text)) return 'COMMENT';
+  if (edit) return 'EDIT';
+}
+
+function isHintRequest(text: string, inComment: boolean): boolean {
+  if (inComment && (presenceQuestion.test(text) || /^ai\s*:\s*\S/iu.test(text))) return true;
+  return problemQuestion.test(text) || nextStep.test(text) || polite.test(text) ||
+    question.test(text) || action.test(text) && topic.test(text);
+}
+
+function classifyRequest(text: string, inComment: boolean, closed: boolean): Pick<SourceRequest, 'intent' | 'fullSolution'> | undefined {
+  if (text.length > 600) return;
+  if (closed && !negatedEdit.test(text)) {
+    if (inComment && requestsFullSolution(text)) return { intent: 'EDIT', fullSolution: true };
+    const intent = commandIntent(text, inComment);
+    if (intent) return { intent };
+  }
+  if (isHintRequest(text, inComment)) return { intent: 'HINT' };
+}
+
+function requestSpan(token: string): { text: string; kind: 'LINE' | 'BLOCK' | 'LITERAL'; closed: boolean } {
+  if (token.startsWith('/*')) return { text: token.slice(2).replace(/\*\/$/, ''), kind: 'BLOCK', closed: token.endsWith('*/') };
+  if (token.startsWith('//')) return { text: token.slice(2), kind: 'LINE', closed: true };
+  if (token.startsWith('#')) return { text: token.slice(1), kind: 'LINE', closed: true };
+  const closed = token.length > 1 && token.endsWith(token[0]);
+  return { text: token.slice(1, closed ? -1 : undefined), kind: 'LITERAL', closed };
+}
+
 function candidates(source: string, python: boolean): SourceRequest[] {
   const result: SourceRequest[] = [];
-  // Walk each delimited span once. Backslash escapes inside literals cannot
-  // start a second request; don't interpret operators such as ?: as questions.
-  const tokens = python
-    ? /#[^\n]*|"(?:[^"\\\n]|\\[^\n])*"?|'(?:[^'\\\n]|\\[^\n])*'?/g
-    : /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:[^"\\\n]|\\[^\n])*"?|'(?:[^'\\\n]|\\[^\n])*'?|`(?:[^`\\\n]|\\[^\n])*`?/g;
   let tokenLine = 1;
   let previousOffset = 0;
-  for (const { 0: token, index } of source.matchAll(tokens)) {
+  for (const { 0: token, index } of source.matchAll(python ? pythonTokens : sourceTokens)) {
     tokenLine += source.slice(previousOffset, index).split('\n').length - 1;
     previousOffset = index;
-    const block = token.startsWith('/*');
-    const lineComment = token.startsWith('//') || token.startsWith('#');
-    const closed = lineComment || (block ? token.endsWith('*/') : token.length > 1 && token.endsWith(token[0]));
-    const prose = block ? token.slice(2).replace(/\*\/$/, '') :
-      lineComment ? token.slice(token.startsWith('#') ? 1 : 2) : token.slice(1, closed ? -1 : undefined);
-    const lines = prose.split('\n');
+    if (token.startsWith('"""') || python && token.startsWith("'''")) continue;
+    const span = requestSpan(token);
+    const lines = span.text.split('\n');
     for (const [offset, line] of lines.entries()) {
       const text = requestLineText(line);
-      if (text.length > 600) continue; // Never cut a request or the surrounding redaction span.
-      const write = closed && !negatedEdit.test(text);
-      const fullSolution = write && (lineComment || block) && requestsFullSolution(text);
-      const javadoc = write && (lineComment || block) && javadocAction.test(text);
-      const comment = write && commentAction.test(text);
-      const command = editAction.exec(text);
-      const target = command ? text.slice(command[0].length) : '';
-      const edit = write && editTarget.test(target) && ((lineComment || block) || !javadocTarget.test(target));
-      const presence = (lineComment || block) && presenceQuestion.test(text);
-      const addressed = (lineComment || block) && /^ai\s*:\s*\S/iu.test(text);
-      if (addressed || fullSolution || javadoc || comment || edit || presence || problemQuestion.test(text) || nextStep.test(text) || polite.test(text) || question.test(text) || action.test(text) && topic.test(text)) {
-        const intent = fullSolution || javadoc || (edit && javadocTarget.test(target)) ? 'EDIT' : comment ? 'COMMENT' : edit ? 'EDIT' : 'HINT';
-        result.push({ text, line: tokenLine + (intent === 'COMMENT' && block ? lines.length - 1 : offset), intent,
-          ...(fullSolution ? { fullSolution: true } : {}) });
-      }
+      const request = classifyRequest(text, span.kind !== 'LITERAL', span.closed);
+      if (!request) continue;
+      const anchor = request.intent === 'COMMENT' && span.kind === 'BLOCK' ? lines.length - 1 : offset;
+      result.push({ ...request, text, line: tokenLine + anchor });
     }
   }
   return result;

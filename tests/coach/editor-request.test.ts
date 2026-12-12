@@ -102,6 +102,17 @@ test('a newly added presence question in an existing comment requests a hint', (
   assert.equal(committedEditorRequest('', 'String label = "Are you there?";', undefined, false), undefined);
 });
 
+test('Java text blocks and Python triple-quoted strings do not dispatch embedded comment syntax', () => {
+  const java = ['String example = """', '//are you there?', '""";', ''].join('\n');
+  const triple = "'''";
+  const python = ['example = '+triple, '#are you there?', triple, ''].join('\n');
+  for (const [source, isPython, marker] of [[java, false, '//'], [python, true, '#']] as const) {
+    assert.equal(committedEditorRequest('', source, undefined, isPython), undefined);
+    const request = committedEditorRequest(source, source+marker+'are you there?', undefined, isPython);
+    assert.deepEqual(request, {text:'are you there?',line:4,intent:'HINT'});
+  }
+});
+
 test('Javadoc commands request an edit, including TODO and a leading presence question', () => {
   for (const text of [
     'dodaj javadoc w tej klasie',
