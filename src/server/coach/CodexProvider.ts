@@ -245,9 +245,12 @@ export class CodexCoachProvider implements CoachProvider {
       native?.enter?.();entered=true;
       const details = { provider: 'CODEX' as const, model: route.model, reason };
       const recordUsage = this.budget?.start(details, measurementId);
-      if (this.budget?.auditDirectory && recordUsage?.measurementId)
-        audit = journalCodexCall(this.budget.auditDirectory, { ...details, callId: recordUsage.callId,
-          measurementId: recordUsage.measurementId, startedAt: new Date().toISOString() });
+      if (this.budget?.auditDirectory && recordUsage?.measurementId) {
+        try {
+          audit = journalCodexCall(this.budget.auditDirectory, { ...details, callId: recordUsage.callId,
+            measurementId: recordUsage.measurementId, startedAt: new Date().toISOString() });
+        } catch { throw new CodexFailure('COACH_CODEX_AUDIT_FAILED'); }
+      }
       credentialHome = await acquireCodexHome(signal);
       audit?.waited(credentialHome.authWaitMs);
       const codexHome=credentialHome.directory;

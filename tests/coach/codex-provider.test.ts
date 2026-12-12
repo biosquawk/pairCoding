@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {CodexCoachProvider,CODEX_COACH_SCHEMA} from '../../src/server/coach/CodexProvider';
+import {CodexCoachProvider,CODEX_COACH_SCHEMA,CodexFailure} from '../../src/server/coach/CodexProvider';
 import { DEFAULT_CONFIG_PATH, loadCodexConfig } from '../../src/server/coach/codexConfig';
 import {defaultCoachProvider} from '../../src/server/coach/provider';
 import {ModelBudget} from '../../src/server/coach/ModelBudget';
@@ -378,6 +378,17 @@ test('Codex records completed usage and counts unmeasured aborts only after disp
   });
 });
 
+test('a Codex audit directory failure is diagnosed before dispatch', async t => {
+  const f = await fake(t, success);
+  await fs.writeFile(path.join(f.base, 'codex-calls'), 'not a directory');
+  const budget = new ModelBudget(undefined, () => '00000000-0000-4000-8000-000000000001', f.base);
+  const provider = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'),5000,undefined,undefined,undefined,budget);
+  await assert.rejects(provider.decide(context,new AbortController().signal), error =>
+    error instanceof CodexFailure && error.diagnostic.code === 'COACH_CODEX_AUDIT_FAILED' && !error.requestStarted);
+  assert.equal(budget.snapshot().calls,0);
+  await assert.rejects(fs.stat(f.record), { code: 'ENOENT' });
+});
+
 for (const stage of ['start receipt', 'completion receipt']) test(`an audit write failure at ${stage} preserves the dispatched charge`, async t => {
   const f = await fake(t, `
     const path=require('node:path'), root=path.join(path.dirname(record),'codex-calls');
@@ -403,7 +414,8 @@ for (const stage of ['start receipt', 'completion receipt']) test(`an audit writ
   const published: string[] = [];
   const budget=new ModelBudget(call=>published.push(call.status),()=> '00000000-0000-4000-8000-000000000001',f.base);
   const provider=new CodexCoachProvider(path.join(f.base,'fake codex.cjs'),5000,undefined,undefined,undefined,budget);
-  await assert.rejects(provider.decide(context,new AbortController().signal), {message:'COACH_CODEX_AUDIT_FAILED',requestStarted:true});
+  await assert.rejects(provider.decide(context,new AbortController().signal), error =>
+    error instanceof CodexFailure && error.diagnostic.code === 'COACH_CODEX_AUDIT_FAILED' && error.requestStarted);
   assert.equal(budget.snapshot().calls,1);
   if(stage==='start receipt') {
     assert.deepEqual(published,['PENDING','UNMEASURED']);

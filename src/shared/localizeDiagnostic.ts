@@ -141,6 +141,7 @@ const codeText:Record<string,readonly [string,string]> = {
   COACH_CODEX_START_FAILED:['Nie udało się uruchomić Codex CLI. Sprawdź instalację i ścieżkę programu na serwerze.','Codex CLI failed to start. Check the installation and executable path on the server.'],
   COACH_CODEX_TIMEOUT:['Codex przekroczył limit czasu. Możesz ponowić pytanie.','Codex timed out. You can resend the question.'],
   COACH_CODEX_INCOMPLETE:['Codex nie zakończył tury. Możesz ponowić pytanie.','Codex did not complete the turn. You can resend the question.'],
+  COACH_CODEX_AUDIT_FAILED:['Nie udało się zapisać dziennika wywołania Codexa w danych projektu.','PairCoach could not write the Codex call journal in the project data.'],
   COACH_CODEX_INVALID_RESPONSE:['Codex zwrócił odpowiedź niezgodną z kontraktem PairCoach.','Codex returned a response that did not match the PairCoach contract.'],
   COACH_CODEX_UNEXPECTED_EVENT:['Kod zdarzenia Codexa jest nieobsługiwany. Sprawdź dziennik wywołania.','Codex emitted an unsupported event. Check the call journal.'],
   COACH_CODEX_TOOL_EVENT:['Codex zgłosił niedozwolone narzędzie lub element. Sprawdź typ elementu w dzienniku wywołania.','Codex emitted a disallowed tool or item. Check the item type in the call journal.'],
