@@ -1059,21 +1059,30 @@ export class MockBackendSimulator {
     const snap = this.snapshots.find((s) => s.id === snapshotId);
     if (!snap) return;
 
+    const scenario = this.currentScenario;
+    const updated: ProjectFile[] = [];
     for (const snapFile of snap.files) {
       const file = this.files.get(snapFile.path);
       if (file) {
         file.content = snapFile.content;
         file.version += 1;
-        this.emit('FILE_UPDATED', { ...file, isExternalOrSnapshot: true });
+        this.invalidateFileAnnotations(file.path);
+        updated.push({ ...file });
       }
     }
 
     this.workspaceVersion += 1;
+    for (const file of updated) {
+      if (this.currentScenario !== scenario) return;
+      if (this.files.get(file.path)?.version === file.version) {
+        this.emit('FILE_UPDATED', { ...file, isExternalOrSnapshot: true });
+      }
+    }
+    if (this.currentScenario !== scenario) return;
     this.addChatMessage(
       'SYSTEM',
       `🔄 Przywrócono stan z migawki: "${snap.label}". Modele dokumentów zostały zsynchronizowane.`
     );
-    this.emit('STATE_CHANGED', this.getFullState());
   }
 
   // Connectivity toggle

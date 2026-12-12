@@ -292,3 +292,30 @@ test('a demo conflict compares the current draft until the user resolves it', ()
   assert.equal(simulator.getFullState().fileConflict, null);
   assert.equal(simulator.getFile(path)?.content, 'continued draft');
 });
+
+test('switching demo projects during snapshot delivery keeps the newly opened files', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const simulator = new MockBackendSimulator();
+  const demo = simulator.startCoachDemonstration();
+  const snapshot = simulator.getSnapshots()[0];
+  simulator.triggerVeto();
+  t.mock.timers.tick(2000);
+  await demo;
+
+  const next = structuredClone(MOCK_SCENARIOS[0]);
+  next.id = 'replacement-demo';
+  const source = next.files.find(file => file.path === 'src/solution.ts')!;
+  source.content = '// Newly opened solution';
+  let opened = false;
+  t.after(simulator.subscribe('FILE_UPDATED', () => {
+    if (opened) return;
+    opened = true;
+    simulator.loadScenario(next);
+  }));
+  simulator.restoreSnapshotById(snapshot.id);
+
+  assert.equal(opened, true);
+  assert.equal(simulator.getFullState().scenario.id, next.id);
+  assert.equal(simulator.getFile(source.path)?.content, source.content);
+  assert.equal(simulator.getFullState().workspaceVersion, 1);
+});
