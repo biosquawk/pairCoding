@@ -257,7 +257,7 @@ test('G3 report facts storage failure also leaves lifecycle uncommitted and task
   fs.unlinkSync(base);fs.renameSync(base+'-held',base);
 });
 
-test('G3 concurrent FINISH_EXERCISE acceptance deduplicates even while real Stop is pending',async t=>{
+test('G3 concurrent FINISH_EXERCISE acceptance deduplicates even while real Stop is pending',{timeout:120_000},async t=>{
   let sendProposal=false;
   const f=await liveNodeFixture(t,{'tree.cjs':treeScript},[scriptProfile('tree.cjs',10000)],{enableCoach:true,coachProvider:{name:'INJECTED',mode:'INJECTED',async decide(){return sendProposal?{
     kind:'PROPOSE',proposalKind:'FINISH_EXERCISE',questionText:'Zakończyć?',snapshotId:null,paths:[],resetTimer:false
@@ -266,10 +266,19 @@ test('G3 concurrent FINISH_EXERCISE acceptance deduplicates even while real Stop
   const run=await f.run();
   await f.peer.take(m=>m.type==='RUN_OUTPUT'&&m.payload.chunk.includes('TREE_READY'));
   await f.processes(run.runId);
-  const respond=(p:any)=>f.peer.ack(f.peer.send('PROPOSAL_RESPONSE',{proposalId:p.proposalId,accepted:true,basedOnWorkspaceVersion:p.basedOnWorkspaceVersion}));
   sendProposal=true;await f.peer.ack(f.peer.send('CHAT_MESSAGE',{text:'Finish?',path:null,documentVersion:null,selection:null}));
   const p=(await f.peer.take(m=>m.type==='ACTION_PROPOSAL')).payload;
-  const [a,b]=await Promise.all([respond(p),respond(p)]);
+  const accept=()=>f.peer.send('PROPOSAL_RESPONSE',{proposalId:p.proposalId,accepted:true,basedOnWorkspaceVersion:p.basedOnWorkspaceVersion});
+  const first=accept(), second=accept();
+  // The eventual server receipt follows Docker Stop, exit readback and durable Finish.
+  const receiptTimeout=20_000;
+  const [a,b,stopping,stopped]=await Promise.all([
+    f.peer.ack(first,receiptTimeout),
+    f.peer.ack(second,receiptTimeout),
+    f.peer.take(m=>m.type==='RUN_STATE'&&m.payload.runId===run.runId&&m.payload.status==='STOPPING',receiptTimeout),
+    f.peer.take(m=>m.type==='RUN_STATE'&&m.payload.runId===run.runId&&m.payload.status==='CANCELLED',receiptTimeout),
+  ]);
+  assert.ok(stopping.seq<stopped.seq&&stopped.seq<a.seq&&stopped.seq<b.seq);
   assert.deepEqual([a.payload.status,b.payload.status].sort(),['DUPLICATE','OK']);
   assert.equal(f.app.session.state.lifecycle,'FINISHED');assert.equal(f.app.workspace.listSnapshots().length,1);
   await f.absent(run.runId);
