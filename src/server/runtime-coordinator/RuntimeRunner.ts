@@ -154,16 +154,13 @@ export class RuntimeRunner {
     } else if(r.removed) {
       requireThat(r.handle && r.exit && r.collection && r.outcome,'Removed Run lacks durable terminal facts');
       const terminal=r.retained?.run;
+      const facts=this.terminalFacts(job,r.exit,r.outcome);
       if(terminal?.finishedAt) {
-        requireThat(terminal.exitCode===r.exit.exitCode && terminal.status===(job.requested==='USER'?'CANCELLED':job.requested==='TIMEOUT'?'TIMED_OUT':r.outcome.status) &&
-          terminal.testOutcome===(job.requested?(run.mode==='RUN_TESTS'?'UNKNOWN':'NOT_APPLICABLE'):r.outcome.testOutcome) &&
-          terminal.testCount===(job.requested?null:r.outcome.testCount) && same(terminal.processProblem,r.outcome.problem),
+        requireThat(terminal.exitCode===facts.exitCode && terminal.status===facts.status &&
+          terminal.testOutcome===facts.testOutcome && terminal.testCount===facts.testCount && same(terminal.processProblem,facts.processProblem),
           'Retained terminal Run differs from executor journal');
       } else {
-        job.run.status=job.requested==='USER'?'CANCELLED':job.requested==='TIMEOUT'?'TIMED_OUT':r.outcome.status;
-        job.run.exitCode=r.exit.exitCode;job.run.finishedAt=r.exit.exitedAt;
-        job.run.testOutcome=job.requested?(run.mode==='RUN_TESTS'?'UNKNOWN':'NOT_APPLICABLE'):r.outcome.testOutcome;
-        job.run.testCount=job.requested?null:r.outcome.testCount;job.run.processProblem=r.outcome.problem;
+        Object.assign(job.run,facts,{finishedAt:r.exit.exitedAt});
       }
       job.run.serviceReadiness=null;
       this.options.retainState?.(snapshot(job.plan!),snapshot(job.run),job.requested);
@@ -280,6 +277,19 @@ export class RuntimeRunner {
       'Original Run cancelled before process dispatch; exact owned container removal durably confirmed.');
     this.options.retainState?.(snapshot(job.plan),snapshot(job.run),job.requested);
   }
+
+  private terminalFacts(job: Job, exit: ExecutionExit, outcome: AdapterOutcome):
+    Pick<RunV2,'status'|'exitCode'|'testOutcome'|'testCount'|'processProblem'> {
+    const { requested, run } = job;
+    return {
+      status: requested === 'USER' ? 'CANCELLED' : requested === 'TIMEOUT' ? 'TIMED_OUT' : outcome.status,
+      exitCode: exit.exitCode,
+      testOutcome: requested ? (run.mode === 'RUN_TESTS' ? 'UNKNOWN' : 'NOT_APPLICABLE') : outcome.testOutcome,
+      testCount: requested ? null : outcome.testCount,
+      processProblem: outcome.problem,
+    };
+  }
+
   private async settle(job: Job): Promise<void> {
     if (!this.unsettled.has(job)) return;
     if (job.settlement) return job.settlement;
@@ -298,10 +308,7 @@ export class RuntimeRunner {
         // Keep this exact genuine object; never reconstruct/cast a branded terminal receipt.
         await this.options.execution.cleanup(job.receipt);
         this.checkVersion(job);
-        job.run.status=job.requested==='USER'?'CANCELLED':job.requested==='TIMEOUT'?'TIMED_OUT':job.outcome.status;
-        job.run.exitCode=job.exit.exitCode;job.run.testOutcome=job.requested ? (job.run.mode==='RUN_TESTS'?'UNKNOWN':'NOT_APPLICABLE') : job.outcome.testOutcome;
-        job.run.testCount=job.requested?null:job.outcome.testCount;job.run.processProblem=job.outcome.problem;
-        job.run.serviceReadiness=null;job.run.finishedAt=job.exit.exitedAt;
+        Object.assign(job.run,this.terminalFacts(job,job.exit,job.outcome),{serviceReadiness:null,finishedAt:job.exit.exitedAt});
         this.options.retainState?.(snapshot(job.plan),snapshot(job.run),job.requested);
         this.release(job);this.emitState(job);
       } catch(error) { this.uncertain(job,'RUN_SETTLEMENT_UNCONFIRMED','Exit/collection/terminal persistence/cleanup is not fully confirmed.');throw error; }
