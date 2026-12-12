@@ -737,7 +737,11 @@ export class LiveBackend {
     const save = this.saves.get(doc.path);
     this.documents.set(doc.path, doc);
     if (save) {
-      if (!requireConflict && save.draft.content === doc.content && !save.flight) { clearTimeout(save.timer); this.saves.delete(doc.path); }
+      if (!requireConflict && save.draft.content === doc.content && !save.flight) {
+        clearTimeout(save.timer);
+        this.saves.delete(doc.path);
+        if (this.state.fileConflict?.path === doc.path) this.state.fileConflict = null;
+      }
       else if (save.conflict || requireConflict || save.draft.baseVersion !== doc.version || external) {
         save.conflict = true;
         this.state.fileConflict = { path: doc.path, localDraftContent: save.draft.content, diskContent: doc.content };
@@ -758,7 +762,7 @@ export class LiveBackend {
       }
     }
     catch (error) {
-      if (generation !== this.generation || this.stopped) return;
+      if (generation !== this.generation || this.stopped || expected && !expected.current()) return;
       this.loadErrors.set(path, error instanceof Error ? error.message : String(error));
       if (this.project) this.projectState(this.project); this.publish(); throw error;
     }
@@ -2472,27 +2476,31 @@ export class LiveBackend {
     const scope = this.saveScope();
     if (!scope) return;
     const current = () => !this.stopped && sameJSON(scope, this.saveScope());
-    const content = save.draft.content;
     try {
       const project = await this.http<ProjectSnapshot>('/api/file', 'POST', this.commandBody({
-        operation: 'CREATE', path, newPath: null, content, baseVersion: null, controlEpoch: scope.controlEpoch,
+        operation: 'CREATE', path, newPath: null, content: save.draft.content, baseVersion: null, controlEpoch: scope.controlEpoch,
       }));
       if (!current()) return;
       if (project.projectId !== scope.projectId || project.sessionId !== scope.sessionId)
         throw new Error('Odpowiedź operacji na pliku dotyczy innej sesji.');
-
-      // The create may already be visible through WebSocket and the student may have typed again.
-      if (this.saves.get(path) === save && save.draft.content === content) {
-        clearTimeout(save.timer);
-        this.saves.delete(path);
+      if (project.workspaceVersion >= this.state.workspaceVersion) {
+        this.projectState(project);
+        this.publish();
       }
-      this.projectState(project.workspaceVersion >= this.state.workspaceVersion ? project : this.project!);
-      if (!this.documents.has(path)) await this.loadFile(path);
-      if (!current()) return;
-      if (this.state.fileConflict?.path === path && !this.saves.get(path)?.conflict) this.state.fileConflict = null;
-      this.persist();
-      this.publish();
-    } catch (error) { if (current()) this.fail(error); }
+      await this.readRecreatedFile(path, current);
+    } catch (error) {
+      // The WebSocket may already have confirmed these bytes and released this draft.
+      if (current() && this.saves.get(path) === save) this.fail(error);
+    }
+  }
+
+  private async readRecreatedFile(path: string, current: () => boolean) {
+    const listed = () => this.project?.files.find(file => file.path === path && file.kind === 'FILE');
+    const entry = listed();
+    if (!current() || typeof entry?.version !== 'number' || this.documents.has(path)) return;
+    const stillListed = () => current() && listed() === entry;
+    try { await this.loadFile(path, false, { version: entry.version, current: stillListed }); }
+    catch (error) { if (stillListed()) throw error; }
   }
 
   async resolveConflict(choice: 'KEEP_LOCAL' | 'LOAD_DISK') {

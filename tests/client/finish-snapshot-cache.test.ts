@@ -38,6 +38,7 @@ async function fixture(t: TestContext, withTrainingProject = false) {
   const frames: { direction: string; type: string; payload: any }[] = [];
   const heldSaveSessions = new Set<string>();
   let suppressVetoFrame = false;
+  let heldIncoming: (() => void)[] | null = null;
   const client = new LiveBackend({ baseUrl, token, clientId: 'cache-tab',
     fetch: async (url, options) => {
       assert.equal(new Headers(options?.headers).get('Authorization'), `Bearer ${token}`);
@@ -70,7 +71,13 @@ async function fixture(t: TestContext, withTrainingProject = false) {
           if (m.type !== 'CODE_CHANGED' || !heldSaveSessions.has(m.sessionId)) ws.send(raw);
         }, close: () => ws.close() };
       ws.addEventListener('open', e => proxy.onopen?.(e));
-      ws.addEventListener('message', e => { const m = JSON.parse(String(e.data)); frames.push({ direction: 'in', type: m.type, payload: m.payload }); proxy.onmessage?.(e); });
+      ws.addEventListener('message', e => {
+        const m = JSON.parse(String(e.data));
+        frames.push({ direction: 'in', type: m.type, payload: m.payload });
+        const deliver = () => proxy.onmessage?.(e);
+        if (heldIncoming) heldIncoming.push(deliver);
+        else deliver();
+      });
       ws.addEventListener('error', e => proxy.onerror?.(e)); ws.addEventListener('close', e => proxy.onclose?.(e)); return proxy;
     },
   });
@@ -126,6 +133,15 @@ async function fixture(t: TestContext, withTrainingProject = false) {
   return { app, client, root, other, requests, frames, hold, posts, lists, ids, actual, finished, cached, finish, updateDurableOnServer,
     openOnServer, holdSaves: () => heldSaveSessions.add(app.session.state.sessionId),
     releaseSaves: () => heldSaveSessions.delete(app.session.state.sessionId),
+    holdIncoming: () => {
+      assert.equal(heldIncoming, null);
+      heldIncoming = [];
+      return () => {
+        const messages = heldIncoming;
+        heldIncoming = null;
+        messages?.forEach(deliver => deliver());
+      };
+    },
     suppressVetoFrame: () => { suppressVetoFrame = true; } };
 }
 
@@ -271,10 +287,16 @@ test('REAL reconnect to another exercise preserves unsent edits only for their o
   assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), draft);
 });
 
-for (const mode of ['edit', 'switch'] as const) test(`REAL late recreation of a deleted file preserves a newer ${mode === 'edit' ? 'draft' : 'exercise'}`, { timeout: 15000 }, async t => {
+const recreationCases = {
+  edit: 'preserves a newer draft',
+  switch: 'preserves a newer exercise',
+  delete: 'preserves a later deletion',
+  loss: 'settles a WebSocket-confirmed restore despite a lost HTTP response',
+} as const;
+async function deletedDraftFixture(t: TestContext) {
   const f = await fixture(t, true);
   const file = 'main.py', diskPath = path.join(f.root, file);
-  const draft = 'print("restored draft")\n', newer = 'print("newer edit")\n';
+  const draft = 'print("restored draft")\n';
   await f.client.selectFile(file);
   const reconnect = f.hold('/api/durable-project');
   f.client.reconnect();
@@ -284,8 +306,14 @@ for (const mode of ['edit', 'switch'] as const) test(`REAL late recreation of a 
   f.app.workspace.scanExternal();
   reconnect.release.resolve();
   await until(() => f.client.getState().writeOwner === 'STUDENT' && !!f.client.getState().fileConflict?.diskDeleted, 'deleted draft conflict');
+  return { ...f, file, diskPath, draft };
+}
 
-  const held = f.hold('/api/file');
+for (const mode of Object.keys(recreationCases) as (keyof typeof recreationCases)[]) test(`REAL recreation of a deleted file ${recreationCases[mode]}`, { timeout: 15000 }, async t => {
+  const f = await deletedDraftFixture(t);
+  const { file, diskPath, draft } = f;
+  const newer = 'print("newer edit")\n';
+  const held = f.hold('/api/file', mode === 'loss');
   const restore = f.client.resolveConflict('KEEP_LOCAL');
   await held.arrived.promise;
   assert.equal(fs.readFileSync(diskPath, 'utf8'), draft);
@@ -294,11 +322,17 @@ for (const mode of ['edit', 'switch'] as const) test(`REAL late recreation of a 
     f.holdSaves();
     f.client.saveFileContent(file, newer);
     assert.deepEqual(f.client.getState().pendingPaths, [file]);
-  } else {
+  } else if (mode === 'switch') {
     await f.openOnServer(f.other);
     await until(() => !f.client.getState().isOffline && f.client.getState().scenario.title === f.other, 'connected to second exercise');
+  } else if (mode === 'delete') {
+    fs.unlinkSync(diskPath);
+    f.app.workspace.scanExternal();
+    await until(() => !f.client.getState().files.some(item => item.path === file), 'later deletion visible in this exercise');
   }
 
+  const reads = () => f.requests.filter(request => request.path === '/api/file' && request.method === 'GET').length;
+  const readsBeforeResponse = reads();
   held.release.resolve();
   await restore;
   if (mode === 'edit') {
@@ -308,10 +342,53 @@ for (const mode of ['edit', 'switch'] as const) test(`REAL late recreation of a 
     f.client.reconnect();
     await until(() => !f.client.getState().isOffline && !f.client.getState().pendingPaths.length, 'new draft committed after reconnect');
     assert.equal(fs.readFileSync(diskPath, 'utf8'), newer);
-  } else {
+  } else if (mode === 'switch') {
     assert.equal(f.client.getState().scenario.title, f.other);
     assert.equal(fs.readFileSync(path.join(f.other, file), 'utf8'), 'print("second")\n');
+  } else {
+    assert.equal(f.client.getState().fileConflict, null);
+    assert.equal(f.client.getState().connectionError, null);
+    assert.equal(reads(), readsBeforeResponse);
+    assert.equal(f.posts().filter(request => request.path === '/api/file' && request.body.operation === 'CREATE').length, 1);
+    if (mode === 'loss') assert.equal(fs.readFileSync(diskPath, 'utf8'), draft);
+    else assert.equal(fs.existsSync(diskPath), false);
   }
+});
+
+for (const deleteAgain of [false, true]) test(`REAL recreated draft readback ${deleteAgain ? 'cannot reopen a later deletion' : 'confirms bytes before releasing the draft'}`, { timeout: 15000 }, async t => {
+  const f = await deletedDraftFixture(t);
+  const { file, diskPath, draft } = f;
+  const releaseIncoming = f.holdIncoming();
+  const create = f.hold('/api/file');
+  const resolving = f.client.resolveConflict('KEEP_LOCAL');
+  await create.arrived.promise;
+  assert.equal(fs.readFileSync(diskPath, 'utf8'), draft);
+  const read = f.hold('/api/file');
+  create.release.resolve();
+  await read.arrived.promise;
+  assert.deepEqual(f.client.getState().pendingPaths, [file]);
+  assert.equal(f.client.getState().fileConflict?.diskDeleted, true);
+
+  if (deleteAgain) {
+    releaseIncoming();
+    await until(() => !f.client.getState().pendingPaths.length, 'WebSocket confirmed the recreated bytes');
+    fs.unlinkSync(diskPath);
+    f.app.workspace.scanExternal();
+    await until(() => !f.client.getState().files.some(item => item.path === file), 'later deletion adopted before file readback');
+  }
+  read.release.resolve();
+  await resolving;
+  assert.equal(f.client.getState().connectionError, null);
+  assert.equal(f.client.getState().fileConflict, null);
+  if (deleteAgain) {
+    f.client.saveFileContent(file, 'Must require opening a file again\n');
+    assert.equal(f.client.getState().files.some(item => item.path === file), false);
+    assert.equal(fs.existsSync(diskPath), false);
+  } else {
+    assert.equal(f.client.getState().files.find(item => item.path === file)?.content, draft);
+    releaseIncoming();
+  }
+  assert.deepEqual(f.client.getState().pendingPaths, []);
 });
 
 test('REAL delayed Open cannot publish an exercise replaced before its readback', { timeout: 15000 }, async t => {
