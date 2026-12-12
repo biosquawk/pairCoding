@@ -139,6 +139,35 @@ test('Immutable facts conflict and corrupted persisted material are rejected', a
   assert.throws(() => service().get(f.session.sessionId), /Integralność/);
 });
 
+test('malformed report records are isolated from the remaining report history', async t => {
+  const { root, service } = fixture(t);
+  const damagedFacts = facts();
+  const healthyFacts = facts();
+  healthyFacts.session.sessionId = 'healthy';
+  const writer = service();
+  writer.finish('COMPLETED', damagedFacts);
+  writer.finish('COMPLETED', healthyFacts);
+  await until(() => writer.get(damagedFacts.session.sessionId).status === 'READY' &&
+    writer.get(healthyFacts.session.sessionId).status === 'READY');
+
+  const reports = path.join(root, 'reports');
+  const damagedPath = readdirSync(reports).map(name => path.join(reports, name)).find(dir =>
+    JSON.parse(readFileSync(path.join(dir, 'report.json'), 'utf8')).sessionId === damagedFacts.session.sessionId);
+  assert.ok(damagedPath);
+  for (const [file, invalid] of [
+    ['report.json', 'null'], ['report.json', '{'], ['facts.json', 'null'], ['facts.json', '{'],
+  ] as const) {
+    const filePath = path.join(damagedPath, file);
+    const original = readFileSync(filePath, 'utf8');
+    writeFileSync(filePath, invalid);
+    const reader = service();
+    assert.throws(() => reader.get(damagedFacts.session.sessionId), { code: 'REPORT_FACTS_CORRUPTED' });
+    assert.deepEqual(reader.list().map(report => report.sessionId), ['healthy']);
+    assert.equal(readFileSync(filePath, 'utf8'), invalid);
+    writeFileSync(filePath, original);
+  }
+});
+
 test('Separate report system instruction is exact; optional plugins never pretend installation', () => {
   assert.equal(REPORT_SYSTEM_PROMPT, 'Podsumuj utrwaloną próbę według DATA-007. Oddziel fakty od oceny. Uwzględnij pomoc AI i granice dostępnych dowodów. Nie dopisuj nieprzeprowadzonych testów, diagnoz psychologicznych ani wyniku samodzielności bez danych. Maksymalnie 800 słów, jedna rekomendacja dalszej nauki.');
   const registry = new LanguageFeatureRegistry();

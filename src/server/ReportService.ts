@@ -27,6 +27,16 @@ function id(value: string): string {
   // Protocol Id allows ':', but it must never become a Windows ADS path.
   return hash(value);
 }
+function parseReportData<T>(serialized: string): T {
+  try { return JSON.parse(serialized) as T; }
+  catch { throw new AppError(500, 'REPORT_FACTS_CORRUPTED', 'Niepoprawny zapis raportu lub jego materiału.'); }
+}
+function readReport(file: string): Report {
+  const report = parseReportData<Report>(readFileSync(file, 'utf8'));
+  if (!validateRequest('Report', report))
+    throw new AppError(500, 'REPORT_FACTS_CORRUPTED', 'Metadane nie odpowiadają materiałowi raportu.');
+  return report;
+}
 
 /** Synchronous persistence precedes PENDING; no generator ever reads live workspace files. */
 export class ReportService {
@@ -101,13 +111,13 @@ export class ReportService {
       try {
         const reportPath = path.join(this.directory, item.name, 'report.json');
         this.assertFile(reportPath);
-        const candidate = JSON.parse(readFileSync(reportPath, 'utf8')) as Report;
+        const candidate = readReport(reportPath);
         if (id(candidate.sessionId) !== item.name) continue;
         const { reportId, sessionId, status, reason, sourceWorkspaceVersion, snapshotId, generatedAt } = this.get(candidate.sessionId);
         reports.push({ reportId, sessionId, status, reason, sourceWorkspaceVersion, snapshotId, generatedAt });
       } catch (error) {
         // No guessed ownership, adoption of orphan facts, or disclosure of unsafe/corrupt entries.
-        if (!(error instanceof AppError || error instanceof SyntaxError ||
+        if (!(error instanceof AppError ||
             ['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? ''))) throw error;
       }
     }
@@ -218,12 +228,13 @@ export class ReportService {
     const factsPath = path.join(dir, 'facts.json'), reportPath = path.join(dir, 'report.json');
     if (!existsSync(reportPath)) throw new AppError(404, 'REPORT_NOT_FOUND', 'Nie znaleziono raportu sesji.');
     this.assertFile(factsPath); this.assertFile(reportPath);
-    const stored = JSON.parse(readFileSync(factsPath, 'utf8'));
-    if (typeof stored.serialized !== 'string' || hash(stored.serialized) !== stored.sha256) throw new AppError(500, 'REPORT_FACTS_CORRUPTED', 'Integralność materiału raportu jest niepoprawna.');
-    const facts = freeze(JSON.parse(stored.serialized) as FrozenFacts);
+    const stored = parseReportData<{ serialized: unknown; sha256: unknown } | null>(readFileSync(factsPath, 'utf8'));
+    if (!stored || typeof stored.serialized !== 'string' || typeof stored.sha256 !== 'string' || hash(stored.serialized) !== stored.sha256)
+      throw new AppError(500, 'REPORT_FACTS_CORRUPTED', 'Integralność materiału raportu jest niepoprawna.');
+    const facts = freeze(parseReportData<FrozenFacts>(stored.serialized));
     this.assertProject(facts);
-    const report = JSON.parse(readFileSync(reportPath, 'utf8')) as Report;
-    if (!validateRequest('Report', report) || report.sessionId !== sessionId || facts.session.sessionId !== sessionId || report.snapshotId !== facts.snapshot.snapshotId ||
+    const report = readReport(reportPath);
+    if (report.sessionId !== sessionId || facts.session.sessionId !== sessionId || report.snapshotId !== facts.snapshot.snapshotId ||
         report.sourceWorkspaceVersion !== facts.snapshot.workspaceVersion) throw new AppError(500, 'REPORT_FACTS_CORRUPTED', 'Metadane nie odpowiadają materiałowi raportu.');
     // Check persisted ownership/containment BEFORE reusing even an in-flight cached generation.
     const cached = this.entries.get(sessionId);
