@@ -41,6 +41,24 @@ test('authenticated folder browsing is shallow, read-only and rejects invalid/li
   assert.equal(app.workspace.workspaceVersion,version);
 });
 
+test('empty IDE defaults to the backend home despite an inherited Windows profile on POSIX', {
+  timeout:30000, skip:process.platform === 'win32',
+}, async t => {
+  const token = 'backend-home-fixture';
+  const app = createPairCoachServer({token,port:0,enableCoach:false,enableExecution:false});
+  t.after(() => app.close());
+  const port = await app.listen();
+  const previous = process.env.USERPROFILE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previous;
+  });
+  process.env.USERPROFILE = 'Z:\\Windows\\ForeignProfile';
+  const response = await fetch(`http://127.0.0.1:${port}/api/folders`, {headers:{Authorization:`Bearer ${token}`}});
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).path,fs.realpathSync(os.homedir()));
+});
+
 test('existing open/ACK path saves in the old folder before switching and preserves same-named files and failed opens', {timeout:30000}, async t=>{
   const base=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-folder-open-'));
   const a=path.join(base,'A'),b=path.join(base,'B');

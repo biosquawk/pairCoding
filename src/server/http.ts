@@ -12,6 +12,7 @@ import { canRequestCoachFromEdit } from './coach/editorRequest';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import {listFolders} from './FolderBrowser';
 import { validId } from './errors';
@@ -1142,7 +1143,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if (url.searchParams.size > 1 || (url.searchParams.size === 1 && !url.searchParams.has('path')))
       fail(400, 'VALIDATION_ERROR', 'Użyj wyłącznie parametru path albo katalogu startowego.');
     return listFolders(url.searchParams.get('path') ??
-      (startup.core ? path.dirname(workspace.rootPath) : durable?.directory ?? process.env.USERPROFILE ?? process.env.HOME ?? process.cwd()));
+      (startup.core ? path.dirname(workspace.rootPath) : durable?.directory ?? homedir()));
   }
   function readSessionReport(requestedId: string | null) {
     if (!validId(requestedId)) fail(400, 'INVALID_ID', 'Niepoprawny identyfikator sesji.');
