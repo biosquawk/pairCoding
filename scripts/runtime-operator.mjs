@@ -61,17 +61,44 @@ export function buildOperatorPlan(operatorRoot,phase='PREPARE_ONLY') {
 function validateFrozen(plan,buildPlan=buildOperatorPlan) {
  if(JSON.stringify(plan)!==JSON.stringify(buildPlan(plan.operatorRoot,plan.phase))) throw new Error('Frozen plan/source/pins/assets differ; do not execute');
 }
+const xmlChildren = value => value === undefined ? [] : Array.isArray(value) ? value : [value];
+function countSmokeSuite(suite, depth = 0) {
+ if (depth > 64) throw new Error('JUnit suite nesting limit');
+ const cases = xmlChildren(suite?.testcase);
+ const totals = { tests: cases.length, failures: 0, errors: 0, skipped: 0 };
+ for (const testcase of cases) {
+  const failed = Number(testcase?.failure !== undefined);
+  const error = Number(testcase?.error !== undefined);
+  const skipped = Number(testcase?.skipped !== undefined);
+  if (failed + error + skipped > 1) throw new Error('JUnit case has conflicting outcomes');
+  totals.failures += failed;
+  totals.errors += error;
+  totals.skipped += skipped;
+ }
+ for (const child of xmlChildren(suite?.testsuite)) {
+  const counts = countSmokeSuite(child, depth + 1);
+  for (const key of Object.keys(totals)) totals[key] += counts[key];
+ }
+ for (const [key, count] of Object.entries(totals)) {
+  const declared = suite?.['@_' + key];
+  if (declared !== undefined && (!/^\d+$/.test(declared) || Number(declared) !== count))
+   throw new Error('JUnit suite count differs: ' + key);
+ }
+ return totals;
+}
+
 export function junitSmoke(xmls,expectFailure) {
  if(!xmls.length) throw new Error('Missing fresh JUnit XML');
  let tests=0,failures=0,skipped=0;
  for(const {xml,parser,validator} of xmls) {
   if(Buffer.byteLength(xml)>4*1024*1024 || /<!\s*(?:DOCTYPE|ENTITY)/i.test(xml) || validator.validate(xml)!==true) throw new Error('Unsafe JUnit');
   const tree=new parser({ignoreAttributes:false,parseTagValue:false,processEntities:false}).parse(xml);
-  if(!tree.testsuite&&!tree.testsuites) throw new Error('JUnit root');
-  const visit=o=>{ if(!o || typeof o!=='object')return;for(const [key,value] of Object.entries(o)) {
-   if(key==='testcase')for(const tc of Array.isArray(value)?value:[value]) {tests++;if(tc && typeof tc==='object') {if(Object.hasOwn(tc,'failure')||Object.hasOwn(tc,'error'))failures++;if(Object.hasOwn(tc,'skipped'))skipped++;}}
-   else if(!key.startsWith('@_'))for(const v of Array.isArray(value)?value:[value])visit(v);
-  }};visit(tree);
+  const root = tree.testsuite ?? tree.testsuites;
+  if (root === undefined) throw new Error('JUnit root');
+  const counts = countSmokeSuite(root);
+  tests += counts.tests;
+  failures += counts.failures + counts.errors;
+  skipped += counts.skipped;
  }
  if(!tests || skipped || (expectFailure?failures===0:failures!==0)) throw new Error('Offline fixture testcase evidence differs');
  return {tests,failures,skipped,scope:'SMOKE_COUNTS_ONLY_PRODUCT_PARSER_UNCHANGED'};

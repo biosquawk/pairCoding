@@ -29,4 +29,17 @@ test('offline smoke does not turn missing/zero/skipped/malformed/failure JUnit i
  assert.throws(()=>junitSmoke([],false));
  for(const xml of ['<testsuite tests="0"/>','<testsuite tests="1"><testcase><skipped/></testcase></testsuite>','<testsuite tests="1"><testcase><failure/></testcase></testsuite>','<notJUnit/>','<!DOCTYPE x><testsuite tests="0"/>','<testsuite>'])assert.throws(()=>junitSmoke(parse(xml),false));
 });
+test('offline JUnit counts only suite cases and checks declared outcome counts', () => {
+ const parse = (xml: string) => [{ xml, parser: XMLParser, validator: XMLValidator }];
+ const nested = '<testsuites tests="2"><testsuite tests="1"><testcase name="suite"/></testsuite><testcase name="direct"/></testsuites>';
+ assert.equal(junitSmoke(parse(nested), false).tests, 2);
+ const errored = '<testsuite tests="1" failures="0" errors="1"><testcase><error/></testcase></testsuite>';
+ assert.equal(junitSmoke(parse(errored), true).failures, 1);
+ for (const xml of [
+  '<testsuite><properties><testcase name="not a suite case"/></properties></testsuite>',
+  '<testsuite tests="0"><testcase name="contradicts suite"/></testsuite>',
+  '<testsuite tests="1" errors="1"><testcase name="missing error"/></testsuite>',
+ ]) assert.throws(() => junitSmoke(parse(xml), false));
+ assert.throws(() => junitSmoke(parse('<testsuite><testcase><failure/><error/></testcase></testsuite>'), true));
+});
 // Task1 owner064364a7: retired LSP recipe test removed; history stays in Git.
