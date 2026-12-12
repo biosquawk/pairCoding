@@ -27,6 +27,18 @@ const lf = (value: string) => value.replace(/\r\n?/g, '\n');
 const textSignature = (value: string) => hash(value.replace(/\s/g, ''));
 const isMissing = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
 
+function readPinnedBytes(fd: number, expectedSize: number): Buffer {
+  // Read one extra byte so the caller can detect growth past the inspected size.
+  const buffer = Buffer.alloc(expectedSize + 1);
+  let length = 0;
+  while (length < buffer.length) {
+    const count = fs.readSync(fd, buffer, length, buffer.length - length, length);
+    if (!count) break;
+    length += count;
+  }
+  return buffer.subarray(0, length);
+}
+
 function boundedText(value: unknown, limit: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= limit;
 }
@@ -253,19 +265,11 @@ export class WorkspaceService extends EventEmitter {
     let raw: Buffer;
     try {
       if (metadata(fs.fstatSync(fd, { bigint: true })) !== stamp) throw new AppError(409, 'DISK_CONFLICT', 'File changed while opening.');
-      // One extra byte detects growth without allocating 1 MiB for each small file.
-      const buffer = Buffer.alloc(expectedSize + 1);
-      let read = 0;
-      while (read < buffer.length) {
-        const n = fs.readSync(fd, buffer, read, buffer.length - read, null);
-        if (!n) break;
-        read += n;
-      }
+      raw = readPinnedBytes(fd, expectedSize);
       if (metadata(fs.fstatSync(fd, { bigint: true })) !== stamp ||
-          metadata(fs.lstatSync(absolute, { bigint: true })) !== stamp || read !== expectedSize) {
+          metadata(fs.lstatSync(absolute, { bigint: true })) !== stamp || raw.length !== expectedSize) {
         throw new AppError(409, 'DISK_CONFLICT', 'File changed while reading; reload and preserve your draft.');
       }
-      raw = buffer.subarray(0, read);
     } finally { fs.closeSync(fd); }
     const rawHash = hash(raw);
     const fingerprint = stamp + ':' + rawHash;
@@ -671,15 +675,9 @@ export class WorkspaceService extends EventEmitter {
 
     // Read through the original descriptor. An editor may still write through a
     // handle that it opened before the rename, so validate again after reading.
-    const bytes = Buffer.alloc(originalBytes.length + 1);
-    let length = 0;
-    while (length < bytes.length) {
-      const count = fs.readSync(sourcePin, bytes, length, bytes.length - length, length);
-      if (!count) break;
-      length += count;
-    }
+    const bytes = readPinnedBytes(sourcePin, originalBytes.length);
     const afterCapture = fs.fstatSync(sourcePin, { bigint: true });
-    if (!bytes.subarray(0, length).equals(originalBytes) || afterCapture.size !== stat.size ||
+    if (!bytes.equals(originalBytes) || afterCapture.size !== stat.size ||
         afterCapture.mtimeNs !== stat.mtimeNs || afterCapture.ctimeNs !== stat.ctimeNs || afterCapture.nlink !== 1n) {
       throw new AppError(409, 'DISK_CONFLICT', 'Captured source was edited during validation; recovery retained.');
     }
