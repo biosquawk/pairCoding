@@ -697,17 +697,27 @@ test('max60 steps allowed with ACK per real write; identical resulting context n
 test('10 second ownership cap stops a 60-step plan even with timely individual ACKs', async t => {
   const f = fixture(t, { name: 'injected', decide: async ctx => plan(ctx, Array.from({ length: 60 }, () => insertion)) });
   f.controls.autoRender = false;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+  const steps = () => f.events.filter(event => event.type === 'COACH_STEP_EDIT');
   f.adapter.trigger('START');
-  await until(() => f.events.some(event => event.type === 'COACH_STEP_EDIT'));
-  // Each ACK is inside the individual 2s limit, but aggregate cannot exceed10s.
+  await settle();
+  assert.equal(steps().length, 1);
   for (let i = 0; i < 5; i++) {
-    const current = f.events.filter(event => event.type === 'COACH_STEP_EDIT').at(-1)!.payload;
-    await delay(1800);
+    const current = steps().at(-1)!.payload;
+    t.mock.timers.tick(1800);
     f.adapter.stepRendered({ stepId: current.stepId, interventionId: current.interventionId, documentVersion: current.version });
-    await until(() => f.events.filter(event => event.type === 'COACH_STEP_EDIT').length >= i + 2);
+    await settle();
+    assert.equal(steps().length, i + 2);
   }
-  await until(() => f.session.getSession().writeOwner === 'STUDENT', 1500);
-  assert.equal(f.events.filter(event => event.type === 'COACH_STEP_EDIT').length, 6);
+  t.mock.timers.tick(999);
+  await settle();
+  assert.equal(f.session.getSession().writeOwner, 'COACH');
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(f.session.getSession().writeOwner, 'STUDENT');
+  assert.equal(steps().length, 6);
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'x'.repeat(6) + 'a\n');
 });
 
 
