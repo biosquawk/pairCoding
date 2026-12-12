@@ -13,8 +13,10 @@ import {DEFAULT_PACK_PATH} from '../../src/server/sprint/LearningPack';
 import type {SprintCommand,SprintView} from '../../src/shared/sprint';
 import {validateV2WireShape} from '../../src/shared/validation-v2';
 import {currentAttempt} from '../../src/shared/sprint';
+import {fixtureRuntimeArguments} from '../qa/helpers';
 async function fixture(t:TestContext,defaultReports=false) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'sprint-http-')),P=path.join(root,'P'),pack=path.join(root,'pack');fs.mkdirSync(P);
+ const runtimeArguments=await fixtureRuntimeArguments(root);
  fs.cpSync(DEFAULT_PACK_PATH,pack,{recursive:true});const c=JSON.parse(fs.readFileSync(path.join(pack,'curriculum.json'),'utf8'));
  c.tasks.forEach((task:any)=>task.ready=true);fs.writeFileSync(path.join(pack,'curriculum.json'),JSON.stringify(c)); // synthetic eligibility only
  const reportCalls:any[]=[];
@@ -22,7 +24,7 @@ async function fixture(t:TestContext,defaultReports=false) {
  const token='sprint-local-test',clientId='sprint-tab';
  const req=async(method:string,route:string,body?:unknown)=>{const r=await fetch('http://127.0.0.1:'+port+route,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,body:await r.json() as any};};
  const start=async()=>{
-  app=createPairCoachServer({port:0,token,learningPackPath:pack,enableExecution:defaultReports,reportGenerate:async facts=>{reportCalls.push(facts);return "# Controlled summary";},executionFactory:defaultReports?undefined:context=>{
+  app=createPairCoachServer({port:0,token,learningPackPath:pack,runtimeArguments,enableExecution:defaultReports,reportGenerate:async facts=>{reportCalls.push(facts);return "# Controlled summary";},executionFactory:defaultReports?undefined:context=>{
     ctx=context;return {runner:{setApprovedProfiles(){},start(){throw Error('No fake execution');},get(){throw Error('No fake execution');},stop(){throw Error('No fake execution');},async stopAll(){},list(){return[];}},
      reports:new ReportService({dataDir:context.workspace.dataDir,projectId:context.workspace.projectId,emit:context.emit})};
   }});port=await app.listen();
