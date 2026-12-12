@@ -198,6 +198,34 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(type==='SESSION_SNAPSHOT') (payload as SessionBundleV2).session.lastServerSeq=seq;
     return message;
   }
+  function recordPublishedMessage(message: ReturnType<typeof envelope>) {
+    const { type, payload } = message;
+    if (type === 'COACH_STEP_EDIT' || type === 'CONTROL_STATE') facts.push(clone(message));
+    if (durable && type === 'COACH_STEP_EDIT') {
+      const sprint = durable.snapshot().sprint;
+      if (sprint && sprintOwnsCurrent(sprint)) durable.update(state => { currentAttempt(state.sprint!).help = true; });
+    }
+    if (durable && (type === 'COACH_STEP_EDIT' || type === 'RUN_STATE')) {
+      observeProject(type, (payload as { path?: string }).path ?? null);
+    }
+    if (type === 'RUN_STATE') {
+      recordSprintRun(payload as Run);
+      lastRun = clone(payload as Run);
+      if (lastRun.finishedAt) facts.push({ type: 'RUN', run: clone(lastRun) });
+    }
+    if (type === 'SESSION_REPORT') report = clone(payload as Report);
+    const isChatHint = type === 'COACH_HINT_BUBBLE' && (payload as { source?: string }).source !== 'EDITOR_REQUEST';
+    if (type !== 'CHAT_REPLY' && type !== 'ACTION_PROPOSAL' && !isChatHint) return;
+    chat.push({
+      messageId: isChatHint ? (payload as { id: string }).id : message.messageId,
+      author: 'COACH',
+      text: type === 'ACTION_PROPOSAL' ? (payload as Proposal).questionText : (payload as { text: string }).text,
+      createdAt: (payload as { createdAt?: string }).createdAt ?? new Date().toISOString(),
+      locale,
+    });
+    if (!durable) chat = chat.slice(-100);
+    persistProject();
+  }
   // All authenticated peers see every seq, including targeted ACKs. Payloads contain no credentials.
   function emit(type:string,payload:unknown,messageId?:string) {
     if (closing) return;
@@ -212,17 +240,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     const message = envelope(type,payload,messageId), encoded = JSON.stringify(message);
     const usageSnapshot = type==='SESSION_SNAPSHOT' && usagePeers && binding
       ? JSON.stringify({...message,payload:{...(payload as SessionBundleV2),tokenUsage:binding.usage()}}) : null;
-    if (['COACH_STEP_EDIT','CONTROL_STATE'].includes(type)) facts.push(clone(message));
-    if(durable && type==='COACH_STEP_EDIT' && durable.snapshot().sprint && sprintOwnsCurrent(durable.snapshot().sprint!))durable.update(s=>{currentAttempt(s.sprint!).help=true;});
-    if(durable && ['COACH_STEP_EDIT','RUN_STATE'].includes(type))observeProject(type,(payload as {path?:string}).path??null);
-    if (type==='RUN_STATE') {
-      recordSprintRun(payload as Run);
-      lastRun = clone(payload as Run);
-      if (lastRun.finishedAt) facts.push({type:'RUN',run:clone(lastRun)});
-    }
-    if (type==='SESSION_REPORT') report = clone(payload as Report);
-    const chatHint = type==='COACH_HINT_BUBBLE' && (payload as {source?:string}).source!=='EDITOR_REQUEST';
-    if (type==='CHAT_REPLY' || chatHint || type==='ACTION_PROPOSAL') { chat.push({messageId:chatHint?(payload as {id:string}).id:message.messageId,author:'COACH',text:type==='ACTION_PROPOSAL'?(payload as Proposal).questionText:(payload as {text:string}).text,createdAt:(payload as {createdAt?:string}).createdAt??new Date().toISOString(),locale});if(!durable)chat=chat.slice(-100); persistProject(); }
+    recordPublishedMessage(message);
     for (const [ws,p] of peers) if (p.authenticated && ws.readyState===WebSocket.OPEN) {
       if (ws.bufferedAmount > 8*1024*1024) { ws.close(1013,'Slow consumer'); continue; }
       if (ws.protocol===tokenUsageSocketProtocol) ws.send(usageSnapshot ?? encoded);
@@ -234,9 +252,9 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(type==='CONTROL_STATE' && session.state.writeOwner==='STUDENT')queueMicrotask(()=>{
       for(const [ws,peer] of peers)if(peer.readinessDeferred)refreshReadiness(ws);
     });
-    if(type==='RUN_STATE' && (payload as Run).finishedAt && durable?.snapshot().sprint)respondState();
     // Coach updates can publish more frames. Send this sequence before reentering emit.
     if (type==='RUN_STATE' && (payload as Run).finishedAt) {
+      if (durable?.snapshot().sprint) respondState();
       coach?.updateRun?.(clone(payload as Run));
       if(!transitioning && !coach?.updateRun) {session.noteNewFact('RUN');coach?.trigger('RUN');}
     }
