@@ -21,7 +21,7 @@ test('Monaco locks student edits during coach control and renders the current fi
   });
   await fs.writeFile(path.join(fixture, 'index.html'), `<!doctype html><meta charset="utf-8">
     <style>#root{height:560px}.h-full{height:100%}.flex{display:flex}.flex-col{flex-direction:column}
-    .flex-1{flex:1}.min-h-0{min-height:0}.relative{position:relative}</style>
+    .flex-1{flex:1}.min-h-0{min-height:0}.relative{position:relative}.z-30{z-index:30}</style>
     <div id="root"></div><script type="module" src="./fixture.jsx"></script>`);
   await fs.writeFile(path.join(fixture, 'fixture.jsx'), `
     import React from 'react';
@@ -101,7 +101,29 @@ test('Monaco locks student edits during coach control and renders the current fi
   await expect(lines).toContainText('student live');
   assert.equal(await page.evaluate('editorFixture.changes().length'), 1);
   await page.evaluate('editorFixture.setOwner("STUDENT"); editorFixture.showHint()');
-  await expect(page.getByText('Sprawdź wartość.', { exact: true })).toBeVisible();
+  const bubble = page.getByRole('region', { name: 'Wskazówka trenera', exact: true });
+  await expect(bubble.getByText('Sprawdź wartość.', { exact: true })).toBeVisible();
+  await expect(bubble).toHaveAttribute('data-hint-mode', 'overlay');
+  const move = bubble.getByRole('button', { name: 'Przenieś wskazówkę (strzałki)', exact: true });
+  const resize = bubble.getByRole('button', { name: 'Zmień rozmiar wskazówki (strzałki)', exact: true });
+  const original = (await bubble.boundingBox())!;
+  await move.press('ArrowLeft');
+  await expect.poll(async () => (await bubble.boundingBox())?.x).toBeLessThan(original.x);
+  await expect.poll(() => move.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })).toBe(true);
+  const moved = (await move.boundingBox())!;
+  await page.mouse.move(moved.x + moved.width / 2, moved.y + moved.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(moved.x - 22, moved.y + moved.height / 2, { steps: 3 });
+  await page.mouse.up();
+  await expect.poll(async () => (await move.boundingBox())?.x).toBeLessThan(moved.x);
+  await resize.press('ArrowRight');
+  await expect.poll(async () => (await bubble.boundingBox())?.width).toBeGreaterThan(original.width);
+  await bubble.getByRole('button', { name: 'Zamknij dymek', exact: true }).click();
+  await expect(bubble).toHaveCount(0);
+
   await input.focus();
   await page.keyboard.insertText(' again');
   await expect.poll(() => page.evaluate('editorFixture.changes()')).toEqual([
@@ -116,5 +138,9 @@ test('Monaco locks student edits during coach control and renders the current fi
       'the real EditorPanel mounted Monaco');
     assert.ok(editor?.functions.some(fn => fn.functionName === 'changeHistory' && fn.ranges[0].count === 0),
       'editor actions outside this case remain uncovered');
+    const hint = scripts.find(script => script.url.endsWith('/src/components/CoachHintBubble.tsx.js'));
+    for (const action of ['begin', 'move', 'arrows'])
+      assert.ok(hint?.functions.some(fn => fn.functionName === action && fn.ranges[0].count > 0),
+        `Chromium exercised the real hint ${action} handler`);
   }
 });
