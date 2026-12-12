@@ -101,10 +101,8 @@ function numberedLines(content: string, anchor: number) {
 }
 
 function selectDocuments(context: Readonly<CoachContext>, observed: Map<string, Document>, active: Document | undefined,
-  requestText: string) {
+  needsTest: boolean) {
   const task = observed.get(context.taskFilePath ?? '');
-  const failedRun = context.lastRun && (context.lastRun.status !== 'SUCCEEDED' || context.lastRun.testOutcome === 'FAILED');
-  const needsTest = failedRun || /\b(?:tests?|junit|pytest|asercj\w*)\b/i.test(requestText);
   const test = needsTest ? context.documents.find(document => document !== active &&
     /(?:^|\/)(?:tests?|__tests__)\/|(?:test|spec)\.[^.]+$|Test\.java$/i.test(document.path)) : undefined;
   const targets = new Map<string, Document>();
@@ -179,9 +177,14 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const message = context.messages.find(entry => entry.messageId === context.trigger?.messageId) ??
     (context.trigger?.reason === 'CHAT' ? context.messages.at(-1) : undefined);
   const request = context.editorRequest ?? (message ? { text: message.text } : undefined);
-  const lastRun = context.lastRun && context.lastRun.runId !== previous?.runId
-    ? projectCoachRunFacts(context.lastRun, redactSecrets) : undefined;
-  const targets = selectDocuments(context, observed, active, request?.text ?? '');
+  const requestText = request?.text ?? '';
+  const mentionsTests = /\b(?:tests?|test(?:u|y|ów|em|ami)|junit|pytest|asercj\w*)\b/iu.test(requestText);
+  const includeRun = context.editorRequest?.intent !== 'COMMENT' || mentionsTests ||
+    /\b(?:run|output|error|fail\w*|log|uruchomi\w*)\b|błąd|wyjątek/iu.test(requestText);
+  const run = includeRun ? context.lastRun : null;
+  const lastRun = run && run.runId !== previous?.runId ? projectCoachRunFacts(run, redactSecrets) : undefined;
+  const failedRun = !!run && (run.status !== 'SUCCEEDED' || run.testOutcome === 'FAILED');
+  const targets = selectDocuments(context, observed, active, mentionsTests || failedRun);
   const numbered = activeSourceView(context, active);
   const representedPath = numbered?.complete ? active?.path : undefined;
   const memory = projectMemory(context.durableProject, previous);
@@ -192,7 +195,8 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     view: editorView(context.view),
     lastRun, fileHistory: context.fileHistory,
     sprint: context.sprint && projectSprintContext(context.sprint),
-    evidence: context.allowedEvidenceIds?.map((id, index) => ({ index, id })),
+    evidence: context.allowedEvidenceIds?.flatMap((id, index) =>
+      !includeRun && id === context.lastRun?.runId ? [] : [{ index, id }]),
     // Keep every server-side index. The model picks a snapshot, and the decision
     // parser resolves its full authoritative path list after selection.
     snapshots: context.allowedProposalKinds?.length ? context.availableSnapshots?.map(({label,paths}) => ({
@@ -200,7 +204,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
       paths: paths.filter(path => Buffer.byteLength(JSON.stringify(path)) <= 128).slice(0, 4),
     })) : undefined,
   };
-  const runId = context.lastRun?.runId ?? null;
+  const runId = includeRun ? run?.runId ?? null : previous?.runId ?? null;
   const projectFingerprint = memory.fingerprint;
   if (previous) {
     addChangedObservedDocuments(targets, observed, previous);

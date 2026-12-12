@@ -207,6 +207,23 @@ test('a fresh Codex thread clips inherited chat without clipping the current req
   assert.equal(messages[1].text, past);
 });
 
+test('a simple comment omits unrelated failed-run history until a turn asks for it', () => {
+  const editorRequest = { intent: 'COMMENT' as const, path: 'main.py', line: 1, documentVersion: 1,
+    text: 'Add a short comment describing the return value' };
+  const exercise = { ...context, lastRun: failed, allowedEvidenceIds: ['question', failed.runId] };
+  const comment = exerciseTurn({ ...exercise, editorRequest });
+  assert.equal(comment.input.lastRun, undefined);
+  assert.equal(comment.state.runId, null);
+  assert.equal(comment.state.sent.has('tests/test_main.py'), false);
+  assert.deepEqual(comment.input.evidence, [{ index: 0, id: 'question' }]);
+
+  const asksAboutTests = { ...editorRequest, text: 'Dodaj komentarz wyjaśniający wynik testu' };
+  const followup = exerciseTurn({ ...exercise, editorRequest: asksAboutTests }, comment.state);
+  assert.equal(followup.input.lastRun?.runId, failed.runId);
+  assert.equal(followup.state.sent.has('tests/test_main.py'), true);
+  assert.deepEqual(followup.input.evidence, [{ index: 0, id: 'question' }, { index: 1, id: failed.runId }]);
+});
+
 test('a fresh editor turn keeps a small useful file inventory even when saved paths are long', () => {
   const nested = Array.from({ length: 8 }, () => 'directory'.repeat(12)).join('/');
   const omittedPaths = Array.from({ length: 997 }, (_, index) => `old-${index}/${nested}/source.py`);
