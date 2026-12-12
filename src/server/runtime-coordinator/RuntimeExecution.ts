@@ -199,7 +199,8 @@ export function createRuntimeExecution(options: RuntimeExecutionOptions) {
     if(recoveryError)throw new AppError(409,'RUN_RECOVERY_REQUIRED','Unaccounted/corrupt durable Run owner; preserve original admissions and executor journal for exact recovery.');
     await journal.initialize();
     const records=await journal.list();
-    for(const id of knownPlans.keys())if(!records.some(r=>r.handle.runId===id) && !noDispatchProof.get(id)?.())
+    const recordedRunIds = new Set(records.map(record => record.handle.runId));
+    for(const id of knownPlans.keys())if(!recordedRunIds.has(id) && !noDispatchProof.get(id)?.())
       throw new AppError(409,'RUN_RECOVERY_REQUIRED','Missing executor record is not positive no-dispatch proof; preserve original ownership.');
     for(const record of records) {
       const plan=knownPlans.get(record.handle.runId);

@@ -18,6 +18,8 @@ export interface RuntimeExecutionLayout {
   readonly workspaceRoot: string;
 }
 const inside = (root: string, candidate: string) => candidate === root || candidate.startsWith(root + path.sep);
+const planHash = (plan: ExecutionPlan) => sha256(canonical(plan));
+
 export function createRuntimeExecutionLayout(applicationStateDirectory: string, workspaceRoot: string, projectId: string, readOnlyRoots: readonly string[] = []): RuntimeExecutionLayout {
   canonicalDirectory(workspaceRoot);
   if (!validId(projectId) || !path.isAbsolute(applicationStateDirectory) ||
@@ -46,6 +48,31 @@ export function createRuntimeExecutionLayout(applicationStateDirectory: string, 
   return Object.freeze({ stateDirectory, runRoot, journalDirectory, installationId: record.installationId, projectId, workspaceRoot });
 }
 
+async function retireRelocatedRuns(retained: RuntimeExecutionLayout, plans: readonly ExecutionPlan[],
+  retiredPlanHashes: readonly string[], unresolvedRun: boolean): Promise<string[]> {
+  const { workspaceRoot, stateDirectory, journalDirectory, runRoot, projectId, installationId } = retained;
+  if (unresolvedRun || fs.existsSync(workspaceRoot) || journalDirectory !== path.join(stateDirectory, 'journal') ||
+      runRoot !== path.join(stateDirectory, 'runs') || path.basename(stateDirectory) !== sha256(workspaceRoot))
+    throw Error('Foreign retained layout');
+  canonicalDirectory(journalDirectory);
+  const installation = JSON.parse(readRecord(path.join(stateDirectory, 'installation.json'), 4096)!.toString());
+  if (installation.version !== 1 || installation.workspaceRoot !== workspaceRoot ||
+      installation.projectId !== projectId || installation.installationId !== installationId)
+    throw Error('Foreign retained layout');
+
+  const records = await new DurableRunJournal(journalDirectory, installationId).list();
+  const retired = new Set(retiredPlanHashes);
+  const activePlans = plans.filter(plan => !retired.has(planHash(plan)));
+  const activeHashes = new Set(activePlans.map(planHash));
+  const settled = new Set(records.map(record => planHash(record.plan)));
+  if (records.some(record => record.phase !== 'REMOVED') || records.length !== activePlans.length ||
+      settled.size !== records.length || activeHashes.size !== activePlans.length ||
+      ![...activeHashes].every(hash => settled.has(hash)) ||
+      activePlans.some(plan => plan.input.projectId !== projectId))
+    throw Error('Foreign retained layout: original Run ownership is unresolved');
+  return [...retiredPlanHashes, ...settled];
+}
+
 /** Stable per-project anchor is independent of today's runnable settings/configuration.
  * On the first upgraded startup, original admissions locate the original private layout;
  * no scanning/discovery or later prepared-cache lookup is permitted. */
@@ -56,7 +83,6 @@ export async function retainRuntimeExecutionLayout(dataDirectory:string, applica
   let retained:RuntimeExecutionLayout|undefined;
   let retiredPlanHashes: string[] = [];
   let moved = false;
-  const planHash = (plan: ExecutionPlan) => sha256(canonical(plan));
   if(bytes) {
     const value=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(bytes));
     const body = value.version === 2 ? {layout:value.layout, retiredPlanHashes:value.retiredPlanHashes} : value.layout;
@@ -72,28 +98,9 @@ export async function retainRuntimeExecutionLayout(dataDirectory:string, applica
       if (retained.projectId !== projectId) throw Error('Foreign retained layout');
       applicationStateDirectory=path.dirname(path.dirname(retained.stateDirectory));
     } else {
-      moved = true;
-      if (unresolvedRun || fs.existsSync(retained.workspaceRoot) ||
-          retained.journalDirectory !== path.join(retained.stateDirectory,'journal') ||
-          retained.runRoot !== path.join(retained.stateDirectory,'runs') ||
-          path.basename(retained.stateDirectory) !== sha256(retained.workspaceRoot)) throw Error('Foreign retained layout');
-      canonicalDirectory(retained.journalDirectory);
-      const installation = JSON.parse(readRecord(path.join(retained.stateDirectory,'installation.json'),4096)!.toString());
-      if (installation.version !== 1 || installation.workspaceRoot !== retained.workspaceRoot ||
-          installation.projectId !== retained.projectId || installation.installationId !== retained.installationId) throw Error('Foreign retained layout');
-      const journal = new DurableRunJournal(retained.journalDirectory, retained.installationId);
-      const records = await journal.list();
-      const activePlans = plans.filter(plan => !retiredPlanHashes.includes(planHash(plan)));
-      const activeHashes = new Set(activePlans.map(planHash));
-      const settled = new Set(records.map(record => planHash(record.plan)));
-      if (records.some(record => record.phase !== 'REMOVED') || records.length !== activePlans.length ||
-          settled.size !== records.length || activeHashes.size !== activePlans.length ||
-          ![...activeHashes].every(hash => settled.has(hash)) ||
-          activePlans.some(plan => plan.input.projectId !== retained!.projectId)) {
-        throw Error('Foreign retained layout: original Run ownership is unresolved');
-      }
-      retiredPlanHashes = [...retiredPlanHashes, ...settled];
+      retiredPlanHashes = await retireRelocatedRuns(retained, plans, retiredPlanHashes, unresolvedRun);
       retained = undefined;
+      moved = true;
     }
   } else if(plans.length) {
     // immutableDirectory = <state>/runs/<exactRunId>/input. All original admissions
@@ -104,7 +111,8 @@ export async function retainRuntimeExecutionLayout(dataDirectory:string, applica
   }
   const layout=createRuntimeExecutionLayout(applicationStateDirectory,workspaceRoot,projectId,readOnlyRoots);
   if(retained && canonical(retained)!==canonical(layout))throw Error('Retained execution layout changed');
-  for(const plan of plans)if(!retiredPlanHashes.includes(planHash(plan)) && (plan.ownership.installationId!==layout.installationId ||
+  const retired = new Set(retiredPlanHashes);
+  for(const plan of plans)if(!retired.has(planHash(plan)) && (plan.ownership.installationId!==layout.installationId ||
     plan.input.projectId!==projectId || plan.input.immutableDirectory!==path.join(layout.runRoot,plan.ownership.runId,'input') ||
     plan.input.buildDirectory!==path.join(layout.runRoot,plan.ownership.runId,'build') ||
     plan.input.artifactsDirectory!==path.join(layout.runRoot,plan.ownership.runId,'artifacts')))throw Error('Original Run does not belong to retained layout');
