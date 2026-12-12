@@ -289,7 +289,10 @@ for (const timing of ['while the model replies', 'after control preparation'] as
   let finish!: () => void;
   const f = fixture(t, {name:'editor plan while workspace is busy', mode:'CODEX', decide(context) {
     return new Promise(resolve => {
-      finish = () => resolve(plan(context, [{...insertion,textBlock:'print("proposed")\n'}]));
+      finish = () => resolve(plan(context, [
+        {...insertion,textBlock:'# ``` ~~~~\nprint("proposed")\n'},
+        {range:{startLine:3,startColumn:1,endLine:4,endColumn:1},textBlock:''},
+      ]));
     });
   }});
   f.session.state.activeFilePath = 'main.py';
@@ -312,7 +315,10 @@ for (const timing of ['while the model replies', 'after control preparation'] as
     else finish();
     await new Promise<void>(resolve => setImmediate(resolve));
     const preview = f.events.find(event => event.type === 'CHAT_REPLY' && event.payload.text.includes('print("proposed")'));
-    assert.equal(preview?.payload.source, 'EDITOR_REQUEST');
+    assert.ok(preview);
+    assert.equal(preview.payload.source, 'EDITOR_REQUEST');
+    assert.match(preview.payload.text, /\n\n`{4}\n/);
+    assert.ok(f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.text.includes('usuń wskazany zakres')));
     assert.equal(f.events.filter(event => event.type === 'CONTROL_PREPARE').length, preparation ? 1 : 0);
     assert.equal(f.events.some(event => event.type === 'COACH_STEP_EDIT' || event.type === 'ERROR'), false);
     assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), source);

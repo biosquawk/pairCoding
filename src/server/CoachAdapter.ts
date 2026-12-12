@@ -1,7 +1,7 @@
 import { CodexFailure } from './coach/CodexProvider';
 import { localizeDiagnostic } from '../shared/localizeDiagnostic';
 import { randomUUID } from 'node:crypto';
-import type { ChatEntry, CoachDecision, Document, Run, Session } from '../shared/protocol';
+import type { ChatEntry, CoachDecision, Document, Run, Session, TextEdit } from '../shared/protocol';
 import type { ExternalSync, WorkspaceService } from './WorkspaceService';
 import type { SessionController } from './SessionController';
 import type { WriteGate } from './WriteGate';
@@ -701,19 +701,7 @@ export class CoachAdapter {
       ? 'The file was not edited automatically. The proposed changes are below.'
       : 'Nie zmodyfikowano pliku automatycznie. Proponowane zmiany są poniżej.';
     this.replyToChat(explanation + '\n\n' + plan.purpose, pending);
-    for (const [index, step] of plan.steps.entries()) {
-      const code = Array.from(redactSecrets(step.textBlock, this.sensitive));
-      const heading = (locale === 'en' ? 'Change ' : 'Zmiana ') + (index + 1) + ' · ' + step.range.startLine;
-      for (let offset = 0; offset < Math.max(1, code.length); offset += 500) {
-        const part = code.slice(offset, offset + 500).join('');
-        const tildeFence = Math.max(3, ...Array.from(part.matchAll(/~{3,}/g), match => match[0].length + 1));
-        const tickFence = Math.max(3, ...Array.from(part.matchAll(/`{3,}/g), match => match[0].length + 1));
-        const fence = tildeFence <= tickFence ? '~'.repeat(tildeFence) : '`'.repeat(tickFence);
-        const replacement = part ? '\n\n' + fence + '\n' + part + '\n' + fence :
-          locale === 'en' ? ' · remove the selected range' : ' · usuń wskazany zakres';
-        this.replyToChat(heading + replacement, pending);
-      }
-    }
+    this.publishEditPreview(plan.steps, pending, locale);
     if (current && (changed || rejected)) {
       const request = pending.editorRequest;
       const anchor = request ? this.locateEditorRequest(request, redactSecrets(current.content, this.sensitive), current.version) : undefined;
@@ -724,6 +712,26 @@ export class CoachAdapter {
         : (locale === 'en' ? 'The editor did not confirm it was ready. The proposal is in chat.'
           : 'Edytor nie potwierdził gotowości do zapisu. Propozycja jest w czacie.');
       this.inlineHint(notice, current, line, { fullReplyInChat: false });
+    }
+  }
+
+  private publishEditPreview(steps: readonly TextEdit[], pending: Pending, locale: CoachContext['locale']): void {
+    const change = locale === 'en' ? 'Change ' : 'Zmiana ';
+    const removal = locale === 'en' ? ' · remove the selected range' : ' · usuń wskazany zakres';
+    for (const [index, step] of steps.entries()) {
+      const code = Array.from(redactSecrets(step.textBlock, this.sensitive));
+      const heading = change + (index + 1) + ' · ' + step.range.startLine;
+      if (!code.length) {
+        this.replyToChat(heading + removal, pending);
+        continue;
+      }
+      for (let offset = 0; offset < code.length; offset += 500) {
+        const part = code.slice(offset, offset + 500).join('');
+        const tildeFence = Math.max(3, ...Array.from(part.matchAll(/~{3,}/g), match => match[0].length + 1));
+        const tickFence = Math.max(3, ...Array.from(part.matchAll(/`{3,}/g), match => match[0].length + 1));
+        const fence = tildeFence <= tickFence ? '~'.repeat(tildeFence) : '`'.repeat(tickFence);
+        this.replyToChat(heading + '\n\n' + fence + '\n' + part + '\n' + fence, pending);
+      }
     }
   }
 
