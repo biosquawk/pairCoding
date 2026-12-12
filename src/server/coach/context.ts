@@ -161,7 +161,7 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
   const allowed = (path: string | null) => path && entries.some(entry => entry.path === path) ? path : null;
   const redact = (value: string) => redactSecrets(value, sensitiveValues);
   const context: CoachContext = {
-    availableSnapshots:(workspace.listSnapshots?.()??[]).slice(0,20).map(snapshot=>({
+    availableSnapshots:request ? [] : (workspace.listSnapshots?.()??[]).slice(0,20).map(snapshot=>({
       snapshotId:snapshot.snapshotId,label:snapshot.label,workspaceVersion:snapshot.workspaceVersion,
       paths:snapshot.paths.filter(isContextPathAllowed),
     })).filter(snapshot=>snapshot.paths.length>0),

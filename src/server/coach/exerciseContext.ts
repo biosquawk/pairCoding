@@ -162,7 +162,12 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     lastRun, fileHistory: context.fileHistory,
     sprint: context.sprint && projectSprintContext(context.sprint),
     evidence: context.allowedEvidenceIds?.map((id, index) => ({ index, id })),
-    snapshots: context.allowedProposalKinds?.length ? context.availableSnapshots?.map(({label, paths})=>({label,paths})) : undefined,
+    // Keep every server-side index. The model picks a snapshot, and the decision
+    // parser resolves its full authoritative path list after selection.
+    snapshots: context.allowedProposalKinds?.length ? context.availableSnapshots?.map(({label,paths}) => ({
+      label, pathCount: paths.length,
+      paths: paths.filter(path => Buffer.byteLength(JSON.stringify(path)) <= 128).slice(0, 4),
+    })) : undefined,
   };
   const runId = context.lastRun?.runId ?? null;
   const projectFingerprint = memory.fingerprint;

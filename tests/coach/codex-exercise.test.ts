@@ -165,6 +165,26 @@ test('ordinary chat after external edits keeps unseen files and omitted test suf
   assert.match(JSON.stringify(focused.input),/new helper/);
 });
 
+test('a chat with a full snapshot history sends small previews and keeps server-side restore indices', () => {
+  const paths = Array.from({length: 999}, (_, i) => `fixtures/${i}/${'detail'.repeat(35)}.py`).concat('main.py');
+  const snapshots = Array.from({length: 20}, (_, i) => ({snapshotId:`snapshot-${i}`, label:`Backup ${i}`,
+    workspaceVersion:i + 1, paths}));
+  const chat: CoachContext = {...context, availableSnapshots:snapshots, allowedProposalKinds:['RESTORE_SNAPSHOT'],
+    trigger:{reason:'CHAT',messageId:null}};
+  const input = exerciseTurn(chat).input;
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) < 16 * 1024);
+  assert.equal(input.snapshots?.length, 20);
+  assert.deepEqual(input.snapshots?.[19], {label:'Backup 19',pathCount:1000,paths:['main.py']});
+  const restore = codexDecisionContract(chat).parse({
+    kind:'PROPOSE',proposalKind:'RESTORE_SNAPSHOT',text:'Restore backup 19?',snapshotIndex:19,
+  });
+  assert.equal(restore.kind, 'PROPOSE');
+  if (restore.kind === 'PROPOSE') {
+    assert.equal(restore.snapshotId, 'snapshot-19');
+    assert.deepEqual(restore.paths, paths);
+  }
+});
+
 test('resumed turns send project memory only when the projected snapshot changes', () => {
   const project = { projectId:'fixture', rules:['Keep examples short'], notes:['Arrays'], transitions:[], observations:[] };
   const fresh = exerciseTurn({ ...context, durableProject: project });

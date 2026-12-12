@@ -79,6 +79,19 @@ test('coach document payload has a strict 64 KiB cap and omits oversized multiby
   assert.deepEqual(context.omittedPaths, ['large.ts']);
 });
 
+test('an explicit editor turn never opens the workspace snapshot history', () => {
+  const workspace = {workspaceVersion:1, settings,
+    listFiles: () => [{path:'main.py',kind:'FILE'}],
+    getDocument: (): Document => ({path:'main.py',version:1,content:'# AI: How does this work?\n',
+      readOnly:false,contentHash:'a'.repeat(64),languageId:'python',eol:'LF',utf8Bom:false}),
+    listSnapshots: () => assert.fail('Editor requests have no snapshot actions')};
+  const session = {controlEpoch:1,activeFilePath:'main.py',timer:{status:'STOPPED',elapsedMs:0,limitMs:null}} as Session;
+  const context = buildContext(workspace,session,[],null,[],[],null,
+    {intent:'HINT',text:'AI: How does this work?',path:'main.py',documentVersion:1,line:1});
+  assert.deepEqual(context.availableSnapshots, []);
+  assert.equal(context.documents[0].path, 'main.py');
+});
+
 test('TEST-021 source and test edits, protected task/config and CODE_REVIEW notes only', () => {
   for (const path of ['challenge.md', 'fixtures/expected.py', 'config.py', 'package.json', 'foo.config.ts', 'AGENTS.md', 'Dockerfile', '.env']) {
     assert.equal(isCoachWriteAllowed(path, settings), false, path);
