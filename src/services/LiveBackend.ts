@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import {isLocale,validProjectWorkspace,type DurableProjectState,type Locale,type ProjectWorkspace} from '../shared/durable-project';
+import {isLocale,validProjectWorkspace,type DurableProject,type DurableProjectState,type Locale,type ProjectWorkspace} from '../shared/durable-project';
 import { ServicePreparationV2 } from './ServicePreparationV2';
 import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ProjectV2, type RunV2, type SettingsV2, type RunRequestV2, type UpdateSettingsRequestV2 } from '../shared/runtime-v2';
 import type { MutationIdentity } from '../shared/runtime-mutation-v2';
@@ -80,6 +80,7 @@ export interface LiveOptions {
 }
 type Draft = { content: string; baseVersion: number };
 type SaveScope = { projectId: string; sessionId: string; generation: number; controlEpoch: number };
+type ProjectCommand = 'create' | 'open' | 'close';
 type Flight = { messageId: string; content: string; scope: SaveScope; baseVersion: number; baseWorkspaceVersion: number;
   timer: ReturnType<typeof setTimeout> };
 type Save = { draft: Draft; flight?: Flight; timer?: ReturnType<typeof setTimeout>; conflict: boolean; pasted?: boolean; recovering?: boolean };
@@ -1650,64 +1651,96 @@ export class LiveBackend {
     } catch { /* Keep the original rejection when authoritative readback fails. */ }
     return stillEmpty() ? null : false;
   }
-  private async projectCommand(action:'create'|'open'|'close',extra:object={}):Promise<boolean> {
-    if(this.projectCommandPending || this.openingProject)return false;
-    this.projectCommandPending=true;
-    const priorId=this.state.durableProject?.id,priorSession=this.session?.sessionId;
-    const current=()=>!this.stopped && this.state.durableProject?.id===priorId && this.session?.sessionId===priorSession;
-    const emptySelection=()=>current() && !this.state.durableProject && !this.project && !this.session && this.saves.size===0;
+  private async requestProjectCommand(action: ProjectCommand, extra: object, current: () => boolean) {
+    if (!this.token) await this.connect();
+    const problem = this.folderOpenProblem();
+    if (problem) throw Error(problem);
+    if (this.finishAttempt || this.finishStarting || this.proposalDecision || this.chatSending)
+      throw Error('SESSION_TRANSITION: Settle the current operation first.');
+    if (this.project) await this.flushAll(current);
+    if (!current()) throw Error('PROJECT_STATE_CHANGED');
+    // Reopening an exercise can recover retained runtime runs before returning its receipt.
+    return this.http<DurableProjectState>('/api/durable-project/' + action, 'POST', this.durableBody(extra),
+      true, undefined, action === 'open' ? durableProjectOpenTimeoutMs : undefined);
+  }
+
+  private publishProjectError(error: unknown) {
+    this.state.projectError = error instanceof Error ? error.message : String(error);
+    this.publish();
+  }
+
+  private async projectCommand(action: ProjectCommand, extra: object = {}): Promise<boolean> {
+    if (this.projectCommandPending || this.openingProject) return false;
+    this.projectCommandPending = true;
+    const priorId = this.state.durableProject?.id, priorSession = this.session?.sessionId;
+    const current = () => !this.stopped && this.state.durableProject?.id === priorId && this.session?.sessionId === priorSession;
+    const emptySelection = () => current() && !this.state.durableProject && !this.project && !this.session && this.saves.size === 0;
     try {
-      if(!this.token)await this.connect();
-      const problem=this.folderOpenProblem();if(problem)throw Error(problem);
-      if(this.finishAttempt || this.finishStarting || this.proposalDecision || this.chatSending)throw Error('SESSION_TRANSITION: Settle the current operation first.');
-      if(this.project)await this.flushAll(current);
-      if(!current())throw Error('PROJECT_STATE_CHANGED');
-      // Reopening an exercise can recover retained runtime runs before returning its receipt.
-      const receipt = await this.http<DurableProjectState>('/api/durable-project/'+action,'POST',this.durableBody(extra),
-        true,undefined,action==='open'?durableProjectOpenTimeoutMs:undefined);
+      const receipt = await this.requestProjectCommand(action, extra, current);
       return await this.confirmProjectCommand(receipt);
-    } catch(error) {
-      if (this.stopped) return false;
+    } catch (error) {
+      if (!current()) return false;
       if (action === 'open') {
         const recovered = await this.recoverRejectedProjectOpen((extra as { projectFile?: string }).projectFile, error, emptySelection);
         if (recovered !== null) return recovered;
       }
-      if (this.stopped) return false;
-      this.state.projectError=error instanceof Error?error.message:String(error);this.publish();return false;
+      if (current()) this.publishProjectError(error);
+      return false;
+    } finally {
+      this.projectCommandPending = false;
     }
-    finally {this.projectCommandPending=false;}
   }
   createDurableProject(directory:string,name:string) {return this.projectCommand('create',{directory,name,locale:this.state.locale});}
   openDurableProject(projectFile:string) {return this.projectCommand('open',{projectFile});}
   closeDurableProject() {return this.projectCommand('close');}
+
+  private acceptProjectWorkspace(receipt: DurableProjectState, selected: DurableProject, before: ProjectWorkspace,
+    expected?: ProjectWorkspace): boolean {
+    if (!validateDurableProjectState(receipt) || receipt.durableProject?.id !== selected.id ||
+        receipt.durableProject.exercisePath !== selected.exercisePath)
+      throw new Error('Nie potwierdzono zapisu zakładek bieżącego projektu.');
+    const saved = receipt.durableProject.workspace;
+    // A newer WebSocket layout remains authoritative, even if it matches the original values again.
+    if (selected.workspace !== before) return sameJSON(selected.workspace, expected ?? saved);
+    if (expected && !sameJSON(saved, expected)) return false;
+    this.state.durableProject = { ...selected, workspace: saved };
+    this.publish();
+    return true;
+  }
+
+  private async recoverWorkspaceSave(before: ProjectWorkspace, sent: ProjectWorkspace,
+    current: () => DurableProject | null, error: unknown): Promise<boolean> {
+    try {
+      if (!(error instanceof HttpRejectedError) || error.ambiguous) {
+        const selected = current();
+        if (!selected) return false;
+        if (selected.workspace !== before) return sameJSON(selected.workspace, sent);
+        const receipt = await this.http<DurableProjectState>('/api/durable-project');
+        const latest = current();
+        if (latest && this.acceptProjectWorkspace(receipt, latest, before, sent)) return true;
+      }
+    } catch { /* Report the original failure if there is still no confirmation. */ }
+    if (current()?.workspace === before) this.publishProjectError(error);
+    return false;
+  }
+
   async saveProjectWorkspace(workspace:ProjectWorkspace):Promise<boolean> {
     const before = this.state.durableProject;
     if (!before || this.projectCommandPending || this.openingProject || !validProjectWorkspace(workspace)) return false;
+    const sent = structuredClone(workspace);
     const sessionId = this.session?.sessionId;
     const requestGeneration = ++this.workspaceSaveGeneration;
     const current = () => {
       const selected = this.state.durableProject;
-      return !this.stopped && selected?.id === before.id && this.session?.sessionId === sessionId &&
+      return !this.stopped && selected?.id === before.id && selected.exercisePath === before.exercisePath && this.session?.sessionId === sessionId &&
         requestGeneration === this.workspaceSaveGeneration ? selected : null;
     };
     try {
-      const value=await this.http<DurableProjectState>('/api/durable-project/workspace','POST',this.durableBody({workspace}));
+      const receipt = await this.http<DurableProjectState>('/api/durable-project/workspace', 'POST', this.durableBody({ workspace: sent }));
       const selected = current();
-      if (!selected) return false;
-      if (!validateDurableProjectState(value) || value.durableProject?.id !== selected.id)
-        throw new Error('Nie potwierdzono zapisu zakładek bieżącego projektu.');
-      const saved = value.durableProject.workspace;
-      // The WebSocket may already have published a later layout, including a return to the original tabs.
-      if (selected.workspace !== before.workspace) return sameJSON(selected.workspace, saved);
-      this.state.durableProject = { ...selected, workspace: saved };
-      this.publish();
-      return true;
+      return selected !== null && this.acceptProjectWorkspace(receipt, selected, before.workspace);
     } catch (error) {
-      if (current()?.workspace === before.workspace) {
-        this.state.projectError = error instanceof Error ? error.message : String(error);
-        this.publish();
-      }
-      return false;
+      return this.recoverWorkspaceSave(before.workspace, sent, current, error);
     }
   }
   private acceptLocaleReadback(value: DurableProjectState): boolean {

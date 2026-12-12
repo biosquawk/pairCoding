@@ -562,6 +562,28 @@ test('REAL delayed workspace Save keeps the newer coach model selection', { time
   assert.equal(f.client.getState().coachModelTier, 'luna');
 });
 
+for (const via of ['broadcast', 'readback']) test(`REAL workspace Save with a lost response confirms the exact layout by ${via}`, { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const releaseIncoming = via === 'readback' ? f.holdIncoming() : undefined;
+  const reads = () => f.requests.filter(request => request.path === '/api/durable-project' && request.method === 'GET').length;
+  const readsBeforeSave = reads();
+  const held = f.hold('/api/durable-project/workspace', true);
+  const workspace = { ...f.client.getState().durableProject!.workspace, sidebarTab: 'chat' as const };
+  const submitted = structuredClone(workspace);
+  const saving = f.client.saveProjectWorkspace(workspace);
+  await held.arrived.promise;
+  if (via === 'broadcast') await until(() => f.client.getState().durableProject?.workspace.sidebarTab === 'chat', 'exact layout confirmed through WebSocket');
+  workspace.openTabs = ['unsubmitted-view.ts'];
+  held.release.resolve();
+
+  assert.equal(await saving, true);
+  assert.deepEqual(f.client.getState().durableProject?.workspace, submitted);
+  assert.equal(f.client.getState().projectError, null);
+  assert.equal(f.posts().filter(request => request.path === '/api/durable-project/workspace').length, 1);
+  assert.equal(reads(), readsBeforeSave + (via === 'readback' ? 1 : 0));
+  releaseIncoming?.();
+});
+
 for (const drop of [false, true]) test(`REAL workspace Save with a delayed ${drop ? 'failure' : 'response'} preserves the newer tab selection`, { timeout: 15000 }, async t => {
   const f = await fixture(t, true);
   const original = structuredClone(f.client.getState().durableProject!.workspace);
@@ -582,6 +604,26 @@ for (const drop of [false, true]) test(`REAL workspace Save with a delayed ${dro
   assert.equal(f.client.getState().projectError, null);
   assert.equal(subsequent.includes('chat'), false);
   assert.equal(result, false);
+});
+
+test('REAL lost workspace Save skips reconciliation after the exercise changes', { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const held = f.hold('/api/durable-project/workspace', true);
+  const saving = f.client.saveProjectWorkspace({ ...f.client.getState().durableProject!.workspace, sidebarTab: 'chat' });
+  await held.arrived.promise;
+  assert.equal(f.posts().at(-1)?.status, 200);
+  await f.openOnServer(f.other);
+  await until(() => !f.client.getState().isOffline && f.client.getState().durableProject?.exercisePath === f.other, 'connected to second exercise');
+  const reads = () => f.requests.filter(request => request.path === '/api/durable-project' && request.method === 'GET').length;
+  const readsBeforeResponse = reads();
+  const latestWorkspace = structuredClone(f.client.getState().durableProject!.workspace);
+  held.release.resolve();
+
+  assert.equal(await saving, false);
+  assert.equal(reads(), readsBeforeResponse);
+  assert.equal(f.client.getState().durableProject?.exercisePath, f.other);
+  assert.deepEqual(f.client.getState().durableProject?.workspace, latestWorkspace);
+  assert.equal(f.client.getState().projectError, null);
 });
 
 test('REAL delayed file creation keeps the newer workspace and its file selection', { timeout: 15000 }, async t => {

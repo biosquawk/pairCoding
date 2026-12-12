@@ -91,7 +91,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     const listeners=new Set(), writes=[];
     function publish(patch){state={...state,...patch};for(const listener of listeners)listener(state);}
     function confirm(project){publish({durableProject:project,locale:project.locale,activePath:project.workspace.activePath,workspaceVersion:1,isOffline:false});}
-    let finish=null, holdNext=false, rejectNext=false, closeCalls=0;
+    let finish=null, holdNext=false, rejectNext=false, closeCalls=0, holdClose=false, finishClose=null;
     globalThis.workspaceClient={transportMode:'LIVE_BACKEND',getState:()=>state,onStateChanged:cb=>{listeners.add(cb);return()=>listeners.delete(cb);},
       openDurableProject:async path=>{if(path.endsWith('/unavailable.paircoding.json'))return false;confirm(ordinary);return true;},
       listFolders:async path=>{
@@ -99,7 +99,11 @@ test('App restores ordinary and sprint views and does not persist stale metadata
         return {path:'/fixture',parent:null,directories:[],projectFiles:[{name:'unavailable.paircoding.json',path:'/fixture/unavailable.paircoding.json'}]};
       },
       listProjectFiles:async()=>({path:'/fixture',parent:null,directories:[]}),
-      closeDurableProject:async()=>{closeCalls++;publish({durableProject:null,workspaceVersion:0,activePath:''});return true;},
+      closeDurableProject:async()=>{
+        closeCalls++;
+        if(holdClose){holdClose=false;return new Promise(resolve=>{finishClose=resolve;});}
+        publish({durableProject:null,workspaceVersion:0,activePath:''});return true;
+      },
       sendWindowState:()=>{},getEditorLanguageBinding:()=>null,getReportHistoryScope:()=>null,
       readSprint:async()=>({pack,sprint:state.durableProject.sprint}),
       saveProjectWorkspace:metadata=>{writes.push({project:state.durableProject.id,exercise:state.durableProject.exercisePath,offline:state.isOffline,metadata});
@@ -112,6 +116,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
       mount:()=>act(async()=>{window.localStorage.setItem('paircoach:recent-projects:v1',JSON.stringify([{name:'ordinary',projectFile:ordinary.projectFile}]));root.render(React.createElement(App));}),
       start:()=>act(async()=>confirm(start)),next:()=>act(async()=>confirm(next)),
       hold:()=>{holdNext=true;},reject:()=>{rejectNext=true;},closeCalls:()=>closeCalls,release:()=>act(async()=>{finish(true);}),
+      holdClose:()=>{holdClose=true;},releaseClose:()=>act(async()=>{finishClose(false);}),
       offline:()=>act(async()=>publish({isOffline:true,workspaceVersion:0,files:[]})),
       reconnectAndRelease:()=>act(async()=>{publish({isOffline:false,workspaceVersion:1,files:base.files});finish(true);}),
       replaceInventory:hasFile=>act(async()=>publish({activePath:'',workspaceVersion:2,files:[
@@ -233,6 +238,12 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   assert.deepEqual(await run('workspaceEditor.openTabs'),[],'directories do not become editor tabs');
   await run('workspaceFixture.replaceInventory(true)');
   assert.deepEqual(await run('workspaceEditor.openTabs'),['package/main.java']);
+  await run('workspaceFixture.holdClose()');
+  await close.click();
+  await expect.poll(() => run('workspaceFixture.closeCalls()')).toBe(1);
+  await run('workspaceFixture.start()');
+  await run('workspaceFixture.releaseClose()');
+  await expect(page.getByRole('alert')).toHaveCount(0);
   assert.deepEqual(errors,[]);
   if (coverage) {
     const scripts = await saveChromiumSourceCoverage(page, origin, temp, coverage);

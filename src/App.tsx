@@ -6,7 +6,7 @@ import { t, problemText, useLocale, setUiLocale } from './i18n';
  */
 
 import {useProjectWorkspaceView} from './ui/useProjectWorkspaceView';
-import {reconcileOpenTabs} from './ui/projectWorkspaceView';
+import {reconcileOpenTabs, workspaceViewKey} from './ui/projectWorkspaceView';
 import {SprintPanel} from './components/SprintPanel';
 import {TrainingControls} from './components/TrainingControls';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -122,18 +122,22 @@ export default function App() {
   async function projectAction(action:()=>Promise<boolean>) {
     if(projectActionLock.current)return false;
     projectActionLock.current=true;setProjectBusy(true);setProjectActionError('');
+    const selected = client.getState().durableProject;
+    const scope = workspaceViewKey(selected);
+    const reportFailure = (message: string) => {
+      if (workspaceViewKey(client.getState().durableProject) === scope) setProjectActionError(message);
+    };
     try {
-      const current=client.getState().durableProject;
-      if(current?.exercisePath&&!await flushWorkspaceView()) {
-        setProjectActionError(client.getState().projectError??t('Zapis projektu niepotwierdzony'));return false;
+      if(selected?.exercisePath&&!await flushWorkspaceView()) {
+        reportFailure(client.getState().projectError??t('Zapis projektu niepotwierdzony'));return false;
       }
       if(await action()) {
         const opened=client.getState().durableProject;
         if(opened)setRecentProjects(entries=>rememberProject(entries,opened));
         return true;
       }
-      setProjectActionError(client.getState().projectError??t('Nie zmieniono bieżącego projektu. Sprawdź komunikat błędu.'));return false;
-    }catch(error){setProjectActionError(error instanceof Error?error.message:String(error));return false;}
+      reportFailure(client.getState().projectError??t('Nie zmieniono bieżącego projektu. Sprawdź komunikat błędu.'));return false;
+    }catch(error){reportFailure(error instanceof Error?error.message:String(error));return false;}
     finally {projectActionLock.current=false;setProjectBusy(false);}
   }
   const projectSettings = state.projectSettings;
