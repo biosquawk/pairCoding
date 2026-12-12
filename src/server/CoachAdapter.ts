@@ -44,6 +44,20 @@ type Ready = { requestId: string; workspaceVersion: number; ready: boolean };
 type Rendered = { stepId: string; interventionId: string; documentVersion: number };
 type Pending = { reason: string; message?: ChatEntry; editorRequest?: EditorRequest };
 type ChatAnalysis = { lostFocus: boolean };
+const historyMessages = {
+  en: {
+    missing: 'There is no matching edit in the active file’s history.',
+    rejected: 'The history command was not applied. Check the active file and try again.',
+    UNDO: { purpose: 'Undo edit', completed: 'Undid the last edit in ' },
+    REDO: { purpose: 'Redo edit', completed: 'Redid the edit in ' },
+  },
+  pl: {
+    missing: 'W historii aktywnego pliku nie ma zmiany do wykonania.',
+    rejected: 'Nie wykonano polecenia historii. Sprawdź aktywny plik i spróbuj ponownie.',
+    UNDO: { purpose: 'Cofnięcie zmiany', completed: 'Cofnięto ostatnią zmianę w ' },
+    REDO: { purpose: 'Ponowienie zmiany', completed: 'Ponowiono zmianę w ' },
+  },
+};
 
 /** Bounded coordinator. Provider outputs are data; only WriteGate can commit mutations. */
 export class CoachAdapter {
@@ -816,22 +830,19 @@ export class CoachAdapter {
         requestedHistoryAction(pending.message.text) !== action) throw new CoachResponseRejected('EDITOR_SCOPE');
     const { path, documentVersion } = history;
     if (!isCoachWriteAllowed(path, workspace.settings)) throw new CoachResponseRejected('EDITOR_SCOPE');
+    const messages = historyMessages[context.locale ?? 'pl'];
     if (!(action === 'UNDO' ? history.undo : history.redo)) {
-      this.replyToChat(context.locale === 'en' ? 'There is no matching edit in the active file’s history.' :
-        'W historii aktywnego pliku nie ma zmiany do wykonania.', pending);
+      this.replyToChat(messages.missing, pending);
       return;
     }
 
     const requestId = randomUUID();
-    const purpose = context.locale === 'en' ? (action === 'UNDO' ? 'Undo edit' : 'Redo edit') :
-      (action === 'UNDO' ? 'Cofnięcie zmiany' : 'Ponowienie zmiany');
+    const { purpose, completed } = messages[action];
     const ready = this.waitReady(requestId, context.workspaceVersion, signal);
     emit('CONTROL_PREPARE', { requestId, purpose, path, basedOnWorkspaceVersion: context.workspaceVersion });
     if (await ready !== 'READY' || !this.fresh(context, generation, signal) || session.state.activeFilePath !== path) {
       if (this.canDeliverChat(context, generation, signal))
-        this.replyToChat(context.locale === 'en'
-          ? 'The history command was not applied. Check the active file and try again.'
-          : 'Nie wykonano polecenia historii. Sprawdź aktywny plik i spróbuj ponownie.', pending);
+        this.replyToChat(messages.rejected, pending);
       return;
     }
     const clientId = session.leaseClientId;
@@ -850,8 +861,7 @@ export class CoachAdapter {
     } finally {
       this.releaseOwned();
     }
-    this.replyToChat(context.locale === 'en' ? (action === 'UNDO' ? 'Undid the last edit in ' : 'Redid the edit in ') + path + '.' :
-      (action === 'UNDO' ? 'Cofnięto ostatnią zmianę w ' : 'Ponowiono zmianę w ') + path + '.', pending);
+    this.replyToChat(completed + path + '.', pending);
   }
 
   private validateEditPlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext): Document {
