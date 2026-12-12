@@ -429,7 +429,7 @@ test('Codex receives instructions and choices matching its compact chat contract
   assert.deepEqual(fields.snapshots,[{label:'Backup',pathCount:1,paths:['main.py']}]);
   assert.deepEqual(fields.evidence,[{index:0,id:'student-1'}]);
   assert.match(instructions,/evidenceIndices/);
-  assert.match(instructions,/request\.text/);
+  assert.match(instructions+fields.applicationTurnRules,/request\.text/);
   assert.match(instructions,/lastRunMatchesWorkspace.+earlier workspace/);
   assert.match(instructions+fields.applicationTurnRules,/snapshotIndex/);
   assert.doesNotMatch(instructions+fields.applicationTurnRules,/availableSnapshots|allowedEvidenceIds|trigger\.messageId|sourceUserMessageId/);
@@ -450,6 +450,7 @@ test('Codex receives locale, project memory, history and the current chat or edi
   const chat = await fakeProcess.read();
   const chatInput=JSON.parse(chat.input);
   assert.match(chat.instructions, /top-level applicationTurnRules/);
+  assert.match(chatInput.applicationTurnRules, /MUTE requires an explicit current request/);
   assert.match(chatInput.applicationTurnRules, /selected ENGLISH/);
   assert.match(chat.instructions, /memoryNote/);
   assert.match(chatInput.applicationTurnRules, /HISTORY_APPLY/);
@@ -461,12 +462,14 @@ test('Codex receives locale, project memory, history and the current chat or edi
   } }, signal);
   const comment = await fakeProcess.read();
   const commentInput=JSON.parse(comment.input);
+  assert.equal(comment.instructions,chat.instructions);
   assert.match(commentInput.applicationTurnRules, /jawnie wybrał POLSKI/);
   assert.match(comment.instructions, /memoryNote/);
   assert.match(commentInput.applicationTurnRules, /samą treścią jednego krótkiego/);
   assert.match(commentInput.applicationTurnRules, /prośbę z pola request\.text/);
   assert.match(commentInput.applicationTurnRules, /Zachowaj dokładną treść/);
   assert.equal(commentInput.request.text,'Dodaj komentarz');
+  assert.doesNotMatch(commentInput.applicationTurnRules, /MUTE requires an explicit current request/);
   assert.doesNotMatch(commentInput.applicationTurnRules, /Jawna prośba o edycję/);
   assert.equal(Object.hasOwn(commentInput,'durableProject'),false);
   await fakeProcess.provider.decide({ ...sameModel, locale:'en', editorRequest:{
@@ -1089,7 +1092,8 @@ test('plain saves skip Codex, an editor question produces a bubble, and chat ope
   assert.deepEqual(first.schema.properties.decision.anyOf.map((branch:any)=>branch.properties.kind.const).sort(),['HINT','REPLY','SILENT']);
   assert.equal(first.argv.includes('--ephemeral'),false);
   assert.equal((await savedState()).nativeSessions['default:exercise:latest'],thread);
-  const projection=JSON.parse(first.input).request;
+  const editorInput=JSON.parse(first.input);
+  const projection=editorInput.request;
   assert.equal(projection.intent,'HINT');
   assert.equal(projection.text,'Please give me a brief hint.');
   await live.selectFile('other.py');
@@ -1109,10 +1113,11 @@ test('plain saves skip Codex, an editor question produces a bubble, and chat ope
   assert.equal(second.argv[second.argv.indexOf('--model')+1],'gpt-6.1-sol');
   assert.deepEqual(second.schema.required,['decision','memoryNote']);
   assert.equal(second.schema.properties.decision.anyOf.some((branch:any)=>branch.properties.kind.const==='SILENT'),false);
-  const instructions = (record: {instructions:string}) => record.instructions;
-  assert.ok(instructions(first)!.length<instructions(second)!.length);
+  assert.equal(first.instructions,second.instructions);
   assert.match(second.input,/Which line indexes the collection/);
   const chatInput=JSON.parse(second.input);
+  assert.match(chatInput.applicationTurnRules,/MUTE requires an explicit current request/);
+  assert.doesNotMatch(editorInput.applicationTurnRules,/MUTE requires an explicit current request/);
   assert.equal(chatInput.view.selectedText,'return');
   assert.equal(chatInput.activeFilePath,'other.py');
   assert.deepEqual(chatInput.activeFileLines,otherContent.split('\n').map((line,index)=>`${index+1}: ${line}`));
