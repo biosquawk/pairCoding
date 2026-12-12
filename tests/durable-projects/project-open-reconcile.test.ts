@@ -15,6 +15,7 @@ async function fixture(t:TestContext){
   const app=createPairCoachServer({port:0,token,runtimeEnvironment:{}}),port=await app.listen();
   let posts=0,reads=0,readFault=false,ambiguous=false,conflict=false;
   let holdClose: ((response: Response) => Promise<Response>) | undefined;
+  let holdRead: typeof holdClose;
   const base={baseUrl:`http://127.0.0.1:${port}`,token,socket:(url:string)=>new WebSocket(url) as any};
   const stale=new LiveBackend({...base,clientId:'old-empty-tab',fetch:async(url,options)=>{
     const route=new URL(String(url)).pathname;
@@ -26,6 +27,7 @@ async function fixture(t:TestContext){
       reads++;if(readFault)throw new TypeError('Readback unavailable');
     }
     const response = await fetch(url,options);
+    if(route==='/api/durable-project'&&options?.method==='GET'&&holdRead) return holdRead(response);
     return route === '/api/durable-project/close' && holdClose ? holdClose(response) : response;
   }});
   const other=new LiveBackend({...base,clientId:'other-tab'});
@@ -35,7 +37,8 @@ async function fixture(t:TestContext){
   assert.equal(await other.createDurableProject(P,'Existing'),true);
   const file=other.getState().durableProject!.projectFile;
   return {stale,other,file,Q,get posts(){return posts;},get reads(){return reads;},set readFault(v:boolean){readFault=v;},set ambiguous(v:boolean){ambiguous=v;},set conflict(v:boolean){conflict=v;},
-    set holdClose(value: typeof holdClose) { holdClose = value; }};
+    set holdClose(value: typeof holdClose) { holdClose = value; },
+    set holdRead(value: typeof holdRead) { holdRead = value; }};
 }
 
 test('stale empty tab reconciles an already-open requested project by authenticated readback, without replaying POST',async t=>{
@@ -59,6 +62,31 @@ test('unavailable authoritative readback leaves the explicit rejection visible, 
   assert.equal(await f.stale.openDurableProject(f.file),false);
   assert.equal(f.stale.getState().durableProject,null);
   assert.match(f.stale.getState().projectError!,/PROJECT_STATE_CHANGED/);assert.equal(f.posts,1);
+});
+
+test('delayed Open readback publishes nothing after its tab closes', async t => {
+  const f = await fixture(t);
+  let ready!: () => void, release!: () => void;
+  const arrived = new Promise<void>(resolve => { ready = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  f.holdRead = async response => {
+    assert.equal(response.status, 200);
+    ready();
+    await resume;
+    return response;
+  };
+  const opening = f.stale.openDurableProject(f.file);
+  await arrived;
+  f.stale.close();
+  const before = structuredClone(f.stale.getState());
+  let newStates = 0;
+  f.stale.subscribe('state', () => { newStates++; });
+  release();
+  assert.equal(await opening, false);
+  assert.equal(newStates, 0);
+  assert.deepEqual(f.stale.getState(), before);
+  assert.equal(f.posts, 1);
 });
 
 test('an unknown transport outcome never enters the explicit-rejection recovery path',async t=>{

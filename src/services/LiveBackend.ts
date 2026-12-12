@@ -1384,6 +1384,7 @@ export class LiveBackend {
     this.projectCommandPending=true;
     const priorId=this.state.durableProject?.id,priorSession=this.session?.sessionId;
     const current=()=>!this.stopped && this.state.durableProject?.id===priorId && this.session?.sessionId===priorSession;
+    const emptySelection=()=>current() && !this.state.durableProject && !this.project && !this.session && this.saves.size===0;
     try {
       if(!this.token)await this.connect();
       const problem=this.folderOpenProblem();if(problem)throw Error(problem);
@@ -1406,18 +1407,18 @@ export class LiveBackend {
       // Another tab can open the selected project while this tab still shows the
       // empty shell. Reconcile only an explicit rejection and the exact requested
       // project, with no local session/drafts to discard. Never replay the POST.
-      if(action==='open' && priorId===undefined && priorSession===undefined &&
-        error instanceof HttpRejectedError && error.status===409 && error.code==='PROJECT_STATE_CHANGED' &&
-        !this.project && !this.session && this.saves.size===0 && !this.stopped) {
+      if(action==='open' && error instanceof HttpRejectedError && error.status===409 &&
+        error.code==='PROJECT_STATE_CHANGED' && emptySelection()) {
         try {
           const latest=await this.http<DurableProjectState>('/api/durable-project');
           const selected=latest.durableProject;
-          if(current() && !this.project && !this.session && this.saves.size===0 && !this.stopped &&
+          if(emptySelection() &&
             isLocale(latest.locale) && selected && selected.projectFile===(extra as {projectFile?:string}).projectFile) {
             this.installDurableSelection(latest);
             return true;
           }
         } catch { /* Keep the original rejection when authoritative readback fails. */ }
+        if (!emptySelection()) return false;
       }
       this.state.projectError=error instanceof Error?error.message:String(error);this.publish();return false;
     }
