@@ -20,7 +20,7 @@ import type { RuntimeWorkspace } from './RuntimeWorkspace';
 import { RuntimeRunState } from './RuntimeRunState';
 import type { MutationIdentity, RunAdmissionStage } from './MutationJournal';
 import type { RuntimeExecutionLayout } from './RuntimeExecutionLayout';
-import type { PreparedRuntimeResolver, VerifiedPreparedCache, PreparedRuntimeSelection } from './PreparedRuntimeResolver';
+import { PreparedRuntimeError, type PreparedRuntimeResolver, type VerifiedPreparedCache, type PreparedRuntimeSelection } from './PreparedRuntimeResolver';
 
 /** Original private execution policy. Kept with the original admission, not later config. */
 export interface RetainedRunPolicy { managedCacheRoot: string; serviceNetwork: string | null }
@@ -96,7 +96,10 @@ export function createRuntimeExecution(options: RuntimeExecutionOptions) {
           }
         }
         modes[mode] = (await executorFor(selected, profile).readiness(profile, generation)).modes[mode]; check();
-      } catch { modes[mode] = denied('PREPARE_REQUIRED', 'Current prepared runtime or exact owned execution state is not ready.'); }
+      } catch (error) {
+        check();
+        modes[mode] = denied('PREPARE_REQUIRED', error instanceof PreparedRuntimeError ? error.message : 'Current prepared runtime or exact owned execution state is not ready.');
+      }
     }
     if (core.readSettings().sourceSha256 !== source.sourceSha256) throw new AppError(409, 'PROJECT_STATE_CHANGED', 'Settings changed during readiness.');
     return { configurationGeneration: generation, modes };

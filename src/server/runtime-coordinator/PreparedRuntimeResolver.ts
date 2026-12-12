@@ -65,8 +65,13 @@ export interface VerifiedPreparedCache extends PreparedRuntimeSelection {
 export interface PreparedCacheLease { assertCurrent(): void }
 export class PreparedRuntimeError extends Error {
   readonly code = 'PREPARE_REQUIRED';
-  constructor() { super('Current prepared runtime, OCI image identity, tools and dependencies could not be verified. Explicitly prepare this project and task working directory, publish the measured image lock, and select its output with --prepared-runtime. Editing remains available.'); }
+  constructor(reason?: 'TOOLCHAIN_MISMATCH') {
+    super(reason === 'TOOLCHAIN_MISMATCH'
+      ? 'The prepared runtime uses a different toolchain revision. Prepare it again for this version of PairCoach.'
+      : 'Current prepared runtime, OCI image identity, tools and dependencies could not be verified. Explicitly prepare this project and task working directory, publish the measured image lock, and select its output with --prepared-runtime. Editing remains available.');
+  }
 }
+const publicPrepareError = (error: unknown) => error instanceof PreparedRuntimeError ? error : new PreparedRuntimeError();
 type Obj = Record<string, unknown>;
 const requireThat: (condition: unknown) => asserts condition = condition => { if (!condition) throw new PreparedRuntimeError(); };
 const object = (v: unknown): Obj => { requireThat(v && typeof v === 'object' && !Array.isArray(v)); return v as Obj; };
@@ -175,7 +180,7 @@ export class PreparedRuntimeResolver implements RuntimeModeProbe {
   }
   async probe(runtime: ResolvedRuntime, mode: RunKind, run: RunProfileV2): Promise<ModeReadiness> {
     try { await this.resolve(runtime, mode, run); return { canRun: true, problem: null }; }
-    catch { return { canRun: false, problem: { code: 'PREPARE_REQUIRED', message: new PreparedRuntimeError().message,
+    catch (error) { return { canRun: false, problem: { code: 'PREPARE_REQUIRED', message: publicPrepareError(error).message,
       recovery: 'Run explicit runtime preparation and select the verified output using --prepared-runtime <absolute-outputRoot>. Check the actual engine and measured OCI image lock. No host fallback is used.', retryable: true } }; }
   }
   /** Actual selected-cache seam for immutable language copies. Caller retains the SAME actual
@@ -193,7 +198,7 @@ export class PreparedRuntimeResolver implements RuntimeModeProbe {
       lease.assertCurrent();
       return freeze({ ...selected, cacheRoot: cache.directory, family: cache.family, workingDirectory: run.task.workingDirectory,
         dependencySha256: cache.dependencyHash, toolchainSha256: cache.toolchainHash, files, inventorySha256: sha256(canonical(files)) });
-    } catch { throw new PreparedRuntimeError(); }
+    } catch (error) { throw publicPrepareError(error); }
   }
   /** Call afresh under the same WriteGate lease during capture. This does not cache previous READY. */
   async resolve(runtimeInput: ResolvedRuntime, mode: RunKind, runInput: RunProfileV2): Promise<PreparedRuntimeSelection> {
@@ -229,9 +234,11 @@ export class PreparedRuntimeResolver implements RuntimeModeProbe {
         tools(request.expectedTools, runtime.profile.expectedTools);
         // Helper validates actual installed production pins/dispatcher, NOT obsolete staged roots.
         const identity = this.dependencies.resolvePreparedToolchainIdentity(structuredClone(request));
-        requireThat(hex(identity.toolchainHash) && r.toolchainHash === identity.toolchainHash);
+        requireThat(hex(identity.toolchainHash) && hex(r.toolchainHash));
         dispatcher(identity.dispatcherFiles); dispatcher(r.dispatcherFiles);
-        requireThat(canonical(r.dispatcherFiles) === canonical(identity.dispatcherFiles));
+        if (r.toolchainHash !== identity.toolchainHash || canonical(r.dispatcherFiles) !== canonical(identity.dispatcherFiles)) {
+          throw new PreparedRuntimeError('TOOLCHAIN_MISMATCH');
+        }
         image(r.imageInspect, runtime.image);
         const observedImage = object(r.imageInspect);
         requireThat(canonical(r.observedImage) === canonical({ Id: observedImage.Id, RepoDigests: observedImage.RepoDigests ?? [], Descriptor: observedImage.Descriptor ?? null }));
@@ -267,7 +274,7 @@ export class PreparedRuntimeResolver implements RuntimeModeProbe {
       }
       requireThat(matches.length === 1); // Multiple matching outputs are ambiguous even if their hashes agree.
       return freeze(matches[0]);
-    } catch { throw new PreparedRuntimeError(); } // No private parser/path/daemon stderr in public problem.
+    } catch (error) { throw publicPrepareError(error); } // No private parser/path/daemon stderr in public problem.
   }
 }
 

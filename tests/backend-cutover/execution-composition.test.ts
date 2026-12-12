@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { executionFixture, until } from './execution-composition-fixture';
+import { aggregateRuntimeReadiness } from '../../src/server/runtime-config';
 test('UNIT actual production composition preserves immutable ACK input and settles Main through genuine terminal receipt before rm',async t=>{
   const f=await executionFixture(t),original=fs.readFileSync(path.join(f.workspace,'main.js'));
   const run=await f.execution.start(f.request());assert.equal(run.status,'RUNNING');
@@ -22,6 +23,24 @@ test('UNIT current raw dependency change rejects before actual executor create w
   await assert.rejects(f.execution.start(f.request()));assert.equal(f.fake.calls.some(a=>a[0]==='create'),false);
   const doc=f.core.workspace.getDocument('main.js');await f.core.gate.writeAsync({clientId:'tab',sessionId:f.core.session.state.sessionId,actor:'STUDENT',controlEpoch:f.core.session.state.controlEpoch,path:'main.js',baseVersion:doc.version,content:'EDITABLE\n'});
   assert.equal(f.core.workspace.getDocument('main.js').content,'EDITABLE\n');
+});
+test('UNIT runtime readiness explains a prepared image from a different dispatcher revision', async t => {
+  const f = await executionFixture(t);
+  const receiptPath = path.join(f.preparedRoot, 'receipt.json');
+  const original = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  const read = () => aggregateRuntimeReadiness({ configurationGeneration: 'cfg', resolved: f.runtime, problem: null },
+    f.core.readSettings().settings, f.execution.readiness);
+  fs.writeFileSync(receiptPath, JSON.stringify({ ...original, toolchainHash: 'f'.repeat(64) }));
+  const stale = await read();
+  assert.equal(stale.runtime.state, 'PREPARE_REQUIRED');
+  for (const mode of Object.values(stale.modes)) {
+    assert.equal(mode.canRun, false);
+    assert.match(mode.problem?.message ?? '', /prepared runtime uses a different toolchain revision/i);
+    assert.doesNotMatch(mode.problem?.message ?? '', /receipt\.json|f{64}/);
+  }
+  assert.equal(f.fake.calls.some(args => args[0] === 'create'), false);
+  fs.writeFileSync(receiptPath, JSON.stringify(original));
+  assert.equal((await read()).runtime.state, 'READY');
 });
 test('UNIT lost daemon retains same actual Run ownership, prohibits new Run and only same-run Stop settles it',async t=>{
   const f=await executionFixture(t),run=await f.execution.start(f.request());f.fake.daemon=false;

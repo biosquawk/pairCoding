@@ -37,6 +37,7 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "Wybierz katalog projektu": "Choose project directory",
   "Wybierz plik projektu": "Choose project file",
   "Operacja nie powiodła się. Szczegóły diagnostyczne:": "Operation failed. Diagnostic details:",
+  "Przygotowane środowisko wykonawcze używa innej wersji narzędzi. Przygotuj je ponownie dla tej wersji PairCoach.": "The prepared runtime uses a different toolchain revision. Prepare it again for this version of PairCoach.",
   "Zapisywanie projektu…": "Saving project…",
   "Projekt zapisany": "Project saved",
   "Zapis projektu niepotwierdzony": "Project save unconfirmed",
