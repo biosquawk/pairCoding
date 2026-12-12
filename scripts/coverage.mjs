@@ -203,38 +203,40 @@ export async function runCoverageGroups(root, groups) {
   try {
     tmp = createFixtureDirectory(root);
     fs.mkdirSync(reports, { recursive: true });
-    const deadline = Date.now() + boundedTestMs;
-    const failures = [], incomplete = [];
-    // Keep the original command line, test file order, stdout and process status.
+    // Both lanes use independent test processes and witness files. Start them
+    // together so a slow TS lane cannot consume the native lane's deadline.
     const originalNodeOptions = process.env.NODE_OPTIONS;
     const nodeOptions = [originalNodeOptions, `--import=${import.meta.url} --test-reporter=tap --test-reporter=${import.meta.url}`,
       '--test-reporter-destination=stdout --test-reporter-destination=stderr'].filter(Boolean).join(' ');
-    for (const group of groups) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw Error('Bounded test deadline exceeded');
+    const results = await Promise.allSettled(groups.map(async group => {
       const args = [...group.args];
-      args.splice(args.indexOf('--test') + 1, 0, '--test-timeout=' + Math.min(150_000, remaining));
+      args.splice(args.indexOf('--test') + 1, 0, '--test-timeout=150000');
       const files = group.args.filter(arg => /^tests\/.*\.test\.(?:mjs|ts)$/.test(arg));
       const output = path.join(stage, group.lane);
       let status = 0;
+      let failure;
       try {
-        await runBounded(process.execPath, args, { cwd: root, timeout: remaining,
+        await runBounded(process.execPath, args, { cwd: root, timeout: boundedTestMs,
           inheritGroup: process.env.PAIRCOACH_COVERAGE_OWNED_GROUP === '1', env: { ...process.env,
             TMPDIR: tmp, TMP: tmp, TEMP: tmp, NODE_OPTIONS: nodeOptions,
             [witnessOptions]: JSON.stringify({ lane: group.lane, files, output, originalNodeOptions }) } });
       } catch (error) {
-        if (error.timedOut) throw error;
         status = error.testExitCode;
-        failures.push(error.message);
+        failure = error;
       }
       const completed = output + (status === 0 ? '.pass' : '.fail');
-      if (![0, 1].includes(status) || !fs.existsSync(completed)) incomplete.push(group.lane);
-      else fs.renameSync(completed, path.join(reports, `TEST-paircoach-${group.lane}.xml`));
-    }
-    if (incomplete.length) failures.push('Incomplete native JUnit witness: ' + incomplete.join(', '));
+      if (![0, 1].includes(status) || !fs.existsSync(completed))
+        throw Error('Incomplete native JUnit witness: ' + group.lane, { cause: failure });
+      fs.renameSync(completed, path.join(reports, `TEST-paircoach-${group.lane}.xml`));
+      return failure;
+    }));
+    const failures = results.flatMap(result => {
+      if (result.status === 'fulfilled') return result.value ? [result.value.message] : [];
+      return [result.reason.message, ...(result.reason.cause ? [result.reason.cause.message] : [])];
+    });
     // Publish the pair in one rename. Existing Java reports in surefire stay untouched.
     // The extra standard reports directory makes both files discoverable by Surefire readers.
-    if (!incomplete.length) fs.renameSync(path.dirname(reports), published);
+    if (results.every(result => result.status === 'fulfilled')) fs.renameSync(path.dirname(reports), published);
     if (failures.length) throw Error(failures.join('\n'));
   } finally {
     try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); }

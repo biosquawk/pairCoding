@@ -103,7 +103,7 @@ test('independent test runner removes inherited NODE_TEST_CONTEXT, failures are 
   await assert.rejects(runBounded(process.execPath, [], { timeout: 0 }), /Positive execution timeout/);
 });
 
-test('bounded coverage puts test fixtures outside the checkout even with an internal TMPDIR', async t => {
+test('bounded coverage starts both lanes with temporary fixtures outside the checkout', async t => {
   const { runCoverageGroups } = await import('../../scripts/coverage.mjs');
   const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-checkout-'));
   t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
@@ -115,16 +115,23 @@ test('bounded coverage puts test fixtures outside the checkout even with an inte
   try {
     const groups = ['tsx', 'nativeMjs'].map(lane => {
       const file = `tests/${lane}.test.mjs`;
+      const peer = lane === 'tsx' ? 'nativeMjs' : 'tsx';
       write(checkout, file, `import test from 'node:test';
-        import {writeFileSync, realpathSync} from 'node:fs';
+        import {existsSync, writeFileSync, realpathSync} from 'node:fs';
         import {isAbsolute, relative, sep} from 'node:path';
         import {tmpdir} from 'node:os';
+        import {setTimeout as delay} from 'node:timers/promises';
         import assert from 'node:assert/strict';
-        test('fixture directory outside the package', () => {
+        test('fixture directory outside the package', async () => {
           const dir = realpathSync(tmpdir());
           const path = relative(realpathSync(process.cwd()), dir);
           assert.ok(isAbsolute(path) || path.startsWith('..' + sep));
           writeFileSync(${JSON.stringify(lane + '.tmp')}, dir);
+          const deadline = Date.now() + 5000;
+          while (!existsSync(${JSON.stringify(peer + '.tmp')})) {
+            assert.ok(Date.now() < deadline, 'peer lane did not start');
+            await delay(20);
+          }
         });`);
       return { lane, args: ['--test', file] };
     });
