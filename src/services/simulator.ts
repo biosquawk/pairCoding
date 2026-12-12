@@ -101,7 +101,13 @@ export class MockBackendSimulator {
   }
 
   public loadScenario(scenario: TrainingScenario) {
-    this.currentScenario = scenario;
+    this.currentScenario = structuredClone(scenario);
+    this.projectSettings = {
+      ...this.projectSettings,
+      taskMode: scenario.taskMode,
+      taskFilePath: scenario.taskFilePath,
+      reviewNotesPath: scenario.reviewNotesPath,
+    };
     this.limitMs = scenario.defaultTimeLimitMs;
     this.files.clear();
     for (const f of scenario.files) {
