@@ -57,3 +57,13 @@ test('UNIT operator rechecks the shared deadline after frozen-plan validation be
  assert.equal(result.status, 0, result.stdout + result.stderr);
  assert.deepEqual(JSON.parse(result.stdout), { scope:'UNIT_EXPIRED_PLAN_VALIDATION', dockerCommands:0 });
 });
+
+for (const [mode, scope, removed] of [
+ ['offline', 'UNIT_OFFLINE_EXACT_ID', 18],
+ ['offline-unconfirmed', 'UNIT_OFFLINE_UNCONFIRMED_CREATE', 0],
+ ] as const) test(`UNIT operator ${mode} uses the create receipt to authorize subsequent container operations`, () => {
+ const result = spawnSync(process.execPath, ['tests/runtime-adapters/prepare-orchestration-counter.mjs', mode],
+  { encoding:'utf8', env:{...process.env}, maxBuffer:1024*1024 });
+ assert.equal(result.status, 0, result.stdout + result.stderr);
+ assert.deepEqual(JSON.parse(result.stdout), {scope, removed});
+});

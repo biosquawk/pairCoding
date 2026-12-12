@@ -103,13 +103,26 @@ export function junitSmoke(xmls,expectFailure) {
  if(!tests || skipped || (expectFailure?failures===0:failures!==0)) throw new Error('Offline fixture testcase evidence differs');
  return {tests,failures,skipped,scope:'SMOKE_COUNTS_ONLY_PRODUCT_PARSER_UNCHANGED'};
 }
+const exactContainerId = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
+function ownsOfflineTerminal(state, imageId) {
+ return state && exactContainerId(state.Id) && state.State?.Running === false &&
+  Number.isInteger(state.State.ExitCode) && state.Config?.Image === imageId &&
+  state.Config.Labels?.['paircoach.installation'] === 'stage09-runtime-assets' &&
+  state.Config.Labels?.['paircoach.role'] === 'offline-smoke';
+}
+function inspectOfflineTerminal(containerId, imageId, run) {
+ const inspected = JSON.parse(run(['inspect', containerId]).stdout);
+ const state = Array.isArray(inspected) && inspected.length === 1 ? inspected[0] : null;
+ if (!ownsOfflineTerminal(state, imageId) || state.Id !== containerId)
+  throw new Error('Offline terminal container identity is uncertain');
+ return state;
+}
 // Caller persists exit/log/artifact collection BEFORE entering this exact-ID cleanup.
 export function cleanupOfflineFixture(state,imageId,run) {
- const owned=s=>s && /^[a-f0-9]{64}$/.test(s.Id) && s.State?.Running===false && Number.isInteger(s.State.ExitCode) && s.Config?.Image===imageId && s.Config.Labels?.['paircoach.installation']==='stage09-runtime-assets' && s.Config.Labels?.['paircoach.role']==='offline-smoke';
- if(!owned(state))throw new Error('Cleanup initial terminal identity uncertain');
- const inspected=JSON.parse(run(['inspect',state.Id]).stdout);
- if(inspected.length!==1 || !owned(inspected[0]) || inspected[0].Id!==state.Id || inspected[0].State.ExitCode!==state.State.ExitCode)throw new Error('Cleanup identity changed');
- const final=inspected[0];run(['rm',final.Id]);
+ if (!ownsOfflineTerminal(state, imageId)) throw new Error('Cleanup initial terminal identity uncertain');
+ const final = inspectOfflineTerminal(state.Id, imageId, run);
+ if (final.State.ExitCode !== state.State.ExitCode) throw new Error('Cleanup identity changed');
+ run(['rm', final.Id]);
 }
 export function executeOperatorPlan(plan,dependencies={}) {
  validateFrozen(plan,dependencies.buildPlan);const root=canonicalDirectory(plan.operatorRoot),start=Date.now();
@@ -191,10 +204,16 @@ export function executeOperatorPlan(plan,dependencies={}) {
     const input=path.join(base,'input'),workspace=path.join(base,'workspace'),artifacts=path.join(base,'artifacts');materialize(input,assets,0o644);materialize(workspace,assets,0o666);fs.chmodSync(workspace,0o777);make(artifacts,0o777);fs.chmodSync(artifacts,0o777);
     const manifest=hash(JSON.stringify(assets.map(({path,sha256})=>({path,sha256})))),spec={schemaVersion:1,family:job.profile.adapterFamily,release:job.profile.compilerRelease,preview:false,runId,manifestSha256:manifest,mode:'RUN_TESTS',task,cache:'/cache/0'},name='paircoach-stage09-'+runId;
     const entry={runId,status:'CREATE_INTENT',containerName:name,manifestSha256:manifest,corrected,fixtureOnlyNotRealACK:true};item.offline.push(entry);save();
-    run(['create','--pull=never','--name',name,'--label','paircoach.installation=stage09-runtime-assets','--label','paircoach.role=offline-smoke','--user','10001:10001','--cap-drop=ALL','--security-opt=no-new-privileges','--read-only','--network=none','--memory=2g','--cpus=2','--pids-limit=256','--log-driver=json-file','--log-opt','max-size=10m','--log-opt','max-file=1','--tmpfs','/tmp:rw,nosuid,size=256m,mode=1777','--mount',`type=bind,source=${input},target=/input,readonly`,'--mount',`type=bind,source=${workspace},target=/workspace`,'--mount',`type=bind,source=${artifacts},target=/artifacts`,'--mount',`type=bind,source=${cache},target=/cache/0,readonly`,'--workdir','/workspace',...['CI=true','LANG=C.UTF-8','LC_ALL=C.UTF-8','TZ=UTC','PYTHONDONTWRITEBYTECODE=1'].flatMap(e=>['--env',e]),prepared.imageId,'/opt/paircoach/node/bin/node','/opt/paircoach/runtime-task.mjs',encodeSpec(spec)]);
-    const result=run(['start','--attach',name],true),state=JSON.parse(run(['inspect',name]).stdout)[0];
-    if(!state || state.State.Running || state.Config.Image!==prepared.imageId || state.Config.Labels?.['paircoach.installation']!=='stage09-runtime-assets' || state.Config.Labels?.['paircoach.role']!=='offline-smoke' || state.State.ExitCode!==result.status)throw new Error('Offline terminal ownership/exit uncertain');
-    entry.container=state;run(['logs',name]);const files=walk(artifacts);entry.artifacts=files.map(({path,sha256})=>({path,sha256}));
+    const creation=run(['create','--pull=never','--name',name,'--label','paircoach.installation=stage09-runtime-assets','--label','paircoach.role=offline-smoke','--user','10001:10001','--cap-drop=ALL','--security-opt=no-new-privileges','--read-only','--network=none','--memory=2g','--cpus=2','--pids-limit=256','--log-driver=json-file','--log-opt','max-size=10m','--log-opt','max-file=1','--tmpfs','/tmp:rw,nosuid,size=256m,mode=1777','--mount',`type=bind,source=${input},target=/input,readonly`,'--mount',`type=bind,source=${workspace},target=/workspace`,'--mount',`type=bind,source=${artifacts},target=/artifacts`,'--mount',`type=bind,source=${cache},target=/cache/0,readonly`,'--workdir','/workspace',...['CI=true','LANG=C.UTF-8','LC_ALL=C.UTF-8','TZ=UTC','PYTHONDONTWRITEBYTECODE=1'].flatMap(e=>['--env',e]),prepared.imageId,'/opt/paircoach/node/bin/node','/opt/paircoach/runtime-task.mjs',encodeSpec(spec)]);
+    const containerId = (creation.stdout ?? '').trim();
+    if (!exactContainerId(containerId)) throw new Error('Offline create did not confirm a container ID; retain and reconcile');
+    entry.containerId = containerId;
+    entry.status = 'CREATED';
+    save();
+    const result = run(['start', '--attach', containerId], true);
+    const state = inspectOfflineTerminal(containerId, prepared.imageId, run);
+    if (state.State.ExitCode !== result.status) throw new Error('Offline terminal exit status is uncertain');
+    entry.container=state;run(['logs',containerId]);const files=walk(artifacts);entry.artifacts=files.map(({path,sha256})=>({path,sha256}));
     const actualInput=json(path.join(artifacts,'runtime-input.json'));if(actualInput.runId!==runId || actualInput.manifestSha256!==manifest)throw new Error('Offline dispatcher input correlation missing');
     entry.junit=junitSmoke(files.filter(f=>f.path.endsWith('.xml')).map(f=>({xml:Buffer.from(f.bytes,'base64').toString(),parser:xml.XMLParser,validator:xml.XMLValidator})),!corrected);
     if(corrected?state.State.ExitCode!==0:state.State.ExitCode===0)throw new Error('Offline fixture exit differs');
