@@ -18,6 +18,7 @@ export interface ExerciseContext {
   runId: string | null;
   projectFingerprint?: string;
   sprintFingerprint?: string;
+  snapshotFingerprint?: string;
   numberedSourceFingerprint?: string;
   contextScopeFingerprint?: string;
 }
@@ -33,6 +34,7 @@ export interface ExerciseCheckpoint {
   runId: string | null;
   projectFingerprint?: string;
   sprintFingerprint?: string;
+  snapshotFingerprint?: string;
   numberedSourceFingerprint?: string;
   contextScopeFingerprint?: string;
   freshTurnsRemaining?: number;
@@ -53,7 +55,7 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
     (c.model === undefined || isModelId(c.model)) &&
     (c.lastUsedAtMs === undefined || validNumber(c.lastUsedAtMs)) &&
     (c.freshTurnsRemaining === undefined || validNumber(c.freshTurnsRemaining) && c.freshTurnsRemaining <= freshTurnsAfterCacheMiss) &&
-    validFingerprint(c.projectFingerprint) && validFingerprint(c.sprintFingerprint) &&
+    validFingerprint(c.projectFingerprint) && validFingerprint(c.sprintFingerprint) && validFingerprint(c.snapshotFingerprint) &&
     validFingerprint(c.numberedSourceFingerprint) && validFingerprint(c.contextScopeFingerprint);
 }
 
@@ -207,6 +209,16 @@ function changedSnapshot<T extends object>(snapshot: T | undefined, previousFing
   return { fingerprint, snapshot: fingerprint === previousFingerprint ? undefined : snapshot ?? null };
 }
 
+function snapshotChoices(context: Readonly<CoachContext>, previous?: string) {
+  if (!context.allowedProposalKinds?.length) return { fingerprint: previous, snapshot: undefined };
+  // Hash the full choice identity and order, even when two backups have identical previews.
+  const choices = (context.availableSnapshots ?? []).map(({snapshotId,workspaceVersion,label,paths}) => ({
+    snapshotId, workspaceVersion, label, pathCount: paths.length,
+    paths: paths.filter(path => Buffer.byteLength(JSON.stringify(path)) <= 128).slice(0, 4),
+  }));
+  return changedSnapshot(choices, previous);
+}
+
 function documentChanges(targets: Map<string, Document>, sent: Map<string, Document>, observed: Map<string, Document>,
   omittedPaths: string[], representedPath?: string) {
   const changes: object[] = [];
@@ -273,6 +285,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const representedPath = numbered?.complete ? active?.path : undefined;
   const memory = projectMemory(context.durableProject, previous);
   const sprint = changedSnapshot(context.sprint && projectSprintContext(context.sprint), previous?.sprintFingerprint);
+  const snapshots = snapshotChoices(context, previous?.snapshotFingerprint);
   const turn = {
     locale: context.locale ?? 'pl', request, activeFilePath: active?.path,
     durableProject: memory.snapshot,
@@ -287,13 +300,11 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
       !includeRun && id === context.lastRun?.runId ? [] : [{ index, id }]),
     // Keep every server-side index. The model picks a snapshot, and the decision
     // parser resolves its full authoritative path list after selection.
-    snapshots: context.allowedProposalKinds?.length ? context.availableSnapshots?.map(({label,paths}) => ({
-      label, pathCount: paths.length,
-      paths: paths.filter(path => Buffer.byteLength(JSON.stringify(path)) <= 128).slice(0, 4),
-    })) : undefined,
+    snapshots: snapshots.snapshot?.map(({label,pathCount,paths}) => ({label,pathCount,paths})),
   };
   const runId = includeRun ? run?.runId ?? null : previous?.runId ?? null;
   const state = { observed, runId, projectFingerprint: memory.fingerprint, sprintFingerprint: sprint.fingerprint,
+    snapshotFingerprint: snapshots.fingerprint,
     numberedSourceFingerprint: numbered?.fingerprint, contextScopeFingerprint: context.contextScopeFingerprint };
   if (previous) {
     addChangedObservedDocuments(targets, observed, previous);

@@ -40,8 +40,8 @@ export const CODEX_COACH_SCHEMA={type:'object',properties:{decision:providerSche
 const OUTPUT_INSTRUCTION = '\nZwróć wyłącznie JSON zgodny z output-schema. Nie uruchamiaj narzędzi, sieci, aplikacji ani powłoki.';
 const COMPACT_EVIDENCE_INSTRUCTION = '\nFor HINT, evidenceIndices may contain only supplied evidence.index values. Use null when no citation is needed.';
 const COMPACT_RUN_INSTRUCTION = '\nWhen lastRunMatchesWorkspace is present, use the supplied lastRun or the previously supplied result. False means it describes an earlier workspace. A null lastRun clears the result. Distinguish current source, verified edits and measured test outcomes.';
-const COMPACT_CHAT_INSTRUCTION = '\nAnswer the current request.text using a decision from the schema. Recent chat is history. Avoid repeating answers or greetings. Attribute edits to the coach only within the committed spans in recentCoachEdits for this request. A span can include unchanged lines between changes. An entry with current=false describes an older file version. MUTE requires an explicit current request. If the requested exercise backup is absent from snapshots, explain its absence in REPLY. File history is separate from exercise backups. The application confirms any change.';
-const COMPACT_SNAPSHOT_INSTRUCTION = '\nUse the zero-based snapshotIndex in snapshots for a restore proposal. pathCount counts the permitted files. If paths is shorter it shows examples. The app resolves the restore paths and asks for user approval.';
+const COMPACT_CHAT_INSTRUCTION = '\nAnswer the current request.text using a decision from the schema. Recent chat is history. Avoid repeating answers or greetings. Attribute edits to the coach only within the committed spans in recentCoachEdits for this request. A span can include unchanged lines between changes. An entry with current=false describes an older file version. MUTE requires an explicit current request. If the exercise backup is absent, explain its absence in REPLY. File history is separate from exercise backups. The application confirms any change.';
+const COMPACT_SNAPSHOT_INSTRUCTION = '\nUse the latest snapshots array for zero-based snapshotIndex. Omission retains the previously supplied array and [] clears it. pathCount counts the permitted files. If paths is shorter it shows examples. The app resolves restore paths and asks for user approval.';
 export function codexCoachArgs(schemaPath:string,instructionsPath:string,configuration:Readonly<CodexConfig>=loadCodexConfig(), session?: {id?:string}):string[] {
   const config=[
     'mcp_servers={}', 'web_search="disabled"', 'cli_auth_credentials_store="file"', 'project_doc_max_bytes=0',
@@ -184,6 +184,7 @@ export class CodexCoachProvider implements CoachProvider {
     return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens,
       lastUsedAtMs: saved.lastUsedAtMs, freshTurnsRemaining: saved.freshTurnsRemaining,
       context: { runId: saved.runId, projectFingerprint: saved.projectFingerprint, sprintFingerprint: saved.sprintFingerprint,
+        snapshotFingerprint: saved.snapshotFingerprint,
         numberedSourceFingerprint: saved.numberedSourceFingerprint, contextScopeFingerprint: saved.contextScopeFingerprint,
         sent: new Map(saved.sent.map(document => [document.path, document])),
         observed: new Map(saved.observed.map(document => [document.path, document])) } };
@@ -209,6 +210,7 @@ export class CodexCoachProvider implements CoachProvider {
       lastUsedAtMs: thread.lastUsedAtMs, runId: state.runId,
       ...(state.projectFingerprint !== undefined && { projectFingerprint: state.projectFingerprint }),
       ...(state.sprintFingerprint !== undefined && { sprintFingerprint: state.sprintFingerprint }),
+      ...(state.snapshotFingerprint !== undefined && { snapshotFingerprint: state.snapshotFingerprint }),
       ...(state.numberedSourceFingerprint !== undefined && { numberedSourceFingerprint: state.numberedSourceFingerprint }),
       ...(state.contextScopeFingerprint !== undefined && { contextScopeFingerprint: state.contextScopeFingerprint }),
       ...(thread.freshTurnsRemaining && { freshTurnsRemaining: thread.freshTurnsRemaining }),
@@ -236,7 +238,7 @@ export class CodexCoachProvider implements CoachProvider {
       (context.sprint || thread.context?.sprintFingerprint ? SPRINT_COACH_RULES : '') +
       '\nWorkspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
     const applicationTurnRules = coachLocaleInstruction(context.locale) + (editor ? '' : COMPACT_CHAT_INSTRUCTION) + coachTurnRules(context, 'lines') +
-      (context.allowedProposalKinds?.length && context.availableSnapshots?.length ? COMPACT_SNAPSHOT_INSTRUCTION : '');
+      (context.allowedProposalKinds?.length ? COMPACT_SNAPSHOT_INSTRUCTION : '');
     this.exerciseBusy = true;
     try {
       let retriedAuth = false, retriedResume = false;

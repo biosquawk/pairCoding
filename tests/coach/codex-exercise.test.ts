@@ -415,6 +415,29 @@ test('a chat with a full snapshot history sends small previews and keeps server-
   }
 });
 
+test('a resumed thread reuses identical backup choices and refreshes changed indices and empty lists', () => {
+  const backups = Array.from({length:20}, (_, i) => ({
+    snapshotId:`backup-${i}`, label:`Saved exercise state before checkpoint ${i}`,
+    workspaceVersion:i + 1, paths:['main.py','tests/test_main.py'],
+  }));
+  const chat: CoachContext = {...context, allowedProposalKinds:['RESTORE_SNAPSHOT'], availableSnapshots:backups,
+    trigger:{reason:'CHAT',messageId:null}};
+  const fresh = exerciseTurn(chat);
+  assert.equal(fresh.input.snapshots?.length, 20);
+  const unchanged = exerciseTurn(chat, fresh.state);
+  assert.equal(unchanged.input.snapshots, undefined);
+  const editor = exerciseTurn({...chat, allowedProposalKinds:[], availableSnapshots:[]}, unchanged.state);
+  assert.equal(editor.input.snapshots, undefined);
+  assert.equal(exerciseTurn(chat, editor.state).input.snapshots, undefined);
+
+  const reordered = exerciseTurn({...chat, availableSnapshots:[...backups].reverse()}, editor.state);
+  assert.equal(reordered.input.snapshots?.[0].label, backups.at(-1)?.label);
+  const replaced = exerciseTurn({...chat, availableSnapshots:backups.map((backup,i) =>
+    i === 0 ? {...backup,snapshotId:'new-id'} : backup)}, fresh.state);
+  assert.deepEqual(replaced.input.snapshots, fresh.input.snapshots);
+  assert.deepEqual(exerciseTurn({...chat, availableSnapshots:[]}, reordered.state).input.snapshots, []);
+});
+
 test('a fresh Codex thread clips inherited chat without clipping the current request', () => {
   const past = 'a' + '🧪'.repeat(2400) + ' archived tail';
   const request = 'Current request: ' + 'q'.repeat(1400);

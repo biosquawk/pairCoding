@@ -182,7 +182,7 @@ test('resumed native stdout without a matching rollout cannot bill cumulative hi
   assert.equal(replies.length, 3);
 });
 
-test('a saved exercise resumes without resending project memory or numbered source already received by its thread', async t => {
+test('a saved exercise resumes without resending project memory, numbered source or backup choices', async t => {
   const f = await fake(t, `
     ${nativeUsageFixture}
     const resume=argv.indexOf('resume');
@@ -199,14 +199,18 @@ test('a saved exercise resumes without resending project memory or numbered sour
   project.remember('Use the paragraph already sent on the first turn.');
   const provider = () => new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000,
     undefined, undefined, scope => project.nativeSession(scope));
+  const backup = { snapshotId: 'snapshot-1', label: 'Before changes', workspaceVersion: 1, paths: ['main.py'] };
   const ask = () => provider().decide({ ...context, durableProject: project.coachContext(),
+    allowedProposalKinds: ['RESTORE_SNAPSHOT'], availableSnapshots: [backup],
     trigger: { reason: 'CHAT', messageId: 'student-1' } }, new AbortController().signal);
   await ask();
   const initial = await f.read();
   assert.equal(initial.argv.includes('resume'), false);
   assert.deepEqual(JSON.parse(initial.input).durableProject.notes, project.coachContext().notes);
   assert.deepEqual(JSON.parse(initial.input).activeFileLines, ['1: def preview_sum(a,b):', '2:     return a-b', '3: ']);
+  assert.deepEqual(JSON.parse(initial.input).snapshots, [{ label: backup.label, pathCount: 1, paths: backup.paths }]);
   assert.match(project.snapshot().exerciseThread?.checkpoint.numberedSourceFingerprint ?? '', /^[a-f0-9]{64}$/);
+  assert.match(project.snapshot().exerciseThread?.checkpoint.snapshotFingerprint ?? '', /^[a-f0-9]{64}$/);
   const file = project.projectFile;
   project.close();
   project = DurableProjectStore.open(file);
@@ -215,6 +219,7 @@ test('a saved exercise resumes without resending project memory or numbered sour
   assert.ok(resumed.argv.includes('resume'));
   assert.equal(Object.hasOwn(JSON.parse(resumed.input), 'durableProject'), false);
   assert.equal(Object.hasOwn(JSON.parse(resumed.input), 'activeFileLines'), false);
+  assert.equal(Object.hasOwn(JSON.parse(resumed.input), 'snapshots'), false);
   assert.equal(JSON.parse(resumed.input).activeFileLinesUnchanged, true);
   assert.match(resumed.instructions, /activeFileLinesUnchanged.*last numbered view/);
   project.remember('A new note requires sending the changed project memory.');
@@ -233,6 +238,7 @@ test('a saved exercise resumes without resending project memory or numbered sour
   assert.equal(legacy.argv.includes('resume'), false);
   assert.deepEqual(JSON.parse(legacy.input).durableProject.notes, project.coachContext().notes);
   assert.deepEqual(JSON.parse(legacy.input).activeFileLines, JSON.parse(initial.input).activeFileLines);
+  assert.deepEqual(JSON.parse(legacy.input).snapshots, JSON.parse(initial.input).snapshots);
   assert.equal(Object.hasOwn(JSON.parse(legacy.input), 'activeFileLinesUnchanged'), false);
 });
 
