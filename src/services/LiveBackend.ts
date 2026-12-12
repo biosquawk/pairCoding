@@ -1715,6 +1715,16 @@ export class LiveBackend {
     this.storeLocale(value.locale);
     return true;
   }
+  private async reconcileLocale(current: () => boolean): Promise<Locale | undefined> {
+    const before = this.state.locale;
+    const value = await this.http<DurableProjectState>('/api/durable-project');
+    if (!current()) return;
+    if (!validateDurableProjectState(value)) throw Error('INVALID_LOCALE');
+    // A project state received while this read was in flight may already carry a newer language.
+    if (this.state.locale !== before && this.state.durableProject?.id === value.durableProject?.id)
+      return this.state.locale;
+    return this.acceptLocaleReadback(value) ? value.locale : undefined;
+  }
   async setLocale(locale:Locale):Promise<boolean> {
     if(!isLocale(locale) || this.localeSwitching)return false;
     const priorLocale=this.state.locale;
@@ -1729,20 +1739,22 @@ export class LiveBackend {
       if (!current()) return false;
       const value=await this.http<DurableProjectState>('/api/durable-project/locale','POST',this.durableBody({locale}));
       if (!current()) return false;
-      const applied = this.acceptLocaleReadback(value);
+      if (!validateDurableProjectState(value) || value.locale !== locale) throw Error('INVALID_LOCALE');
+      const applied = this.state.locale !== locale ? await this.reconcileLocale(current) :
+        this.acceptLocaleReadback(value) ? value.locale : undefined;
+      if (!current()) return false;
       synchronized = true;
-      if (applied) this.state.projectError = null;
-      return applied;
+      if (applied !== undefined) this.state.projectError = null;
+      return applied === locale;
     }catch(error){
       if (!current()) return false;
       // A disconnected/unreadable POST may already have committed. Rollback alone
       // is not evidence of the server locale. Read it before releasing coach calls.
       try {
-        const value=await this.http<DurableProjectState>('/api/durable-project');
+        const applied = await this.reconcileLocale(current);
         if (!current()) return false;
-        const applied = this.acceptLocaleReadback(value);
         synchronized = true;
-        if (applied) this.state.projectError = error instanceof Error ? error.message : String(error);
+        if (applied !== undefined) this.state.projectError = error instanceof Error ? error.message : String(error);
       }catch {
         if (!current()) return false;
         this.state.locale=priorLocale;

@@ -1,4 +1,4 @@
-/** Real HTTP/client/WS with transport faults; no AI or Docker/LIVE claim. */
+/** Real HTTP/client/WS with transport faults and a controlled coach response. */
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,16 +13,23 @@ async function until(predicate:()=>boolean) {
   const deadline=Date.now()+5000;
   while(!predicate()){assert.ok(Date.now()<deadline,'client did not settle');await delay(5);}
 }
-async function fixture(t:TestContext) {
+async function fixture(t:TestContext, enableCoach = false) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'durable-locale-client-'));
   const project=path.join(root,'P'),exercise=path.join(root,'A');
   fs.mkdirSync(project);fs.mkdirSync(exercise);
   fs.writeFileSync(path.join(exercise,'challenge.md'),'# Exercise');
-  const app=createPairCoachServer({port:0,token:'locale-test-token-0123456789',runtimeEnvironment:{}});
+  const token = 'locale-test-token-0123456789', clientId = 'locale-fixture-tab';
+  const coachLocales: (string | undefined)[] = [];
+  const app=createPairCoachServer({port:0,token,runtimeEnvironment:{},enableCoach,coachProvider:{name:'locale fixture',mode:'CODEX',async decide(context) {
+    coachLocales.push(context.locale);
+    return { kind:'REPLY', text:context.locale === 'en' ? 'English reply.' : 'Polska odpowiedź.' };
+  }}});
   const port=await app.listen();
   let fault:'none'|'reject'|'lost'|'unavailable'|'malformed'='none',posts=0,reads=0;
   let beforePost:(()=>Promise<void>)|undefined;
-  const client=new LiveBackend({baseUrl:`http://127.0.0.1:${port}`,token:'locale-test-token-0123456789',socket:url=>new WebSocket(url) as any,fetch:async(url,options)=>{
+  let afterPost: ((response: Response) => Promise<Response>) | undefined;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const client=new LiveBackend({baseUrl,token,clientId,socket:url=>new WebSocket(url) as any,fetch:async(url,options)=>{
     const route=new URL(String(url)).pathname;
     if(route==='/api/durable-project/locale' && options?.method==='POST') {
       posts++;await beforePost?.();
@@ -32,7 +39,7 @@ async function fixture(t:TestContext) {
         assert.equal(response.status,200,'server committed before response was lost');
         throw new TypeError('Connection lost after server commit');
       }
-      return response;
+      return afterPost ? afterPost(response) : response;
     }
     if(route==='/api/durable-project') {
       reads++;
@@ -45,7 +52,15 @@ async function fixture(t:TestContext) {
   await client.connect();assert.equal(await client.createDurableProject(project,'Learning'),true);
   assert.equal(await client.openProject(exercise),true);
   await until(()=>!client.getState().isOffline);
-  return {client,app,get posts(){return posts;},get reads(){return reads;},set fault(value:typeof fault){fault=value;},set beforePost(value:typeof beforePost){beforePost=value;}};
+  const setLocaleOnServer = async (locale: 'pl' | 'en') => {
+    const response = await fetch(baseUrl + '/api/durable-project/locale', { method:'POST',
+      headers:{ Authorization:`Bearer ${token}`, 'Content-Type':'application/json' },
+      body:JSON.stringify({ requestId:crypto.randomUUID(), clientId, locale,
+        projectId:client.getState().durableProject?.id, sessionId:app.session.state.sessionId }) });
+    assert.equal(response.status, 200, await response.text());
+  };
+  return {client,app,coachLocales,setLocaleOnServer,get posts(){return posts;},get reads(){return reads;},set fault(value:typeof fault){fault=value;},
+    set beforePost(value:typeof beforePost){beforePost=value;},set afterPost(value:typeof afterPost){afterPost=value;}};
 }
 
 test('explicit locale rejection reads back prior language instead of leaving the optimistic flag',async t=>{
@@ -93,4 +108,33 @@ test('locale POST is single-flight; chat cannot start while its response is pend
   }finally {release();}
   assert.equal(await first,true);assert.equal(f.client.getState().locale,'en');
   assert.equal(await f.client.sendChatMessage('Language confirmed'),true);
+});
+
+test('a late language confirmation keeps the current locale and the coach reply remains visible', { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  let announce!: () => void, release!: () => void;
+  const arrived = new Promise<void>(resolve => { announce = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  f.afterPost = async response => {
+    assert.equal(response.status, 200);
+    assert.equal((await response.clone().json()).locale, 'en');
+    announce();
+    await resume;
+    return response;
+  };
+
+  const changing = f.client.setLocale('en');
+  await Promise.race([arrived, changing]);
+  await f.setLocaleOnServer('pl');
+  await until(() => f.client.getState().locale === 'pl');
+  release();
+
+  const applied = await changing;
+  assert.equal(f.client.getState().locale, 'pl');
+  f.client.sendWindowState('FOCUSED');
+  assert.equal(await f.client.sendChatMessage('Jesteś?'), true);
+  await until(() => f.client.getState().chatEntries.some(entry => entry.sender === 'COACH' && entry.message === 'Polska odpowiedź.'));
+  assert.deepEqual(f.coachLocales, ['pl']);
+  assert.equal(applied, false);
 });
