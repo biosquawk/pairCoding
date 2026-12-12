@@ -310,12 +310,6 @@ export class LiveBackend {
       this.state.language={...view,state:diagnostics==='N/A'?'OFF':diagnostics,autocomplete:completion,problem:null};
       this.state.languageDiagnostics=diagnostics;this.state.languageProblem=problem;this.publish();
     },
-    status: view => {
-      if(this.project&&'language' in this.project.capabilities)this.project.capabilities.language=structuredClone(view);
-      this.state.language=structuredClone(view);this.state.languageProblem=view.problem?.message??null;
-      if(view.state==='FAILED'||view.state==='OFF')this.wiring.sourceChanged();
-      this.publish();
-    },
     runtime: {
       current: () => {
         const p = this.project, execution = p && 'execution' in p.capabilities ? p.capabilities.execution : null;

@@ -11,7 +11,7 @@ const controller:WiringControllerV2={projectId:'ack-browser',sessionId:'session'
 const model=monaco.editor.createModel(initial,'plaintext',monaco.Uri.parse(toModelUri('ack-browser','calculator.py')));
 const editor=monaco.editor.create(document.getElementById('editor')!,{model,automaticLayout:true,ariaLabel:'Edytor testowy ACK',minimap:{enabled:false}});
 const output=document.getElementById('content')!,requests=document.getElementById('requests')!;
-const wiring=new RuntimeWiringV2({current:()=>controller,messageId:()=>crypto.randomUUID(),send:()=>{throw Error('No language transport permitted');},problem:m=>{throw Error(m);},status:()=>{},runtime:{current:()=>null,requestId:()=>crypto.randomUUID(),http:{run:async()=>null,stop:async()=>null,saveSettings:async()=>null}}});
+const wiring=new RuntimeWiringV2({current:()=>controller,messageId:()=>crypto.randomUUID(),send:()=>{throw Error('No language transport permitted');},problem:m=>{throw Error(m);},runtime:{current:()=>null,requestId:()=>crypto.randomUUID(),http:{run:async()=>null,stop:async()=>null,saveSettings:async()=>null}}});
 const words=createCurrentDocumentWordsProvider();let calls=0,release:(()=>void)|undefined;
 wiring.setBuiltin(async(m,r,s)=>{requests.textContent=String(++calls);if(calls===1)await new Promise<void>(resolve=>{release=resolve;});return words(m,r,s);});
 new MonacoLspBridge(monaco,editor,wiring.getBinding('ack-browser'));

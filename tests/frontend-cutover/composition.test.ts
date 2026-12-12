@@ -12,7 +12,7 @@ function setup(t:any) {
   const controller:WiringControllerV2={projectId:'projekt',sessionId:'s1',clientId:'c1',connectionGeneration:'transport1',connected:true,synced:true,writeOwner:'STUDENT',controlEpoch:0,preparing:false,vetoPending:false,
     language:{projectId:'projekt',sessionId:'s1',profileId:'profile',connectionGeneration:'server1',configurationGeneration:'cfg1',providerGeneration:'provider1',shadowGeneration:'shadow1',provider:'builtin',features:{completion:true,diagnostics:true}},document:p=>docs.get(p)??null};
   const sent:any[]=[],problems:string[]=[];
-  const wiring=new RuntimeWiringV2({current:()=>controller,messageId:()=>crypto.randomUUID(),send:m=>sent.push(m),problem:m=>problems.push(m),status:()=>{},runtime:{current:()=>null,requestId:()=>crypto.randomUUID(),http:{run:async()=>null,stop:async()=>null,saveSettings:async()=>null}}});
+  const wiring=new RuntimeWiringV2({current:()=>controller,messageId:()=>crypto.randomUUID(),send:m=>sent.push(m),problem:m=>problems.push(m),runtime:{current:()=>null,requestId:()=>crypto.randomUUID(),http:{run:async()=>null,stop:async()=>null,saveSettings:async()=>null}}});
   const requests:any[]=[];wiring.setBuiltin(async(_m,r)=>{requests.push(r);return result(r.stamp,r.requestId);});
   const bridge=new MonacoLspBridge(h.monaco,h.editor,wiring.getBinding('projekt'));t.after(()=>{bridge.dispose();wiring.invalidate('DISCONNECTED');});
   const result=(stamp:DocumentStamp,requestId:string)=>({stamp,requestId,items:[{id:'item1',label:'safe',detail:null,primary:{path:stamp.path,range:{startLine:1,startColumn:5,endLine:1,endColumn:5},text:'safe'},additionalTextEdits:[]}],isIncomplete:false});

@@ -1,6 +1,6 @@
 /** Local editor authority composed with the ordinary runtime/save controller. No language transport. */
 import type * as M from 'monaco-editor';
-import type { CompleteRequest, AcceptanceState, DiagnosticsResult, DocumentStamp, LanguageClientMessage, LanguageServerMessage, LanguageView } from '../shared/language-v2';
+import type { CompleteRequest, AcceptanceState, DiagnosticsResult, DocumentStamp, LanguageClientMessage, LanguageServerMessage } from '../shared/language-v2';
 import type { BridgeAuthority, BridgeEvent, EditorLanguageBinding, LocalFeatureState, ModelSnapshot } from './monacoLspBridge';
 import { contentSha256, normalizeContent } from '../language/uriCodec';
 import { RuntimeClientV2, type RuntimeClientV2Dependencies } from './RuntimeClientV2';
@@ -34,7 +34,7 @@ export class RuntimeWiringV2 {
   private prepareEpoch:number|null=null;
   private builtin?:EditorLanguageBinding['builtin'];
   constructor(private readonly deps:{current():WiringControllerV2|null;runtime:RuntimeClientV2Dependencies;
-    send(message:LanguageClientMessage):void;messageId():string;problem(message:string):void;status(view:LanguageView):void;
+    send(message:LanguageClientMessage):void;messageId():string;problem(message:string):void;
     localStatus?(completion:LocalFeatureState,diagnostics:LocalFeatureState|'N/A',problem:string|null):void;
   }) {this.runtime=new RuntimeClientV2(deps.runtime);}
   setBuiltin(provider:EditorLanguageBinding['builtin']) {this.builtin=provider;this.emit({type:'AUTHORITY_CHANGED'});}
