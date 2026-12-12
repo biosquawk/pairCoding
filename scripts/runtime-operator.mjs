@@ -86,6 +86,7 @@ export function cleanupOfflineFixture(state,imageId,run) {
 }
 export function executeOperatorPlan(plan,dependencies={}) {
  validateFrozen(plan,dependencies.buildPlan);const root=canonicalDirectory(plan.operatorRoot),start=Date.now();
+ const deadline = start + plan.maxElapsedMs;
  const actualTools=walk(path.join(root,'stage/tools')).map(({path,sha256})=>({path,sha256})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
  if(JSON.stringify(actualTools)!==JSON.stringify(plan.jobs[0].request.tools.files))throw new Error('Staged tool inventory differs');
  // Published staging receipt is necessary but never sufficient for readiness.
@@ -95,9 +96,22 @@ export function executeOperatorPlan(plan,dependencies={}) {
  let publicationFailed=false;let clientState;
  const endpoint=process.platform==='win32'?'npipe:////./pipe/docker_engine':'unix:///var/run/docker.sock',configDirectory=path.join(session,'docker-config');
  const save=()=>{try{return publish(receipt);}catch(e){publicationFailed=true;throw e;}};save();
- const checkBudget=()=>{if(Date.now()-start>plan.maxElapsedMs) throw new Error('Global preparation budget reached; retain/reconcile, no retry');validateFrozen(plan,dependencies.buildPlan);};
+ const remainingBudget = () => {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error('Global preparation budget reached; retain/reconcile, no retry');
+  return remaining;
+ };
+ const checkBudget = () => { remainingBudget(); validateFrozen(plan, dependencies.buildPlan); };
  const invoke=(args,allowNonzero=false,allowMissing=false)=>{
-  checkBudget();const began=new Date().toISOString(),issued=beginDockerCommand(clientState),actualArgs=['--host',endpoint,'--config',issued.configDirectory,...args],r=(dependencies.spawnSync??spawnSync)('docker',actualArgs,{shell:false,env:issued.env,encoding:'utf8',timeout:Math.min(plan.maxCommandMs,plan.maxElapsedMs-(Date.now()-start)),maxBuffer:4*1024*1024});
+  checkBudget();
+  remainingBudget();
+  const began = new Date().toISOString();
+  const issued = beginDockerCommand(clientState);
+  const actualArgs = ['--host', endpoint, '--config', issued.configDirectory, ...args];
+  const timeout = Math.min(plan.maxCommandMs, remainingBudget());
+  const r = (dependencies.spawnSync ?? spawnSync)('docker', actualArgs, {
+   shell: false, env: issued.env, encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024,
+  });
   receipt.commands.push({argv:['docker',...actualArgs],startedAt:began,finishedAt:new Date().toISOString(),exit:r.status,signal:r.signal,error:r.error?.message??null,stdout:r.stdout,stderr:r.stderr});save();
   finishDockerCommand(clientState,issued);
   if(allowMissing)imageCommandOutput(args,r,true);
@@ -132,7 +146,7 @@ export function executeOperatorPlan(plan,dependencies={}) {
   for(const job of plan.jobs) {
    checkBudget();if(plan.phase==='PREPARE_ONLY') {materialize(job.request.project.root,job.assets,0o644);put(path.join(root,'requests',job.id+'.json'),Buffer.from(JSON.stringify(job.request,null,2)+'\n'));}
    const item={id:job.id,status:'PREPARE_INTENT',offline:[]};receipt.jobs.push(item);save();
-   const prepared=plan.phase==='PREPARE_ONLY'?(dependencies.prepare??prepare)(job.request,true,start+plan.maxElapsedMs,engine,{endpoint,configDirectory,clientState,...(dependencies.spawnSync?{spawnSync:dependencies.spawnSync}:{})},retention.pins()):json(path.join(job.request.outputRoot,'receipt.json'));
+   const prepared=plan.phase==='PREPARE_ONLY'?(dependencies.prepare??prepare)(job.request,true,deadline,engine,{endpoint,configDirectory,clientState,...(dependencies.spawnSync?{spawnSync:dependencies.spawnSync}:{})},retention.pins()):json(path.join(job.request.outputRoot,'receipt.json'));
    if(JSON.stringify(prepared.engine)!==JSON.stringify(engine) || JSON.stringify(prepared.request)!==JSON.stringify(job.request) || prepared.toolchainHash!==resolvePreparedToolchainIdentity(job.request).toolchainHash || prepared.status!=='PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION')throw new Error('Prepared receipt/request/engine/installed-source correlation differs');
    retention.add(imagePin(engine,prepared.imageInspect,path.join(job.request.outputRoot,'receipt.json')));
    if(plan.phase==='PREPARE_ONLY') {if(!Array.isArray(prepared.imageRetention?.pins))throw new Error('Producer retained prior-pin set missing');for(const entry of prepared.imageRetention.pins)retention.add(entry.pin);}

@@ -50,3 +50,10 @@ test('UNIT exact operator PREPARE_ONLY executes nine injected preparation jobs w
  const r=spawnSync(process.execPath,['tests/runtime-adapters/prepare-orchestration-counter.mjs'],{encoding:'utf8',env:{...process.env},maxBuffer:1024*1024});
  assert.equal(r.status,0,r.stdout+r.stderr);const result=JSON.parse(r.stdout);assert.equal(result.caches,9);assert.equal(result.languageImages,0);assert.equal(result.offlineContainers,0);
 });
+
+test('UNIT operator rechecks the shared deadline after frozen-plan validation before dispatch', () => {
+ const result = spawnSync(process.execPath, ['tests/runtime-adapters/prepare-orchestration-counter.mjs', 'deadline'],
+  { encoding:'utf8', env:{...process.env}, maxBuffer:1024*1024 });
+ assert.equal(result.status, 0, result.stdout + result.stderr);
+ assert.deepEqual(JSON.parse(result.stdout), { scope:'UNIT_EXPIRED_PLAN_VALIDATION', dockerCommands:0 });
+});

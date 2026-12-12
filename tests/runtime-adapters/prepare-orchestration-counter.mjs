@@ -29,7 +29,26 @@ childProcess.spawnSync=(exe,args)=>{assert.equal(exe,'docker');assert.equal(args
 };syncBuiltinESMExports();
 fs.mkdirSync(root);fs.mkdirSync(path.join(root,'stage/tools/node_modules/fixture'),{recursive:true});fs.writeFileSync(path.join(root,'stage/tools/node_modules/fixture/index.js'),'unit');
 fs.mkdirSync(path.join(root,'download-journal'));fs.writeFileSync(path.join(root,'download-journal/receipt.json'),'{"status":"STAGED_NOT_PREPARED"}');
-const mod=await import(pathToFileURL(path.join(fixture,'scripts/runtime-operator.mjs')).href),plan=mod.buildOperatorPlan(root),result=mod.executeOperatorPlan(plan);
+const mod=await import(pathToFileURL(path.join(fixture,'scripts/runtime-operator.mjs')).href),plan=mod.buildOperatorPlan(root);
+if (process.argv[2] === 'deadline') {
+ const now = Date.now, started = now();
+ let validations = 0, elapsed = 0;
+ Date.now = () => started + elapsed;
+ try {
+  assert.throws(() => mod.executeOperatorPlan(plan, {
+   buildPlan(operatorRoot, phase) {
+    const rebuilt = mod.buildOperatorPlan(operatorRoot, phase);
+    if (++validations === 2) elapsed = plan.maxElapsedMs;
+    return rebuilt;
+   },
+  }), /Global preparation budget reached/);
+ } finally { Date.now = now; }
+ assert.deepEqual(calls, [], 'checking the plan can consume the remaining deadline before spawning Docker');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'session/receipt.json'))).commands.length, 0);
+ console.log(JSON.stringify({ scope: 'UNIT_EXPIRED_PLAN_VALIDATION', dockerCommands: calls.length }));
+ process.exit(0);
+}
+const result=mod.executeOperatorPlan(plan);
 assert.equal(result.phase,'PREPARE_ONLY');assert.equal(result.status,'PREPARE_ONLY_COMPLETE_OFFLINE_DEFERRED_NOT_PRODUCT_ACCEPTANCE');assert.equal(prepared.length,9);assert.equal(new Set(prepared.map(r=>r.key)).size,7);assert.equal(Object.hasOwn(result,'language'),false);
 assert.equal(result.jobs.every(j=>j.offline.length===0 && j.status==='PREPARED_TOOLS_CHECKED_OFFLINE_DEFERRED'),true);
 assert.equal(fs.existsSync(path.join(root,'offline')),false);assert.equal(fs.existsSync(path.join(root,'final-qa-session')),false);assert.equal(calls.some(a=>['create','start','rm'].includes(a[0])),false);
