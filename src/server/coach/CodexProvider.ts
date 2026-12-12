@@ -177,6 +177,30 @@ export class CodexCoachProvider implements CoachProvider {
         observed: new Map(saved.observed.map(document => [document.path, document])) } };
   }
 
+  private recordExerciseTurn(native: NativeCoachSession | undefined, thread: ExerciseThread, state: ExerciseContext,
+    resuming: boolean, usage: NativeUsage | undefined): void {
+    if (!usage) {
+      // An unmeasured turn cannot support an estimate of the next resume.
+      this.exerciseThread = undefined;
+      native?.resetExercise?.();
+      return;
+    }
+    // An uncached resume pays for inherited history. Use fresh turns for a
+    // short window, then sample reuse again as provider cache state changes.
+    if (resuming && usage.cachedInputTokens === 0) thread.freshTurnsRemaining = freshTurnsAfterCacheMiss;
+    thread.inputTokens += usage.inputTokens;
+    thread.lastUsedAtMs = Date.now();
+    thread.context = state;
+    thread.turns++;
+    this.exerciseThread = thread;
+    if (thread.id) native?.checkpointExercise?.({ id: thread.id, model: thread.model, turns: thread.turns, inputTokens: thread.inputTokens,
+      lastUsedAtMs: thread.lastUsedAtMs, runId: state.runId,
+      ...(state.projectFingerprint !== undefined && { projectFingerprint: state.projectFingerprint }),
+      ...(state.sprintFingerprint !== undefined && { sprintFingerprint: state.sprintFingerprint }),
+      ...(thread.freshTurnsRemaining && { freshTurnsRemaining: thread.freshTurnsRemaining }),
+      sent: [...state.sent.values()], observed: [...state.observed.values()] });
+  }
+
   async decide(context: Readonly<CoachContext>, signal: AbortSignal): Promise<unknown> {
     signal.throwIfAborted();
     if (this.exerciseBusy) throw Error('COACH_EXERCISE_BUSY');
@@ -215,28 +239,7 @@ export class CodexCoachProvider implements CoachProvider {
             if (context.trigger?.reason === 'CHAT' && decision.kind === 'SILENT') throw Error();
             return decision;
           }, signal, native, editor ? 'EDITOR' : 'COACH', coachTokenReason(context), undefined, thread, (usage) => {
-            if (generation !== this.exerciseGeneration) return;
-            if (!usage) {
-              // An unmeasured turn cannot support an estimate of the next resume.
-              this.exerciseThread = undefined;
-              native?.resetExercise?.();
-              return;
-            }
-            // An uncached resume pays for inherited history. Use fresh turns for
-            // a short window, then sample reuse again as provider cache state changes.
-            if (resuming && usage.cachedInputTokens === 0) thread.freshTurnsRemaining = freshTurnsAfterCacheMiss;
-            thread.inputTokens += usage.inputTokens;
-            thread.lastUsedAtMs = Date.now();
-            thread.context = turn.state;
-            thread.turns++;
-            this.exerciseThread = thread;
-            if (thread.id) native?.checkpointExercise?.({ id: thread.id, model: thread.model, turns: thread.turns, inputTokens: thread.inputTokens,
-              lastUsedAtMs: thread.lastUsedAtMs,
-              runId: turn.state.runId,
-              ...(turn.state.projectFingerprint !== undefined && { projectFingerprint: turn.state.projectFingerprint }),
-              ...(turn.state.sprintFingerprint !== undefined && { sprintFingerprint: turn.state.sprintFingerprint }),
-              ...(thread.freshTurnsRemaining && { freshTurnsRemaining: thread.freshTurnsRemaining }),
-              sent: [...turn.state.sent.values()], observed: [...turn.state.observed.values()] });
+            if (generation === this.exerciseGeneration) this.recordExerciseTurn(native, thread, turn.state, resuming, usage);
           }, route);
         } catch (error) {
           if (!(error instanceof CodexFailure) || generation !== this.exerciseGeneration) throw error;
