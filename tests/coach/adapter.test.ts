@@ -611,6 +611,36 @@ test('a refused history write answers the original chat without changing the fil
   assert.equal(calls, 1);
 });
 
+test('a committed history edit keeps its receipt but cannot answer after Veto', async t => {
+  const f = fixture(t, {name: 'follow-up fixture', mode: 'CODEX', async decide() {
+    return {kind: 'REPLY', text: 'Ready for the next question.'};
+  }});
+  f.session.state.activeFilePath = 'main.py';
+  f.studentWrite('new content\n');
+  const changeHistory = f.gate.changeHistory.bind(f.gate);
+  let committed = false;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  t.mock.method(f.gate, 'changeHistory', async (...args: Parameters<WriteGate['changeHistory']>) => {
+    const receipt = await changeHistory(...args);
+    committed = true;
+    await held;
+    return receipt;
+  });
+
+  f.adapter.trigger('CHAT', chat('undo', '/undo'));
+  await until(() => committed);
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'a\n');
+  assert.equal(f.events.filter(event => event.type === 'EXTERNAL_FILE_SYNC' && event.payload.historyAction === 'UNDO').length, 1);
+  f.session.veto();
+  release();
+  f.adapter.trigger('CHAT', chat('after-veto', 'Are you there?'));
+  await until(() => f.events.some(event => event.type === 'CHAT_REPLY' && event.payload.replyTo === 'after-veto'));
+  assert.deepEqual(f.events.filter(event => event.type === 'CHAT_REPLY').map(event => event.payload.replyTo), ['after-veto']);
+  assert.equal(f.session.state.writeOwner, 'STUDENT');
+});
+
 test('a chat history lookup still answers after blur when the saved file stayed current', async t => {
   const calls: { context: Readonly<CoachContext>; respond: (decision: CoachDecision) => void }[] = [];
   const f = fixture(t, {name:'synthetic Codex',mode:'CODEX', decide: context =>

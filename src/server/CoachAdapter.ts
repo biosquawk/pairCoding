@@ -532,14 +532,18 @@ export class CoachAdapter {
     };
   }
 
+  private isCurrentAnalysis(generation: number, signal: AbortSignal): boolean {
+    return !signal.aborted && generation === this.generation;
+  }
+
   private fresh(context: CoachContext, generation: number, signal: AbortSignal, explicitEditor = false): boolean {
-    return !signal.aborted && generation === this.generation && this.allowed(false, explicitEditor) &&
+    return this.isCurrentAnalysis(generation, signal) && this.allowed(false, explicitEditor) &&
       context.controlEpoch === this.options.session.getSession().controlEpoch &&
       context.workspaceVersion === this.options.workspace.workspaceVersion;
   }
 
   private canDeliverChat(context: CoachContext, generation: number, signal: AbortSignal): boolean {
-    return !signal.aborted && generation === this.generation && this.canDiscuss(false, !!this.chatAnalysis) &&
+    return this.isCurrentAnalysis(generation, signal) && this.canDiscuss(false, !!this.chatAnalysis) &&
       context.controlEpoch === this.options.session.getSession().controlEpoch;
   }
 
@@ -861,7 +865,8 @@ export class CoachAdapter {
     } finally {
       this.releaseOwned();
     }
-    this.replyToChat(completed + path + '.', pending);
+    if (this.isCurrentAnalysis(generation, signal) && this.canDiscuss())
+      this.replyToChat(completed + path + '.', pending);
   }
 
   private validateEditPlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext): Document {
