@@ -19,7 +19,7 @@ function deferred() {
   return { promise, resolve };
 }
 type Request = { route: string; method: string; body: any; status?: number; value?: any };
-type Gate = { route: string; drop: boolean; arrived: ReturnType<typeof deferred>; release: ReturnType<typeof deferred>; request?: Request };
+type Gate = { route: string; method: 'GET' | 'POST'; drop: boolean; arrived: ReturnType<typeof deferred>; release: ReturnType<typeof deferred>; request?: Request };
 
 async function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sprint-late-snapshots-'));
@@ -38,7 +38,7 @@ async function fixture(t: TestContext) {
       const request: Request = { route: new URL(String(url)).pathname, method: options?.method ?? 'GET',
         body: options?.body ? JSON.parse(String(options.body)) : null };
       requests.push(request);
-      const gateIndex = request.method === 'GET' ? gates.findIndex(gate => gate.route === request.route) : -1;
+      const gateIndex = gates.findIndex(gate => gate.route === request.route && gate.method === request.method);
       const gate = gateIndex >= 0 ? gates.splice(gateIndex, 1)[0] : undefined;
       const response = await fetch(url, options);
       request.status = response.status; request.value = await response.clone().json();
@@ -66,8 +66,8 @@ async function fixture(t: TestContext) {
     client.close(); allGates.forEach(g => g.release.resolve());
     await app.close(); fs.rmSync(root, { recursive: true, force: true });
   });
-  function hold(drop = false, route = '/api/snapshots') {
-    const gate: Gate = { route, drop, arrived: deferred(), release: deferred() };
+  function hold(drop = false, route = '/api/snapshots', method: Gate['method'] = 'GET') {
+    const gate: Gate = { route, method, drop, arrived: deferred(), release: deferred() };
     gates.push(gate); allGates.push(gate); return gate;
   }
   // Event-driven prerequisites: no sleep/polling or private state installation.
@@ -87,6 +87,15 @@ async function fixture(t: TestContext) {
     const response = await fetch(baseUrl + '/api/snapshots', { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(response.status, 200); return await response.json() as Wire.Snapshot[];
   };
+  const extendOnServer = async (budgetMinutes: number) => {
+    const project = client.getState().durableProject;
+    assert.ok(project?.sprint);
+    const response = await fetch(baseUrl + '/api/durable-project/sprint', { method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: randomUUID(), clientId, projectId: project.id, sessionId: app.session.state.sessionId,
+        expectedSprintId: project.sprint.sprintId, expectedAttemptId: project.sprint.activeAttemptId, action: 'extend', budgetMinutes }) });
+    assert.equal(response.status, 200, await response.text());
+  };
   await client.connect();
   assert.equal(await client.createDurableProject(directory, 'Late snapshots'), true, client.getState().projectError ?? undefined);
   const started = await client.sprintAction('start', { topics: ['http'], level: 1, budgetMinutes: 60 });
@@ -95,7 +104,7 @@ async function fixture(t: TestContext) {
   await client.refreshSnapshots();
   assert.deepEqual(ids(), []);
   assert.ok(frames.some(f => f.direction === 'out' && f.message.type === 'HELLO'));
-  return { app, client, directory, requests, frames, hold, stateWhen, ids, snapshotState, actual, started };
+  return { app, client, directory, requests, frames, hold, stateWhen, ids, snapshotState, actual, started, extendOnServer };
 }
 
 test('REAL sprint action uses the current session and selected action when options carry stale fields', { timeout: 15000 }, async t => {
@@ -149,6 +158,31 @@ test('REAL sprint confirmation cannot publish after its tab closes', { timeout: 
   assert.deepEqual(f.client.getState(), before);
   assert.match('error' in result ? String(result.error) : '', /PROJECT_STATE_CHANGED/);
   assert.equal(f.requests.filter(request => request.route === '/api/durable-project/sprint' && request.method === 'POST').length, 2);
+});
+
+for (const heldMethod of ['GET', 'POST'] as const) test(`REAL late sprint ${heldMethod} preserves a newer extension already published over WebSocket`, { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  const delayed = f.hold(false, heldMethod === 'GET' ? '/api/durable-project' : '/api/durable-project/sprint', heldMethod);
+  const extension = f.client.sprintAction('extend', { budgetMinutes: 75 });
+  const settled = extension.then(view => ({ view }), error => ({ error }));
+  await Promise.race([delayed.arrived.promise, extension]);
+  const old = heldMethod === 'GET' ? delayed.request?.value.durableProject.sprint : delayed.request?.value.sprint;
+  assert.equal(old?.budgetMinutes, 75);
+
+  await f.extendOnServer(90);
+  await f.stateWhen(() => f.client.getState().durableProject?.sprint?.budgetMinutes === 90);
+  const published: { budget: number | undefined; owner: string }[] = [];
+  const stop = f.client.subscribe('state', state => published.push({
+    budget: state.durableProject?.sprint?.budgetMinutes, owner: state.writeOwner,
+  }));
+  t.after(stop);
+  delayed.release.resolve();
+  const result = await settled;
+
+  assert.equal(f.app.session.state.timer.limitMs, 90 * 60_000);
+  assert.equal(f.client.getState().durableProject?.sprint?.budgetMinutes, 90);
+  assert.equal(published.some(state => state.budget === 75 || state.owner !== 'STUDENT'), false);
+  assert.match('error' in result ? String(result.error) : '', /PROJECT_STATE_CHANGED/);
 });
 
 for (const dropOld of [false, true]) {

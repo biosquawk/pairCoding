@@ -128,6 +128,9 @@ const sameJSON=(a:unknown,b:unknown):boolean=>{
   if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object')return false;
   const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&sameJSON((a as Record<string,unknown>)[k],(b as Record<string,unknown>)[k]));
 };
+const sameSprintTransition = (a: SprintView['sprint'] | undefined, b: SprintView['sprint'] | undefined): boolean =>
+  a?.sprintId === b?.sprintId && a?.activeAttemptId === b?.activeAttemptId && a?.status === b?.status &&
+  a?.requests?.at(-1)?.requestId === b?.requests?.at(-1)?.requestId;
 
 // UTF-16 positions, exactly as Monaco and the wire contract. Reject clamped/invalid ranges.
 export function applyWireEdit(content: string, range: Wire.Range, text: string): string {
@@ -1771,17 +1774,40 @@ export class LiveBackend {
   }) {
     const sameProject = () => !this.stopped && this.state.durableProject?.id === previous.projectId;
     if (!sameProject()) throw Error('PROJECT_STATE_CHANGED');
+    const beforeRead = this.state.durableProject;
     const metadata = await this.http<DurableProjectState>('/api/durable-project');
-    if (!sameProject() || metadata.durableProject?.id !== previous.projectId) throw Error('PROJECT_STATE_CHANGED');
-    this.acceptDurableState(metadata);
+    if (!sameProject()) throw Error('PROJECT_STATE_CHANGED');
+    if (!validateDurableProjectState(metadata)) throw Error('Invalid durable project state.');
+    const saved = metadata.durableProject;
+    if (saved?.id !== previous.projectId) throw Error('PROJECT_STATE_CHANGED');
+    const current = this.state.durableProject;
+    const alreadyCurrent = current?.exercisePath === saved?.exercisePath && sameSprintTransition(current?.sprint, saved?.sprint);
+    if (!sameSprintTransition(view.sprint, saved?.sprint)) {
+      if (!alreadyCurrent) this.reconnect();
+      throw Error('PROJECT_STATE_CHANGED');
+    }
+    if (current === beforeRead) this.acceptDurableState(metadata);
+    else if (!alreadyCurrent) throw Error('PROJECT_STATE_CHANGED');
     const sprint = view.sprint;
     const activeAttempt = sprint?.attempts.find(attempt => attempt.attemptId === sprint.activeAttemptId);
-    if (metadata.durableProject?.exercisePath !== previous.exercisePath || activeAttempt?.sessionId !== previous.sessionId) {
+    const exercisePath = saved?.exercisePath ?? undefined;
+    const sessionId = activeAttempt?.sessionId;
+    const changed = exercisePath !== previous.exercisePath || sessionId !== previous.sessionId;
+    if (changed && (this.project?.rootPath !== exercisePath || this.session?.sessionId !== sessionId)) {
       this.installEmptyShell();
       this.retries = 0;
       void this.connect();
     }
     this.publish();
+  }
+
+  private async requestSprintTransition(body: object): Promise<{ result: SprintView; error?: unknown }> {
+    try { return { result: await this.http('/api/durable-project/sprint', 'POST', body) }; }
+    catch (error) {
+      // Unknown response may have committed. Read the authority without repeating the action.
+      if (this.stopped) throw error;
+      return { result: await this.readSprint(), error };
+    }
   }
 
   async sprintAction(action: SprintAction, extra: object = {}): Promise<SprintView> {
@@ -1801,14 +1827,7 @@ export class LiveBackend {
       const body = this.durableBody({
         ...extra, expectedSprintId: sprint?.sprintId ?? null, expectedAttemptId: sprint?.activeAttemptId ?? null, action,
       });
-      let result: SprintView;
-      let error:unknown;
-      try {result=await this.http('/api/durable-project/sprint','POST',body);}
-      catch(e) {
-        // Unknown response may have committed. Never send a new logical next.
-        if (this.stopped) throw e;
-        error=e;result=await this.readSprint();
-      }
+      const { result, error } = await this.requestSprintTransition(body);
       await this.confirmSprintTransition(result, previous);
       if(error)throw error; // Readback reconciles authority, but do not hide a failed request.
       return result;
