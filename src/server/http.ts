@@ -927,6 +927,49 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     s.recommendation=selectTask(learningPack(),s,'next',workspace.workspaceVersion);
     durable!.update(state=>{state.sprint=s;});
   }
+
+  function chooseSprintTarget(command: SprintCommand, pack: ReturnType<typeof learningPack>,
+    sprint: SprintState, version: number): string | null {
+    switch (command.action) {
+      case 'extend':
+        if (!Number.isInteger(command.budgetMinutes) || command.budgetMinutes! <= sprint.budgetMinutes ||
+          command.budgetMinutes! > 1440)
+          fail(400, 'INVALID_SPRINT_BUDGET', 'Explicitly choose a larger budget, up to1440 minutes.');
+        sprint.budgetMinutes = command.budgetMinutes!;
+        return null;
+      case 'selfAssess': {
+        const attempt = currentAttempt(sprint);
+        if (!Number.isInteger(command.selfAssessment) || command.selfAssessment! < 1 || command.selfAssessment! > 5 ||
+          !attempt.runs.some(run => run.outcome === 'PASSED' && run.inputVersion === version))
+          fail(409, 'SPRINT_FRESH_PASS_REQUIRED', 'Self assessment follows a fresh PASSED Run.');
+        attempt.selfAssessment = command.selfAssessment!;
+        return null;
+      }
+      case 'example':
+        currentAttempt(sprint).help = true;
+        return null;
+      case 'resume':
+        if (sprint.status !== 'SUSPENDED')
+          fail(409, 'SPRINT_NOT_SUSPENDED', 'The current sprint is already open or finished.');
+        return currentAttempt(sprint).taskId;
+      case 'topic': {
+        const topicId = command.topicId;
+        if (!topicId || !pack.topics.some(topic => topic.id === topicId) || !sprint.topics.includes(topicId))
+          fail(400, 'INVALID_SPRINT_TOPIC', 'Choose a selected topic.');
+        const activeTask = currentAttempt(sprint).taskId;
+        const candidates = pack.tasks.filter(task => task.ready && task.topicId === topicId && task.id !== activeTask)
+          .sort((a, b) => a.difficulty - b.difficulty || a.id.localeCompare(b.id));
+        const remaining = sprint.budgetMinutes - sprint.elapsedMs / 60000;
+        const target = candidates.find(task => task.estimatedMinutes <= remaining)?.id ?? null;
+        sprint.recommendation = { taskId: target, reason: target ? 'SELECTED_TOPIC' : 'NO_AVAILABLE_TASK' };
+        return target;
+      }
+      default:
+        sprint.recommendation = selectTask(pack, sprint, command.action, version);
+        return sprint.recommendation.taskId;
+    }
+  }
+
   async function sprintHttp(req:IncomingMessage,res:ServerResponse):Promise<void> {
     if(req.method==='GET'){respond(res,200,sprintView());return;}
     if(req.method!=='POST')fail(404,'NOT_FOUND','Unknown sprint method.');
@@ -971,30 +1014,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if(next.requests.length>=1000||next.attempts.length>=1000)fail(409,'SPRINT_HISTORY_LIMIT','Preserve this project; start a fresh project to continue.');
       next.requests.push({requestId:b.requestId,payloadHash:hash});
       const version=startup.core?.workspace.workspaceVersion??0;
-      let target:string|null=null;
-      if(b.action==='extend') {
-        if(!Number.isInteger(b.budgetMinutes)||b.budgetMinutes!<=next.budgetMinutes||b.budgetMinutes!>1440)fail(400,'INVALID_SPRINT_BUDGET','Explicitly choose a larger budget, up to1440 minutes.');
-        next.budgetMinutes=b.budgetMinutes!;
-      } else if(b.action==='selfAssess') {
-        if(!Number.isInteger(b.selfAssessment)||b.selfAssessment!<1||b.selfAssessment!>5||
-          !currentAttempt(next).runs.some(r=>r.outcome==='PASSED'&&r.inputVersion===version))fail(409,'SPRINT_FRESH_PASS_REQUIRED','Self assessment follows a fresh PASSED Run.');
-        currentAttempt(next).selfAssessment=b.selfAssessment!;
-      } else if(b.action==='example')currentAttempt(next).help=true;
-      else if(b.action==='resume'){
-        if(next.status!=='SUSPENDED')fail(409,'SPRINT_NOT_SUSPENDED','The current sprint is already open or finished.');
-        target=currentAttempt(next).taskId;
-      }
-      else {
-        if(b.action==='topic') {
-          if(!pack.topics.some(t=>t.id===b.topicId)||!next.topics.includes(b.topicId!))fail(400,'INVALID_SPRINT_TOPIC','Choose a selected topic.');
-          const candidates=pack.tasks.filter(t=>t.ready&&t.topicId===b.topicId&&t.id!==currentAttempt(next).taskId).sort((a,b)=>a.difficulty-b.difficulty||a.id.localeCompare(b.id));
-          target=candidates.find(t=>t.estimatedMinutes<=next.budgetMinutes-next.elapsedMs/60000)?.id??null;
-          next.recommendation={taskId:target,reason:target?'SELECTED_TOPIC':'NO_AVAILABLE_TASK'};
-        } else {
-          next.recommendation=selectTask(pack,next,b.action,version);
-          target=next.recommendation.taskId;
-        }
-      }
+      const target = chooseSprintTarget(b, pack, next, version);
       if(target) {
         const task=pack.tasks.find(t=>t.id===target&&t.ready&&next.topics.includes(t.topicId));
         if(!task)fail(409,'SPRINT_TASK_UNAVAILABLE','Task is unavailable.');
