@@ -38,7 +38,7 @@ async function fixture(t:TestContext){
   assert.equal(stale.getState().durableProject,null);
   assert.equal(await other.createDurableProject(P,'Existing'),true);
   const file=other.getState().durableProject!.projectFile;
-  return {stale,other,file,Q,get posts(){return posts;},get reads(){return reads;},set readFault(v:boolean){readFault=v;},set ambiguous(v:boolean){ambiguous=v;},set conflict(v:boolean){conflict=v;},
+  return {app,stale,other,file,Q,get posts(){return posts;},get reads(){return reads;},set readFault(v:boolean){readFault=v;},set ambiguous(v:boolean){ambiguous=v;},set conflict(v:boolean){conflict=v;},
     set holdClose(value: typeof holdClose) { holdClose = value; },
     set holdLocale(value: typeof holdLocale) { holdLocale = value; },
     set holdRead(value: typeof holdRead) { holdRead = value; }};
@@ -145,6 +145,50 @@ test('reconciliation restores an exercise through real HELLO with this tab ident
   while(f.stale.getState().isOffline||f.stale.getState().writeOwner!=='STUDENT'){assert.ok(Date.now()<until);await delay(10);}
   assert.equal(f.stale.getState().writeOwner,'STUDENT');
   assert.equal(f.stale.getState().durableProject!.exercisePath,exercise);assert.equal(f.posts,1);
+});
+
+test('a project close rechecks coach ownership after saving the active exercise', async t => {
+  const f = await fixture(t);
+  const exercise = path.join(f.Q,'exercise');
+  fs.mkdirSync(exercise);
+  fs.writeFileSync(path.join(exercise,'solution.js'),'original\n');
+  assert.equal(await f.other.openProject(exercise),true);
+  const until = Date.now() + 10000;
+  while (f.other.getState().isOffline) { assert.ok(Date.now()<until); await delay(10); }
+  f.other.close();
+  await delay(30);
+  assert.equal(await f.stale.openDurableProject(f.file),true);
+  while (f.stale.getState().isOffline || f.stale.getState().writeOwner !== 'STUDENT') {
+    assert.ok(Date.now()<until);
+    await delay(10);
+  }
+  await f.stale.selectFile('solution.js');
+  f.stale.saveFileContent('solution.js','saved before close\n');
+
+  let arrived!: () => void, release!: () => void;
+  const flushed = new Promise<void>(resolve => { arrived = resolve; });
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  const realFlush = f.stale.flushAll.bind(f.stale);
+  t.mock.method(f.stale,'flushAll',async (...args: Parameters<LiveBackend['flushAll']>) => {
+    await realFlush(...args);
+    arrived();
+    await resume;
+  });
+  let closePosted = false;
+  f.holdClose = async response => { closePosted = true; return response; };
+  const closing = f.stale.closeDurableProject();
+  await Promise.race([flushed,closing]);
+  assert.equal(fs.readFileSync(path.join(exercise,'solution.js'),'utf8'),'saved before close\n');
+  f.app.session.setAiStatus('READY');
+  f.app.session.setPresence('FOCUSED');
+  f.app.session.acquireCoach('close-after-save-coach');
+  while (f.stale.getState().writeOwner !== 'COACH') { assert.ok(Date.now()<until); await delay(10); }
+  release();
+  assert.equal(await closing,false);
+  assert.equal(closePosted,false);
+  assert.equal(f.stale.getState().durableProject?.exercisePath,exercise);
+  assert.match(f.stale.getState().projectError!,/Przerwij pisanie trenera/);
 });
 
 test('a late Close response cannot hide a new project opened after the close', async t => {

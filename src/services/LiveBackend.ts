@@ -1657,14 +1657,19 @@ export class LiveBackend {
     } catch { /* Keep the original rejection when authoritative readback fails. */ }
     return stillEmpty() ? null : false;
   }
-  private async requestProjectCommand(action: ProjectCommand, extra: object, current: () => boolean) {
-    if (!this.token) await this.connect();
+  private assertProjectCommandReady(): void {
     const problem = this.folderOpenProblem();
     if (problem) throw Error(problem);
     if (this.finishAttempt || this.finishStarting || this.proposalDecision || this.chatSending)
       throw Error('SESSION_TRANSITION: Settle the current operation first.');
+  }
+
+  private async requestProjectCommand(action: ProjectCommand, extra: object, current: () => boolean) {
+    if (!this.token) await this.connect();
+    this.assertProjectCommandReady();
     if (this.project) await this.flushAll(current);
     if (!current()) throw Error('PROJECT_STATE_CHANGED');
+    this.assertProjectCommandReady();
     // Reopening an exercise can recover retained runtime runs before returning its receipt.
     return this.http<DurableProjectState>('/api/durable-project/' + action, 'POST', this.durableBody(extra),
       true, undefined, action === 'open' ? durableProjectOpenTimeoutMs : undefined);
