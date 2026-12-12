@@ -46,6 +46,7 @@ export const boundedFiles = [
   'tests/lightweight-backend/http.test.ts',
   'tests/lightweight-backend/staging.test.mjs',
   'tests/lightweight-editor/currentness.test.ts',
+  'tests/lightweight-live-run-admission/http-budget.test.ts',
   'tests/runtime-adapters/adapters.test.ts',
   'tests/runtime-contract/runtime.test.ts',
   'tests/runtime-contract/ports.test.ts',

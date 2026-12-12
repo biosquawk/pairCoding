@@ -2,7 +2,7 @@
  * no live daemon, real toolchain, browser or C acceptance claim. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setImmediate } from 'node:timers/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { LiveBackend } from '../../src/services/LiveBackend';
 import { httpNetworkFixture, until } from '../backend-cutover/http-network-fixture';
@@ -19,23 +19,20 @@ test('valid production admission beyond 5s keeps the active original HTTP reques
   await live.connect();
   await until(()=>live.getState().runtime?.project?.capabilities.execution.modes.RUN_MAIN.canRun === true);
   let entered = false, release!:()=>void;
-  const held = new Promise<void>(r=>release=r), original = f.fake.run.bind(f.fake);
+  const held = new Promise<void>(r=>release=r);
   f.fake.beforeCreate = async () => { entered=true; await held; };
-  // Start the real client while fake time is enabled, but keep socket I/O and Date real.
-  const nativeTimeout = globalThis.setTimeout;
-  t.mock.timers.enable({apis:['setTimeout']});
   const pending = live.run(false);
   try {
-    for(let i=0; !entered && i<2000; i++) await new Promise<void>(r=>nativeTimeout(r,5));
+    for(let i=0; !entered && i<2000; i++) await delay(5);
     assert.equal(entered,true,'actual execution must reach the held valid port');
     assert.equal(calls.length,1);
-    t.mock.timers.tick(5001);
-    await setImmediate();
+    // Keep the real HTTP parser and its timeouts on the same clock as fetch.
+    await delay(5100);
     assert.equal(calls[0].signal.aborted,false,'legal RUN admission must not inherit the ordinary 5s HTTP deadline');
     assert.equal(live.getState().runtime?.pending,'RUN');
     await live.run(false);
     assert.equal(calls.length,1,'pending operation is singleflight with one immutable request');
-  } finally { release(); t.mock.timers.reset(); await pending; }
+  } finally { release(); await pending; }
   assert.equal(live.getState().runtime?.reconciliationRequired,false);
   assert.ok(live.getState().runtime?.run?.runId);
   assert.equal(calls.length,1);
