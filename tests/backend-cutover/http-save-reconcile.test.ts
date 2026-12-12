@@ -10,25 +10,33 @@ import { fileURLToPath } from 'node:url';
 import { createPairCoachServer } from '../../src/server/http';
 import { validateMutationOutcomeV2, validateV2WireShape } from '../../src/shared/validation-v2';
 import type { SettingsV2 } from '../../src/shared/runtime-v2';
+import { Peer } from '../qa/helpers';
 const settings:SettingsV2={schemaVersion:2,taskFilePath:null,taskMode:'IMPLEMENTATION',reviewNotesPath:'review.md',runProfiles:[],aiConsent:false,contextPatterns:[]};
 function fixture(t:TestContext) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'http-save-reconcile-')),project=path.join(root,'project'),other=path.join(root,'other');
   for(const dir of [project,other]){fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,'source.js'),'ORIGINAL\r\n');}
   const token='http-save-local-only-token', apps:ReturnType<typeof createPairCoachServer>[]=[];
+  const peers = new Set<{ close(): void }>();
   const app=()=>{const a=createPairCoachServer({rootPath:project,token,port:0,runtimeEnvironment:{},runtimeArguments:['--runtime-config',path.join(root,'missing.json')]});apps.push(a);return a;};
   const http=async(port:number,method:string,url:string,body?:unknown,headers:Record<string,string>={})=>{
     const r=await fetch(`http://127.0.0.1:${port}${url}`,{method,headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...headers},body:body===undefined?undefined:JSON.stringify(body)});
     return {status:r.status,body:await r.json()};
   };
   const bind=async(port:number,clientId='tab')=>{const r=await http(port,'POST','/api/project/open',{requestId:randomUUID(),clientId,rootPath:project,settings});assert.equal(r.status,201,JSON.stringify(r));return r.body;};
-  t.after(async()=>{for(const a of apps)await a.close();fs.rmSync(root,{recursive:true,force:true});});
-  return {root,project,other,token,app,http,bind};
+  const attach = async (port: number, sessionId: string, clientId = 'tab') => {
+    const peer = new Peer({ port, baseURL: `http://127.0.0.1:${port}`, token, clientId, sessionId, peers });
+    const snapshot = await peer.connect();
+    assert.equal(snapshot.payload.session.sessionId, sessionId);
+  };
+  t.after(async()=>{for(const peer of peers)peer.close();for(const a of apps)await a.close();fs.rmSync(root,{recursive:true,force:true});});
+  return {root,project,other,token,app,http,bind,attach};
 }
 const request=(project:any,settings:SettingsV2,clientId='tab')=>({requestId:randomUUID(),clientId,sessionId:project.sessionId,expectedWorkspaceVersion:project.workspaceVersion,settings});
 const mutation=(project:any,r:any)=>({mutation:{projectId:project.projectId,kind:'SAVE',request:r}});
 
 test('actual HTTP explicit SAVE commits original Project once, applies neutral policy at authority, and reconciles original separately from current',async t=>{
   const f=fixture(t),a=f.app(),port=await a.listen(),p=await f.bind(port),r=request(p,settings);
+  await f.attach(port, p.sessionId);
   const originalPublish=a.workspace._publishSettingsReceipt.bind(a.workspace);let seenConsent:boolean|undefined;
   a.workspace._publishSettingsReceipt=(receipt)=>{seenConsent=a.workspace.settings.aiConsent;return originalPublish(receipt);};
   const saved=await f.http(port,'PUT','/api/project/settings',r);assert.equal(saved.status,200,JSON.stringify(saved));assert.ok(validateV2WireShape('Project',saved.body));

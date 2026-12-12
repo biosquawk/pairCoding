@@ -141,6 +141,7 @@ export async function serverFixture(t: TestContext, files: Record<string, string
 
 type Frame = { protocolVersion: string; messageId: string; sessionId: string; seq: number; type: string; payload: any };
 type Match = (frame: Frame) => boolean;
+type PeerFixture = Pick<Awaited<ReturnType<typeof serverFixture>>, 'port' | 'baseURL' | 'token' | 'sessionId' | 'peers'> & { clientId: string };
 
 /** Actual WebSocket; keeps ALL messages so events preceding ACK cannot get lost. */
 export class Peer {
@@ -150,7 +151,7 @@ export class Peer {
   private waits = new Set<() => void>();
   private closed = false;
   private seen = 0;
-  constructor(private fixture: Awaited<ReturnType<typeof serverFixture>>, readonly clientId = fixture.clientId) {
+  constructor(private fixture: PeerFixture, readonly clientId = fixture.clientId) {
     fixture.peers.add(this);
     this.socket = new WebSocket(`ws://127.0.0.1:${fixture.port}/ws/session`, { origin: fixture.baseURL });
     this.socket.on('message', data => {
