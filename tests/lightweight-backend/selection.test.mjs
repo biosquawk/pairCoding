@@ -21,6 +21,13 @@ test('LIGHT selection: exact remote-only directories and file/title pairs; mixed
     assert.deepEqual(group.args.filter(arg=>arg.startsWith('tests/')),[file],'physical Docker file has an exclusive lane');
     assert.equal(group.args.includes('--test-skip-pattern'),false);
   }
+  for(const file of ['tests/backend-cutover/http-run-recovery.test.ts','tests/backend-cutover/http-run-report.test.ts',
+    'tests/executor-short-process-output/output.test.ts']) {
+    const group=groups.find(g=>g.args.includes(file));
+    assert.equal(group.args.filter(arg=>arg.startsWith('tests/')).length,1,`${file} must run in its own Node test process`);
+    assert.equal(group.args.includes('--test-skip-pattern'),false);
+    assert.equal(group.args.some(arg=>arg.startsWith('--test-timeout')),false);
+  }
   assert.equal(mixed.args.includes('--import'),false);
   const pattern=new RegExp(mixed.args[mixed.args.indexOf('--test-skip-pattern')+1]);
   assert.equal(pattern.test('actual default argv reads full V2/non-dot/current raw; deterministic with zero writes, network or children'),false);

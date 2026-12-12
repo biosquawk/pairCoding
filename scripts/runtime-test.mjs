@@ -29,13 +29,20 @@ export function selectTests(root=process.cwd()) {
     nativeMjs:active.filter(file=>file.endsWith('.mjs') && !tsxMjs.has(file))};
 }
 const escape=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const isolatedFiles = new Set([
+  'tests/backend-cutover/http-run-recovery.test.ts',
+  'tests/backend-cutover/http-run-report.test.ts',
+  'tests/execution/runner.test.ts',
+  'tests/executor-short-process-output/output.test.ts',
+  'tests/integration/g3-public.test.ts',
+]);
 export function testArguments(selection) {
   const groups=[];
   for(const [lane,files] of [['tsx',selection.tsx],['nativeMjs',selection.nativeMjs]]) {
     const cases=selection.supersededCases;
-    // Real-daemon lifecycle timing is measured without another test file competing
-    // for that engine. These remain active, unfiltered cases with unchanged deadlines.
-    const isolated=files.filter(file=>['tests/execution/runner.test.ts','tests/integration/g3-public.test.ts'].includes(file));
+    // Lifecycle and durable I/O fixtures have fixed deadlines. Run each file
+    // in its own unfiltered group so another fixture cannot contend in that group.
+    const isolated=files.filter(file=>isolatedFiles.has(file));
     const matched=files.filter(file=>cases.some(c=>c.file===file));
     const ordinary=files.filter(file=>!matched.includes(file)&&!isolated.includes(file));
     // Bound simultaneous filesystem-heavy fixtures; keep the exact same active files/cases and deadlines.
