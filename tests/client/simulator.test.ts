@@ -106,3 +106,23 @@ test('the default review demonstration selects the notes and releases the editor
   ]);
   assert.equal(simulator.getFullState().writeOwner, 'STUDENT');
 });
+
+test('a demo restore uses the file in the proposal after switching tabs', () => {
+  const simulator = new MockBackendSimulator();
+  const original = 'src/solution.ts';
+  const other = 'src/solution.test.ts';
+  const baseline = simulator.getFile(original)!.content;
+  simulator.updateFileContent(original, '// Draft in the proposed file');
+  simulator.updateFileContent(other, '// Keep this draft');
+  simulator.setActivePath(original);
+  simulator.triggerProposal('RESTORE_SNAPSHOT');
+  const proposal = simulator.getFullState().activeProposal!;
+  assert.deepEqual(proposal.paths, [original]);
+
+  simulator.setActivePath(other);
+  simulator.answerProposal(proposal.id, true);
+
+  assert.equal(simulator.getFile(original)?.content, baseline);
+  assert.equal(simulator.getFile(other)?.content, '// Keep this draft');
+  assert.equal(simulator.getFullState().activePath, other);
+});

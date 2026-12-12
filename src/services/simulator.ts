@@ -792,29 +792,37 @@ export class MockBackendSimulator {
     if (!this.activeProposal || this.activeProposal.id !== proposalId) return;
 
     const current = this.activeProposal;
-    this.activeProposal = null; // Immediately dismiss
+    const scenario = this.currentScenario;
+    this.activeProposal = null;
 
     this.addChatMessage(
       'STUDENT',
       accepted ? `Wybrano: [${current.yesLabel}]` : `Wybrano: [${current.noLabel}]`
     );
 
-    if (accepted) {
-      if (current.type === 'RESTORE_SNAPSHOT' || current.type === 'RETRY_FROM_SNAPSHOT') {
-        // Reset file to original
-        const orig = this.currentScenario.files.find((f) => f.path === this.activePath);
-        if (orig) {
-          this.updateFileContent(this.activePath, orig.content, false, true);
-          this.addChatMessage('SYSTEM', `Przywrócono pierwotną zawartość pliku ${this.activePath}.`);
-        }
-      } else if (current.type === 'GENERATE_TESTS') {
-        this.addChatMessage('COACH', 'Dodano nowe testy krawędziowe do pliku testów.');
-      } else if (current.type === 'FINISH_EXERCISE') {
-        this.finishExercise('COMPLETED');
-      }
-    }
-
+    if (accepted && this.currentScenario === scenario) this.applyAcceptedProposal(current, scenario);
     this.emit('STATE_CHANGED', this.getFullState());
+  }
+
+  private applyAcceptedProposal(proposal: ActionProposal, scenario: TrainingScenario) {
+    switch (proposal.type) {
+      case 'RESTORE_SNAPSHOT':
+      case 'RETRY_FROM_SNAPSHOT': {
+        const [path] = proposal.paths;
+        const original = scenario.files.find(file => file.path === path);
+        if (!original || !this.files.has(path)) return;
+        this.updateFileContent(path, original.content, false, true);
+        if (this.currentScenario === scenario)
+          this.addChatMessage('SYSTEM', `Przywrócono pierwotną zawartość pliku ${path}.`);
+        return;
+      }
+      case 'GENERATE_TESTS':
+        this.addChatMessage('COACH', 'Dodano nowe testy krawędziowe do pliku testów.');
+        return;
+      case 'FINISH_EXERCISE':
+        this.finishExercise('COMPLETED');
+        return;
+    }
   }
 
   // Execution: Run Main & Run Tests
