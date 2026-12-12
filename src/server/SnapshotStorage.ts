@@ -240,7 +240,7 @@ export class SnapshotStorage {
     }
   }
 
-  writeSigned(file: string, value: unknown, limit = SIGNED_MAX_BYTES): void {
+  writeSigned(file: string, value: unknown, limit = SIGNED_MAX_BYTES): Buffer {
     this.assertBinding(this.binding);
     const payload = JSON.stringify(value);
     const bytes = Buffer.from(JSON.stringify({ payload, mac: createHmac('sha256', this.key).update(payload).digest('hex') }));
@@ -249,9 +249,14 @@ export class SnapshotStorage {
     }
     privateWrite(file, bytes);
     syncDirectory(path.dirname(file));
+    return bytes;
   }
 
   readSigned<T>(file: string, limit = SIGNED_MAX_BYTES): T {
+    return this.readSignedRecord<T>(file, limit).value;
+  }
+
+  readSignedRecord<T>(file: string, limit = SIGNED_MAX_BYTES): { value: T; bytes: Buffer } {
     this.assertBinding(this.binding);
     if (!Number.isSafeInteger(limit) || limit < 0 || limit > SIGNED_MAX_BYTES) throw snapshotFailure('Invalid signed read budget.');
     const raw = privateRead(file, limit);
@@ -259,7 +264,7 @@ export class SnapshotStorage {
       const envelope = JSON.parse(raw.toString('utf8'));
       if (!envelope || typeof envelope.payload !== 'string' || typeof envelope.mac !== 'string' ||
           createHmac('sha256', this.key).update(envelope.payload).digest('hex') !== envelope.mac) throw snapshotFailure('Recovery manifest authentication failed.');
-      return JSON.parse(envelope.payload) as T;
+      return { value: JSON.parse(envelope.payload) as T, bytes: raw };
     } catch (e) {
       if (e instanceof AppError) throw e;
       throw snapshotFailure('Malformed private recovery manifest.');

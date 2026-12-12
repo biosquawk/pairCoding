@@ -11,6 +11,7 @@ export type RestoreBefore = FrozenFile & { identity: Identity | null; mtimeNs: s
 type Entry = { path: string; before: SnapshotImage | null; after: SnapshotImage | null; original: Identity | null;
   originalMtime: string | null; forward: Identity | null; rollback: Identity | null };
 type Intent = { format: number; id: string; binding: unknown; backupId: string; ownerPid: number; entries: Entry[] };
+type SignedIntent = { intent: Intent; bytes: Buffer };
 const operationName = /^transaction-([0-9a-f-]{36})$/;
 
 function checkOwnership(identity: Identity | null, hasImage: boolean): void {
@@ -64,7 +65,7 @@ export class SnapshotJournal {
     for (const directory of yield* this.operationSteps()) {
       const stamp = this.terminalStamp(directory);
       if (this.settled.get(directory) === stamp) { yield; continue; }
-      const intent = this.header(directory);
+      const { intent } = this.header(directory);
       if (!(yield* this.terminalSteps(directory, intent))) return true;
       this.settled.set(directory, stamp);
       yield;
@@ -111,19 +112,19 @@ export class SnapshotJournal {
     this.settled.set(directory, this.terminalStamp(directory));
   }
 
-  private header(directory: string): Intent {
+  private header(directory: string): SignedIntent {
     privateDirectory(directory);
-    const intent = this.store.readSigned<Intent>(path.join(directory, 'intent.json'));
+    const { value: intent, bytes } = this.store.readSignedRecord<Intent>(path.join(directory, 'intent.json'));
     if (intent?.format !== 1 || path.basename(directory) !== 'transaction-' + intent.id ||
         !Number.isSafeInteger(intent.ownerPid) || intent.ownerPid <= 0 || !Array.isArray(intent.entries) || !intent.entries.length ||
         intent.entries.some(entry => typeof entry?.path !== 'string')) throw snapshotFailure('Invalid journal intent.');
     this.store.assertBinding(intent.binding);
     this.store.paths(intent.entries.map(e => e.path), false, false);
-    return intent;
+    return { intent, bytes };
   }
 
-  private *loadSteps(directory: string): Generator<void, Intent, void> {
-    const intent = this.header(directory);
+  private *loadSteps(directory: string, signed: SignedIntent): Generator<void, SignedIntent, void> {
+    const { intent } = signed;
     // Backup is independently authenticated and is a complete before-image of this transaction.
     const backup = yield* this.store.readSteps(intent.backupId);
     if (backup.files.length !== intent.entries.length) throw snapshotFailure('Journal backup mismatch.');
@@ -138,7 +139,7 @@ export class SnapshotJournal {
       checkBackupEntry(entry, backup.files[index]);
       yield;
     }
-    return intent;
+    return signed;
   }
 
   private checkImages(directory: string, i: number, e: Entry): void {
@@ -161,7 +162,7 @@ export class SnapshotJournal {
     if (!this.matches(file, id, image, links, mtime)) throw snapshotFailure(`Unexpected inode/bytes at ${file}; preserve public paths and all captures.`);
   }
 
-  private *prepareSteps(before: RestoreBefore[], after: FrozenFile[], backupId: string): Generator<void, { directory: string; intent: Intent }, void> {
+  private *prepareSteps(before: RestoreBefore[], after: FrozenFile[], backupId: string): Generator<void, SignedIntent & { directory: string }, void> {
     privateDirectory(this.base, true);
     const id = randomUUID();
     const staging = privateDirectory(path.join(this.base, '.prepare-' + id), true);
@@ -181,10 +182,10 @@ export class SnapshotJournal {
       yield;
     }
     const intent: Intent = { format: 1, id, binding: this.store.binding, backupId, ownerPid: process.pid, entries };
-    this.store.writeSigned(path.join(staging, 'intent.json'), intent);
+    const bytes = this.store.writeSigned(path.join(staging, 'intent.json'), intent);
     const directory = path.join(this.base, 'transaction-' + id);
     fs.renameSync(staging, directory); syncDirectory(this.base);
-    return { directory, intent };
+    return { directory, intent, bytes };
   }
 
   private *activeMoveSteps(directory: string, reconcile: boolean): Generator<void, void, void> {
@@ -283,12 +284,14 @@ export class SnapshotJournal {
     authorize();
     prepareAtomicNoReplace(); // before any journal/public effect; addon/library/symbol failure is fail-closed
     authorize();
-    const { directory, intent } = yield* this.prepareSteps(before, after, backupId);
+    const { directory, intent, bytes } = yield* this.prepareSteps(before, after, backupId);
     let started = false;
     let captureAttempt = -1;
     try {
       this.checkpoint('PREPARED', -1);
-      yield* preflight(); authorize();
+      yield* preflight();
+      this.assertUnchangedIntent(directory, bytes);
+      authorize();
       for (const [i, e] of intent.entries.entries()) {
         authorize();
         const absolute = this.file(e.path);
@@ -314,6 +317,7 @@ export class SnapshotJournal {
       }
       authorize();
       this.checkpoint('BEFORE_PUBLICATION', -1);
+      this.assertUnchangedIntent(directory, bytes);
       for (const [i, e] of intent.entries.entries()) {
         authorize();
         if (e.after) { started = true; this.parents(e.path, authorize); this.publish(directory, i, e, false); }
@@ -326,6 +330,7 @@ export class SnapshotJournal {
         else if (fs.existsSync(this.file(e.path))) throw snapshotFailure('Deleted path reappeared.');
         yield;
       }
+      this.assertUnchangedIntent(directory, bytes);
       authorize();
       this.marker(directory, intent, 'COMMITTED');
       this.checkpoint('COMMITTED', -1);
@@ -337,8 +342,9 @@ export class SnapshotJournal {
       // A durable commit is NEVER rolled back, even if an observer subsequently throws.
       try {
         if (!(yield* this.terminalSteps(directory, intent))) {
+          this.assertUnchangedIntent(directory, bytes);
           if (!started) this.marker(directory, intent, 'ROLLED_BACK'); // known zero task effects in this live invocation
-          else yield* this.rollbackSteps(directory, yield* this.loadSteps(directory));
+          else yield* this.rollbackSteps(directory, yield* this.loadSteps(directory, { intent, bytes }));
         }
       } catch (recoveryError) {
         const failure = snapshotFailure(`Restore requires recovery in ${directory}. Copy material to NEW names before manual resolution; do not delete markers/captures.`);
@@ -352,67 +358,77 @@ export class SnapshotJournal {
     }
   }
 
-  private *rollbackSteps(directory: string, intent: Intent): Generator<void, void, void> {
+  private assertUnchangedIntent(directory: string, bytes: Buffer): void {
+    this.store.assertBinding(this.store.binding);
+    if (!privateRead(path.join(directory, 'intent.json'), bytes.length).equals(bytes))
+      throw snapshotFailure('Journal intent changed during recovery.');
+  }
+
+  private *rollbackSteps(directory: string, { intent, bytes }: SignedIntent): Generator<void, void, void> {
     yield* this.activeMoveSteps(directory, true);
     this.checkpoint('ROLLBACK_BEGIN', -1);
     for (let i = intent.entries.length - 1; i >= 0; i--) {
-      // Treat the journal as untrusted before each effect, including resumed recovery.
-      const loaded = this.header(directory);
-      if (JSON.stringify(loaded) !== JSON.stringify(intent)) throw snapshotFailure('Journal intent changed during recovery.');
-      const e = loaded.entries[i];
-      this.checkImages(directory, i, e);
-      const capture = path.join(directory, `${i}.captured`), undo = path.join(directory, `${i}.undone`);
-      const captured = this.exists(capture), undone = this.exists(undo);
-      let absolute = this.file(e.path);
-      if (captured) this.assertFile(capture, e.original, e.before, 1, e.originalMtime!);
-      if (undone) this.assertFile(undo, e.forward, e.after, 1);
-      if (e.before && !captured) {
-        // This entry never crossed its capture boundary. Absence/foreign identity is ambiguous.
-        this.assertFile(absolute, e.original, e.before, 1, e.originalMtime!);
-        this.checkpoint('ROLLED_BACK_FILE', i); yield; continue;
-      }
-      if (fs.existsSync(absolute)) {
-        // Already restored before a crash; clean up a surviving OWN publication alias.
-        if (e.before && this.matches(absolute, e.rollback, e.before, 2)) {
-          this.cleanAlias(path.join(directory, `${i}.rollback`), e, e.rollback, e.before);
-          this.checkpoint('ROLLED_BACK_FILE', i); yield; continue;
-        }
-        this.assertFile(absolute, e.forward, e.after, 2);
-        this.cleanAlias(path.join(directory, `${i}.forward`), e, e.forward, e.after);
-        if (undone) throw snapshotFailure('Both forward public and undo capture exist.');
-        absolute = this.file(e.path); this.assertFile(absolute, e.forward, e.after);
-        privateDirectory(directory);
-        this.captureNoReplace(directory, i, absolute, undo, true, () => this.store.assertBinding(this.store.binding));
-        syncDirectory(directory); syncDirectory(path.dirname(absolute));
-        this.assertFile(undo, e.forward, e.after);
-        this.checkpoint('ROLLBACK_CAPTURED', i);
-      }
-      if (e.before) {
-        // Only an original that was actually captured may be restored. No expired forward auth is used.
-        this.assertFile(capture, e.original, e.before, 1, e.originalMtime!);
-        this.parents(e.path, () => this.store.assertBinding(this.store.binding));
-        this.publish(directory, i, e, true);
-      }
+      this.assertUnchangedIntent(directory, bytes);
+      this.rollbackFile(directory, i, intent.entries[i]);
       this.checkpoint('ROLLED_BACK_FILE', i);
       yield;
     }
     this.checkpoint('ROLLBACK_BEFORE_DONE', -1);
-    const final = this.header(directory);
-    if (JSON.stringify(final) !== JSON.stringify(intent)) throw snapshotFailure('Journal intent changed before recovery settled.');
-    for (const [i, e] of final.entries.entries()) {
+    this.assertUnchangedIntent(directory, bytes);
+    for (const [i, e] of intent.entries.entries()) {
       const captured = this.exists(path.join(directory, `${i}.captured`));
       if (captured) this.assertFile(path.join(directory, `${i}.captured`), e.original, e.before, 1, e.originalMtime!);
       if (e.before) this.assertFile(this.file(e.path), captured ? e.rollback : e.original, e.before, 1, captured ? undefined : e.originalMtime!);
       else if (fs.existsSync(this.file(e.path))) throw snapshotFailure('A rolled-back tombstone path reappeared.');
       yield;
     }
+    // Final validation yields between files. Recheck the exact signed intent before settlement.
+    this.assertUnchangedIntent(directory, bytes);
     this.marker(directory, intent, 'ROLLED_BACK');
     this.checkpoint('ROLLED_BACK', -1);
   }
 
+  private rollbackFile(directory: string, index: number, entry: Entry): void {
+    this.checkImages(directory, index, entry);
+    const capture = path.join(directory, `${index}.captured`), undo = path.join(directory, `${index}.undone`);
+    const captured = this.exists(capture), undone = this.exists(undo);
+    let absolute = this.file(entry.path);
+    if (captured) this.assertFile(capture, entry.original, entry.before, 1, entry.originalMtime!);
+    if (undone) this.assertFile(undo, entry.forward, entry.after, 1);
+    if (entry.before && !captured) {
+      // This entry never crossed its capture boundary.
+      this.assertFile(absolute, entry.original, entry.before, 1, entry.originalMtime!);
+      return;
+    }
+    if (fs.existsSync(absolute)) {
+      // A prior rollback may have left its own publication alias.
+      if (entry.before && this.matches(absolute, entry.rollback, entry.before, 2)) {
+        this.cleanAlias(path.join(directory, `${index}.rollback`), entry, entry.rollback, entry.before);
+        return;
+      }
+      this.assertFile(absolute, entry.forward, entry.after, 2);
+      this.cleanAlias(path.join(directory, `${index}.forward`), entry, entry.forward, entry.after);
+      if (undone) throw snapshotFailure('Both forward public and undo capture exist.');
+      absolute = this.file(entry.path);
+      this.assertFile(absolute, entry.forward, entry.after);
+      privateDirectory(directory);
+      this.captureNoReplace(directory, index, absolute, undo, true, () => this.store.assertBinding(this.store.binding));
+      syncDirectory(directory);
+      syncDirectory(path.dirname(absolute));
+      this.assertFile(undo, entry.forward, entry.after);
+      this.checkpoint('ROLLBACK_CAPTURED', index);
+    }
+    if (entry.before) {
+      this.assertFile(capture, entry.original, entry.before, 1, entry.originalMtime!);
+      this.parents(entry.path, () => this.store.assertBinding(this.store.binding));
+      this.publish(directory, index, entry, true);
+    }
+  }
+
   recover(): void {
     for (const directory of this.operations()) {
-      const intent = this.header(directory);
+      const signed = this.header(directory);
+      const { intent } = signed;
       if (this.terminal(directory, intent)) continue;
       if (intent.ownerPid !== process.pid) {
         let live = false;
@@ -420,7 +436,7 @@ export class SnapshotJournal {
         catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') live = true; }
         if (live) throw snapshotFailure('Another process may still own this restore; never roll back a live writer.');
       }
-      drainSteps(this.rollbackSteps(directory, drainSteps(this.loadSteps(directory))));
+      drainSteps(this.rollbackSteps(directory, drainSteps(this.loadSteps(directory, signed))));
     }
   }
 }

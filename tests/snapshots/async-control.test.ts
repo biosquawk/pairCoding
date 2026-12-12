@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import childProcess from 'node:child_process';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WorkspaceService } from '../../src/server/WorkspaceService';
 import { fixture, code } from './helpers';
@@ -125,4 +126,58 @@ test('yieldable capture preserves whole-tree validation after private store writ
   });
   await assert.rejects(f.workspace.createSnapshotAsync('Must not publish'), code('DISK_CONFLICT'));
   assert.ok(injected); assert.equal(f.workspace.listSnapshots().length,0); assert.equal(f.bytes('a.ts').toString(),'FOREIGN AFTER YIELD');
+});
+
+for (const boundary of ['ROLLED_BACK_FILE', 'ROLLBACK_BEFORE_DONE']) test(`rollback leaves recovery pending when the intent changes at ${boundary}`, async t => {
+  const f = fixture(t);
+  const source = f.workspace.createSnapshot('Before');
+  f.write('a.ts', 'WORK A');
+  f.write('b.ts', 'WORK B');
+  let directory = '';
+  let changed = false;
+  f.workspace.on('snapshotCheckpoint', ({ phase, index }) => {
+    if (phase === 'PUBLISHED' && index === 0) throw Error('Force rollback after first publication');
+    if (phase !== boundary || phase === 'ROLLED_BACK_FILE' && index !== 1) return;
+    const base = f.file('.paircoach/snapshot-journal-v1');
+    directory = path.join(base, fs.readdirSync(base).find(name => name.startsWith('transaction-'))!);
+    // Alter the retained intent while the restore is yielding between checks.
+    setImmediate(() => {
+      fs.writeFileSync(path.join(directory, 'intent.json'), '{damaged journal');
+      changed = true;
+    });
+  });
+
+  await assert.rejects(f.restore(source.snapshotId, ['a.ts', 'b.ts']), code('RECOVERY_REQUIRED'));
+  assert.ok(changed);
+  assert.equal(fs.existsSync(path.join(directory, 'ROLLED_BACK')), false);
+  assert.equal(fs.existsSync(path.join(directory, 'COMMITTED')), false);
+  assert.equal(f.bytes('a.ts').toString(), boundary === 'ROLLED_BACK_FILE' ? 'SNAP A\n' : 'WORK A');
+  assert.equal(f.bytes('b.ts').toString(), 'WORK B');
+  assert.throws(() => f.write('a.ts', 'MUST BLOCK'), code('RECOVERY_REQUIRED'));
+});
+
+test('restore stops before publishing COMMITTED if the durable intent changes before final verification', async t => {
+  const f = fixture(t);
+  const source = f.workspace.createSnapshot('Before');
+  f.write('a.ts', 'WORK A');
+  f.write('b.ts', 'WORK B');
+  let directory = '';
+  let changed = false;
+  f.workspace.on('snapshotCheckpoint', ({ phase, index }) => {
+    if (phase !== 'PUBLISHED' || index !== 1) return;
+    const base = f.file('.paircoach/snapshot-journal-v1');
+    directory = path.join(base, fs.readdirSync(base).find(name => name.startsWith('transaction-'))!);
+    setImmediate(() => {
+      fs.writeFileSync(path.join(directory, 'intent.json'), '{damaged journal');
+      changed = true;
+    });
+  });
+
+  await assert.rejects(f.restore(source.snapshotId, ['a.ts', 'b.ts']), code('RECOVERY_REQUIRED'));
+  assert.ok(changed);
+  assert.equal(fs.existsSync(path.join(directory, 'COMMITTED')), false);
+  assert.equal(fs.existsSync(path.join(directory, 'ROLLED_BACK')), false);
+  assert.equal(f.bytes('a.ts').toString(), 'SNAP A\n');
+  assert.equal(f.bytes('b.ts').toString(), 'SNAP B\n');
+  assert.throws(() => f.write('a.ts', 'MUST BLOCK'), code('RECOVERY_REQUIRED'));
 });
