@@ -3,41 +3,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
 import {createServer, type ViteDevServer} from 'vite';
-import {chromium, expect, type Browser, type Page} from '@playwright/test';
+import {chromium, expect, type Browser} from '@playwright/test';
 import {MockBackendSimulator} from '../../src/services/simulator';
 import {readLearningPack} from '../../src/server/sprint/LearningPack';
 import {createWorkspaceViewQueue, workspaceViewKey} from '../../src/ui/projectWorkspaceView';
 import type {DurableProject, ProjectWorkspace} from '../../src/shared/durable-project';
+import {saveChromiumSourceCoverage} from '../qa/e2e/browser-source-coverage';
 
-// Preserve Chromium execution counts against Vite's one-source module maps.
-// A many-source IIFE bundle can lose individual function ranges on remap.
-async function saveAppCoverage(page: Page, origin: string, fixture: string, directory: string) {
-  const result = [];
-  const sourceMaps: Record<string, {data: unknown; lineLengths: number[]}> = {};
-  for (const script of await page.coverage.stopJSCoverage()) {
-    const url = new URL(script.url);
-    if (url.origin !== origin || !url.pathname.startsWith('/src/')) continue;
-    const file = path.resolve('.' + decodeURIComponent(url.pathname));
-    const source = script.source;
-    const inline = source?.match(/\/\/# sourceMappingURL=data:application\/json;base64,([A-Za-z0-9+/=]+)\s*$/)?.[1];
-    if (!source || !inline) continue;
-    const data = JSON.parse(Buffer.from(inline, 'base64').toString('utf8'));
-    if (data.sources.length !== 1 || data.sourcesContent?.[0] !== await fs.readFile(file, 'utf8')) continue;
-    data.sources = [file];
-    // Chromium and Node offsets for the same source must be remapped separately.
-    const urlForC8 = pathToFileURL(path.join(fixture, path.relative(process.cwd(), file)) + '.js').href;
-    result.push({scriptId: script.scriptId, url: urlForC8, functions: script.functions});
-    sourceMaps[urlForC8] = {data, lineLengths: source.split('\n').map(line => line.length)};
-  }
-  const app = result.find(script => script.url.endsWith('/src/App.tsx.js'));
-  assert.ok(app, 'expected Vite source coverage for App.tsx');
-  assert.ok(app.functions.some(fn => fn.functionName === 'App' && fn.ranges[0].count > 0));
-  assert.ok(app.functions.some(fn => fn.functionName === 'handleOpenFinish' && fn.ranges[0].count === 0));
-  const witness = path.join(directory, `paircoach-chromium-${process.pid}-${path.basename(fixture)}.json`);
-  await fs.writeFile(witness, JSON.stringify({result, 'source-map-cache': sourceMaps}), {flag: 'wx'});
-}
 
 const project = (id: string, exercisePath: string): DurableProject => ({id, name: id, directory: '/fixture',
   projectFile: `/fixture/${id}.paircoding.json`, exercisePath, locale: 'pl', workspace: {openTabs:[], activePath:null}});
@@ -237,5 +210,11 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await run('workspaceFixture.replaceInventory(true)');
   assert.deepEqual(await run('workspaceEditor.openTabs'),['package/main.java']);
   assert.deepEqual(errors,[]);
-  if (coverage) await saveAppCoverage(page, origin, temp, coverage);
+  if (coverage) {
+    const scripts = await saveChromiumSourceCoverage(page, origin, temp, coverage);
+    const app = scripts.find(script => script.url.endsWith('/src/App.tsx.js'));
+    assert.ok(app, 'expected Vite source coverage for App.tsx');
+    assert.ok(app.functions.some(fn => fn.functionName === 'App' && fn.ranges[0].count > 0));
+    assert.ok(app.functions.some(fn => fn.functionName === 'handleOpenFinish' && fn.ranges[0].count === 0));
+  }
 });

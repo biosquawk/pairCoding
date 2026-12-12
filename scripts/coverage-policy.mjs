@@ -35,6 +35,7 @@ export const boundedFiles = [
   'tests/client/hint-bubble-p2.test.ts',
   'tests/client/chat-ready-session.test.ts',
   'tests/client/coach-activation.test.ts',
+  'tests/client/editor-panel-browser.test.ts',
   'tests/client/editor-view-p2.test.ts',
   'tests/client/editor-view-p2-chat.test.ts',
   'tests/client/selection-publication-p2-2.test.ts',

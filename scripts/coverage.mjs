@@ -11,7 +11,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const report = value => console.log(JSON.stringify(value));
 // Leave time after both test lanes for c8 to write and validate the reports
 // before Quality Guard's 300-second timeout for the whole command.
-const boundedTestMs = 260_000;
+const boundedTestMs = 275_000;
 const boundedCoverageMs = 290_000;
 
 // Inspect only membership of our owned group/PID; never signal unrelated processes.
