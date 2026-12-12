@@ -12,6 +12,7 @@ import {readPrivate} from './runtime-files.mjs';
 import {encodeSpec} from './runtime-spec.mjs';
 const root=fileURLToPath(new URL('../learning-packs/rest-spring/',import.meta.url));
 const check=(v,m)=>{if(!v)throw Error(m);};
+const sha=b=>createHash('sha256').update(b).digest('hex');
 export function selectTasks(pack, ids) {
  check(typeof ids==='string'&&ids.length>0,'Explicit nonempty --ids comma-list required');
  const names=ids.split(',');
@@ -31,34 +32,25 @@ function readPreparedJob(prepared) {
  return receipt;
 }
 
-export function main(args=process.argv.slice(2)) {
-const [mode,output,...rest]=args;
-const prepared=mode==='verify'?rest.shift():undefined;
-check(rest.length===0&&mode==='stage'||rest.length===2&&rest[0]==='--ids','Use stage ABS_NEW [--ids ID,...] or verify ABS_NEW ABS_PREPARED_JOB --ids ID,...');
-check(['stage','verify'].includes(mode)&&output&&path.isAbsolute(output),'Use stage ABS_NEW or verify ABS_NEW ABS_PREPARED_JOB');
-
-const pack=JSON.parse(fs.readFileSync(path.join(root,'curriculum.json'),'utf8'));
-const tasks=rest.length?selectTasks(pack,rest[1]):pack.tasks;
-check(!fs.existsSync(output),'Evidence/output already exists; preserve it, do not retry blindly.');
-const receipt=mode==='verify'?readPreparedJob(prepared):undefined;
-fs.mkdirSync(output,{mode:0o700});
-const sha=b=>createHash('sha256').update(b).digest('hex');
-const copy=(from,to)=>{
+function copyExercise(from,to) {
  fs.mkdirSync(to,{mode:0o755});
  for(const e of fs.readdirSync(from,{withFileTypes:true})){
   check(!e.isSymbolicLink()&&!['.paircoach','target','references'].includes(e.name),'Unsafe exercise');
   const a=path.join(from,e.name),b=path.join(to,e.name);
-  if(e.isDirectory())copy(a,b);else fs.writeFileSync(b,fs.readFileSync(a),{mode:0o644,flag:'wx'});
+  if(e.isDirectory())copyExercise(a,b);else fs.writeFileSync(b,fs.readFileSync(a),{mode:0o644,flag:'wx'});
  }
-};
-if(mode==='stage'){
+}
+
+function stageExercises(tasks,output) {
  for(const task of tasks){
-  const to=path.join(output,task.id);copy(path.join(root,task.exercisePath),to);
+  const to=path.join(output,task.id);copyExercise(path.join(root,task.exercisePath),to);
   fs.mkdirSync(path.join(to,'.paircoach'),{mode:0o700});
   fs.copyFileSync(path.join(to,'settings.v2.json'),path.join(to,'.paircoach/settings.json'),fs.constants.COPYFILE_EXCL);
  }
  console.log(JSON.stringify({project:path.join(output,tasks[0].id),profile:'java-maven-21',tasks:tasks.map(t=>t.id)}));
-} else {
+}
+
+function verifyExercises({pack,tasks,output,prepared,receipt}) {
  const deadline=Date.now()+275000,results=[];
  let active=null,cleaning=false;
  const cleanup=()=>{
@@ -96,10 +88,10 @@ if(mode==='stage'){
   for(const variant of ['starter','reference']){
    const name=task.id+'-'+variant,dir=path.join(output,name);fs.mkdirSync(dir,{mode:0o755});
    const input=path.join(dir,'input'),build=path.join(dir,'build'),artifacts=path.join(dir,'artifacts');
-   copy(path.join(root,task.exercisePath),input);
+   copyExercise(path.join(root,task.exercisePath),input);
    if(variant==='reference')fs.writeFileSync(path.join(input,'src/main/java/demo/ApiApplication.java'),fs.readFileSync(path.join(root,'references',task.id,'ApiApplication.java')));
    check(sha(testSource)===sha(fs.readFileSync(path.join(input,'src/test/java/demo/ApiContractTest.java'))),'Changed test oracle');
-   copy(input,build);fs.chmodSync(build,0o777);fs.mkdirSync(artifacts,{mode:0o777});fs.chmodSync(artifacts,0o777);
+   copyExercise(input,build);fs.chmodSync(build,0o777);fs.mkdirSync(artifacts,{mode:0o777});fs.chmodSync(artifacts,0o777);
    const runId=randomUUID(),label='learning-'+runId;
    const taskSpec=JSON.parse(fs.readFileSync(path.join(input,'settings.v2.json'),'utf8')).runProfiles.find(p=>p.kind==='RUN_TESTS').task;
    const spec=encodeSpec({schemaVersion:1,family:'java-maven',release:21,preview:false,runId,manifestSha256:sha(testSource),mode:'RUN_TESTS',task:taskSpec,cache:'/cache/0'});
@@ -130,5 +122,18 @@ if(mode==='stage'){
  console.log(JSON.stringify({MATERIAL:results.length+'/'+tasks.length,packTaskCount:pack.tasks.length,results:path.join(output,'results.json')}));
 }
 
+export function main(args=process.argv.slice(2)) {
+ const [mode,output,...rest]=args;
+ const prepared=mode==='verify'?rest.shift():undefined;
+ check(rest.length===0&&mode==='stage'||rest.length===2&&rest[0]==='--ids','Use stage ABS_NEW [--ids ID,...] or verify ABS_NEW ABS_PREPARED_JOB --ids ID,...');
+ check(['stage','verify'].includes(mode)&&output&&path.isAbsolute(output),'Use stage ABS_NEW or verify ABS_NEW ABS_PREPARED_JOB');
+
+ const pack=JSON.parse(fs.readFileSync(path.join(root,'curriculum.json'),'utf8'));
+ const tasks=rest.length?selectTasks(pack,rest[1]):pack.tasks;
+ check(!fs.existsSync(output),'Evidence/output already exists; preserve it, do not retry blindly.');
+ const receipt=mode==='verify'?readPreparedJob(prepared):undefined;
+ fs.mkdirSync(output,{mode:0o700});
+ if(mode==='stage')stageExercises(tasks,output);
+ else verifyExercises({pack,tasks,output,prepared,receipt});
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))main();
