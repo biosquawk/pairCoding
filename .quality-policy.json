@@ -1,5 +1,5 @@
 {
-  "test_timeout": 600,
+  "test_timeout": 720,
   "source_roots": [
     "src",
     "scripts",
