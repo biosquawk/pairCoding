@@ -1582,13 +1582,21 @@ export class LiveBackend {
     const projectId = this.project?.projectId, sessionId = this.session?.sessionId, selection = this.selectionRequest;
     const current = () => !this.stopped && projectId === this.project?.projectId && sessionId === this.session?.sessionId;
     try {
-      await this.flushAll();
+      await this.flushAll(current);
       if (!current()) return;
       const project = await this.http<ProjectSnapshot>('/api/file', 'POST', this.commandBody({ operation, path, newPath, content, baseVersion: operation === 'CREATE' ? null : this.documents.get(path)?.version ?? this.project?.files.find(f => f.path === path)?.version, controlEpoch: this.session?.controlEpoch }));
       if (!current()) return;
-      this.wiring.fileOperation(operation,path,newPath ?? undefined);
-      this.documents.delete(path); this.projectState(project); this.publish();
-      if (operation !== 'DELETE' && selection === this.selectionRequest) await this.selectFile(newPath ?? path);
+      if (project.projectId !== projectId || project.sessionId !== sessionId)
+        throw new Error('Odpowiedź operacji na pliku dotyczy innej sesji.');
+      if (project.workspaceVersion >= this.state.workspaceVersion) {
+        this.wiring.fileOperation(operation, path, newPath ?? undefined);
+        this.documents.delete(path);
+        this.projectState(project);
+        this.publish();
+      }
+      const target = newPath ?? path;
+      if (operation !== 'DELETE' && selection === this.selectionRequest &&
+        this.project?.files.some(file => file.path === target && file.kind === 'FILE')) await this.selectFile(target);
     } catch (error) { if (current()) this.fail(error); }
   }
   async startTimer() {

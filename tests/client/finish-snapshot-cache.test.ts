@@ -320,6 +320,25 @@ test('REAL delayed workspace Save keeps the newer coach model selection', { time
   assert.equal(f.client.getState().coachModelTier, 'luna');
 });
 
+test('REAL delayed file creation keeps the newer workspace and its file selection', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  const held = f.hold('/api/file');
+  const older = f.client.mutateFile('CREATE', 'first-new.txt', null, 'first\n');
+  await held.arrived.promise;
+  assert.equal(f.posts().at(-1)?.status, 200);
+  await f.client.mutateFile('CREATE', 'second-new.txt', null, 'second\n');
+  await until(() => f.client.getState().activePath === 'second-new.txt', 'newer file selected');
+  const version = f.client.getState().workspaceVersion;
+  held.release.resolve();
+  await older;
+  assert.equal(f.client.getState().workspaceVersion, version);
+  assert.equal(f.client.getState().activePath, 'second-new.txt');
+  for (const [file, content] of [['first-new.txt', 'first\n'], ['second-new.txt', 'second\n']]) {
+    assert.ok(f.client.getState().files.some(item => item.path === file), file);
+    assert.equal(fs.readFileSync(path.join(f.root, file), 'utf8'), content);
+  }
+});
+
 for (const dropOld of [false, true]) {
   test(`REAL close guard: delayed ${dropOld ? 'error' : 'success'} publishes nothing after disposal`, async t => {
     const f = await fixture(t), old = f.hold('/api/snapshots', dropOld), oldRead = f.client.refreshSnapshots(); await old.arrived.promise;
