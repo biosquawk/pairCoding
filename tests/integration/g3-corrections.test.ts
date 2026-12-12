@@ -10,15 +10,18 @@ import {WorkspaceService} from '../../src/server/WorkspaceService';
 import {SessionController} from '../../src/server/SessionController';
 import {ReportService} from '../../src/server/ReportService';
 import type {CoachContext} from '../../src/server/coach/context';
-import {Peer, workspaceFiles, settings, id} from '../qa/helpers';
+import {Peer, workspaceFiles, fixtureRuntimeArguments, settings, id} from '../qa/helpers';
 import {httpRunFixture} from '../backend-cutover/http-run-report-fixture';
 
 async function fixture(t:TestContext,options:Partial<ServerOptions>={}) {
   const dirs=await workspaceFiles(t,{'main.py':'ORIGINAL\n'}),token='corrective-'+id();
-  const app=createPairCoachServer({rootPath:dirs.rootPath,token,port:0,enableExecution:true,...options});
+  const app=createPairCoachServer({rootPath:dirs.rootPath,token,port:0,enableExecution:true,
+    runtimeArguments:await fixtureRuntimeArguments(dirs.base),runtimeEnvironment:{},...options});
   const port=await app.listen(),baseURL=`http://127.0.0.1:${port}`,clientId=id(),sessionId=app.session.state.sessionId;
   const peers=new Set<{close():void}>();
   t.after(async()=>{for(const p of peers)p.close();try{await app.close();}finally{await dirs.cleanup();}});
+  const {layout}=JSON.parse(fs.readFileSync(path.join(app.workspace.dataDir,'runtime-execution-layout.json'),'utf8'));
+  assert.equal(path.dirname(layout.stateDirectory),path.join(dirs.base,'.paircoach-runtime','projects'));
   async function http(method:string,url:string,body?:unknown) {
     const r=await fetch(baseURL+url,{method,headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(5000)});
     return {status:r.status,body:await r.json()};
