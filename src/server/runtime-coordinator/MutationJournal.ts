@@ -218,6 +218,21 @@ export class DurableMutationJournal {
       this.existing(this.key(record.identity), record.identity)!.outcome.state === 'UNKNOWN');
   }
 
+  /** Startup after execution recovery. This protocol requires the durable stage
+   * before dispatch, so an exclusive owner can settle a reservation with no stage. */
+  recoverUnstagedRuns(projectId: string): Promise<void> {
+    return this.serial.run(() => {
+      this.assertOwner();
+      if (this.activeEffects) fail('MUTATION_IN_FLIGHT', 'Wait for admitted effects before startup recovery.');
+      for (const [key, cached] of this.records) {
+        if (cached.identity.projectId !== projectId || cached.runProtocol !== RUN_PROTOCOL ||
+            cached.runStage || cached.outcome.state !== 'UNKNOWN') continue;
+        const record = this.existing(key, cached.identity)!;
+        this.settle(key, { ...record, outcome: { state: 'DEFINITIVELY_ABORTED', result: null } });
+      }
+    });
+  }
+
   /** Exact inventory for startup join; never a synthesized plan/current configuration lookup. */
   runAdmissions(): { identity: MutationIdentity; stage: RunAdmissionStage; dispatch?: RunEffectDispatch }[] {
     this.assertOwner();

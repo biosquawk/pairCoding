@@ -67,6 +67,7 @@ test('RUN live FIFO capture cannot be aborted; caller mutation and Veto never ad
   const pending=f.mutations.execute(request);
   // Reservation is serialized before recovery; it must not return a premature definitive abort.
   assert.deepEqual(await f.mutations.recover(original),unknown);
+  await assert.rejects(f.journal.recoverUnstagedRuns(f.core.workspace.projectId),{code:'MUTATION_IN_FLIGHT'});
   await assert.rejects(f.journal.execute({...f.identity(original),requestId:'new'},async()=>committed('no')),{code:'MUTATION_PENDING'});
   request.configurationGeneration='caller-mutated';request.mode='RUN_TESTS';
   f.core.session.veto();release();await blocked;
@@ -79,6 +80,8 @@ test('RUN fsynced acceptance then interrupted callback remains original accepted
   assert.deepEqual(await f.mutations.execute(request),unknown);
   assert.equal(f.fake.calls.some(a=>a[0]==='create'),false);
   const original=f.journal.runAdmissions()[0].stage.result;
+  await f.journal.recoverUnstagedRuns(f.core.workspace.projectId);
+  assert.deepEqual(await f.journal.reconcile(f.identity(request)),unknown);
   assert.deepEqual(await f.mutations.recover(request),committed(original));await f.reopen();
   assert.deepEqual(await f.mutations.execute(request),committed(original));
 });
@@ -90,6 +93,7 @@ test('RUN absent tombstone, changed immutable request and unrelated generic UNKN
   const other={...request,requestId:'unrelated-generic'};
   await f.journal.execute(f.identity(other),async()=>{throw Error('generic unknown effect');});
   assert.deepEqual(await f.mutations.recover(other),unknown);await f.reopen();
+  await f.journal.recoverUnstagedRuns(f.core.workspace.projectId);
   assert.deepEqual(await f.mutations.recover(other),unknown);
 });
 for(const boundary of ['RESERVED','ACCEPTED','STARTED'] as const)test('RUN actual SIGKILL '+boundary+' preserves protocol/original plan with zero replay',async t=>{

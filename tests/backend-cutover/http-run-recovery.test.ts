@@ -41,11 +41,14 @@ async function crashed(t:any,boundary:string) {
   const p=(await f.http(ready.port,'GET','/api/project')).body;await f.connect(ready.port,p.sessionId);
   const request=f.runRequest(p,'RUN_MAIN');
   let accepted:any, pending:Promise<any>|undefined;
-  if(boundary==='ADMITTED') {
+  if(boundary==='RESERVED'||boundary==='ADMITTED') {
     pending=f.http(ready.port,'POST','/api/run',request).catch(()=>null);await until(()=>fs.existsSync(marker));
     const mutations=fs.readdirSync(path.join(f.project,'.paircoach','runtime-mutations')).filter(n=>n.endsWith('.json'));
     const stored=JSON.parse(fs.readFileSync(path.join(f.project,'.paircoach','runtime-mutations',mutations[0]),'utf8'));
-    accepted=stored.body.runStage.result;
+    assert.deepEqual(stored.body.identity.payload,request);
+    accepted=stored.body.runStage?.result;
+    if(boundary==='RESERVED')assert.equal(accepted,undefined);
+    else assert.equal(accepted.status,'QUEUED');
   } else {
     const response=await f.http(ready.port,'POST','/api/run',request);assert.equal(response.status,202,JSON.stringify(response));accepted=response.body;
     if(boundary!=='RUNNING') {
@@ -58,6 +61,28 @@ async function crashed(t:any,boundary:string) {
   const before=fs.existsSync(daemonFile)?JSON.parse(fs.readFileSync(daemonFile,'utf8')).calls:[];
   return {...f,oldProject:p,request,accepted,before};
 }
+
+test('startup settles a reservation interrupted before acceptance and permits a fresh Run',async t=>{
+  const f=await crashed(t,'RESERVED');
+  const app=f.app(),port=await app.listen(),p=(await f.http(port,'GET','/api/project')).body;
+  assert.notEqual(p.sessionId,f.oldProject.sessionId);
+  const connection=await f.connect(port,p.sessionId);
+  assert.equal(connection.bundle.lastRun,null);
+  assert.equal(f.fake.calls.filter(args=>['create','start'].includes(args[0])).length,0);
+
+  const accepted=await f.http(port,'POST','/api/run',f.runRequest(p,'RUN_MAIN'));
+  assert.equal(accepted.status,202,JSON.stringify(accepted));
+  assert.ok(validateRunV2(accepted.body));
+  const stopped=await f.http(port,'POST','/api/run/'+accepted.body.runId+'/stop',command(p));
+  assert.equal(stopped.status,202,JSON.stringify(stopped));
+  assert.equal(f.fake.calls.filter(args=>args[0]==='create').length,1);
+
+  const reconcile=await f.http(port,'POST','/api/runtime/mutation/reconcile',{mutation:{projectId:p.projectId,kind:'RUN',request:f.request}});
+  assert.equal(reconcile.status,200,JSON.stringify(reconcile));
+  assert.ok(validateMutationOutcomeV2(reconcile.body));
+  assert.equal(reconcile.body.state,'DEFINITIVELY_ABORTED');
+  assert.equal(reconcile.body.result,null);
+});
 
 test('UNIT SIGKILL RUNNING -> original executor recovered with broken current config/no prepare -> exact Stop/collection/receipt/removal; old session never leaks into new report',async t=>{
   const f=await crashed(t,'RUNNING'),runId=f.accepted.runId,journal=path.join(f.state,'journal',runId+'.json'),before=fs.readFileSync(journal);

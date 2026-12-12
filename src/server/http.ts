@@ -625,6 +625,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             (identity,stage)=>mutations!.revokeRunDispatch(identity,stage));
           // Publish only original acceptance recovery, never a new start/current result.
           for(const a of admissions)await runs.recover(a.identity.payload as RunRequestV2);
+          await mutations.recoverUnstagedRuns(boundWorkspace.projectId);
         } catch(error) {runtimeError=error;}
       }
       if(options.executionFactory) { boundExecution=options.executionFactory(boundContext); boundReports=boundExecution.reports; }

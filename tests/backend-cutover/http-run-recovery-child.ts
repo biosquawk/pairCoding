@@ -6,9 +6,13 @@ import { DurableMutationJournal } from '../../src/server/runtime-coordinator/Mut
 import { DurableRunJournal } from '../../src/server/execution/DurableRunJournal';
 const {project,config,prepared,token,boundary,marker,daemonFile}=JSON.parse(process.env.RUN_RECOVERY_CHILD!);
 const pause=()=>{fs.writeFileSync(marker,boundary);process.kill(process.pid,'SIGSTOP');};
-if(boundary==='ADMITTED') {
+if(boundary==='RESERVED'||boundary==='ADMITTED') {
   const original=DurableMutationJournal.prototype.stageRun;
-  DurableMutationJournal.prototype.stageRun=function(...args){original.apply(this,args);pause();};
+  DurableMutationJournal.prototype.stageRun=function(...args){
+    if(boundary==='RESERVED')pause();
+    original.apply(this,args);
+    if(boundary==='ADMITTED')pause();
+  };
 }
 if(['COLLECTED','TERMINAL','REMOVED'].includes(boundary)) {
   const original=DurableRunJournal.prototype.update;
