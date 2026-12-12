@@ -1843,6 +1843,42 @@ export class LiveBackend {
       return result;
     } finally {this.projectCommandPending=false;}
   }
+
+  private async confirmExerciseOpen(project: ProjectSnapshot, durableProjectId: string): Promise<boolean> {
+    if (this.stopped) return false;
+    const priorExercise = this.state.durableProject?.exercisePath;
+    const priorProjectId = this.project?.projectId, priorSessionId = this.session?.sessionId;
+    const current = () => !this.stopped && this.state.durableProject?.id === durableProjectId &&
+      this.state.durableProject.exercisePath === priorExercise && this.project?.projectId === priorProjectId &&
+      this.session?.sessionId === priorSessionId;
+    let metadata: DurableProjectState;
+    try {
+      metadata = await this.http<DurableProjectState>('/api/durable-project');
+      if (!validateDurableProjectState(metadata)) throw Error('Invalid durable project state.');
+    } catch (error) {
+      if (!current()) return false;
+      throw error;
+    }
+    if (this.stopped) return false;
+    const confirmed = metadata.durableProject?.id === durableProjectId && metadata.durableProject.exercisePath === project.rootPath;
+    if (!current()) {
+      // Reconnect may already have adopted this exact exercise or a different one.
+      return confirmed && this.state.durableProject?.id === durableProjectId &&
+        this.state.durableProject.exercisePath === project.rootPath && this.project?.projectId === project.projectId &&
+        this.session?.sessionId === project.sessionId;
+    }
+    if (!confirmed) {
+      this.reconnect();
+      throw Error('PROJECT_STATE_CHANGED: Ćwiczenie zmieniło się przed potwierdzeniem otwarcia.');
+    }
+    this.acceptDurableState(metadata);
+    this.invalidateEditorView();
+    this.selectedView = null; this.selectionRequest++;
+    this.generation++; this.lastSeq = 0; this.documents.clear(); this.loadErrors.clear(); this.state.fileConflict = null; this.state.activePath = '';
+    this.projectState(project); this.reconnect();
+    return true;
+  }
+
   async openProject(rootPath: string) {
     if(this.openingProject){this.fail(Error('Trwa otwieranie folderu. Poczekaj na wynik.'));return false;}
     this.openingProject=true;
@@ -1858,18 +1894,8 @@ export class LiveBackend {
       // The server owns stored settings and defaults for newly opened exercises.
       const settings: SettingsV2 = { schemaVersion:2, taskFilePath: 'challenge.md', taskMode: 'IMPLEMENTATION', reviewNotesPath: 'review.md', aiConsent: true, contextPatterns: [...DEFAULT_EXERCISE_CONTEXT_PATTERNS], runProfiles: [] };
       const project = await this.http<ProjectSnapshot>('/api/project/open', 'POST', { requestId: id(), clientId: this.clientId, rootPath, settings });
-      const metadata = await this.http<DurableProjectState>('/api/durable-project');
-      if (this.stopped) return false;
-      if (metadata.durableProject?.id !== durableProjectId || metadata.durableProject.exercisePath !== project.rootPath) {
-        this.reconnect();
-        throw Error('PROJECT_STATE_CHANGED: Ćwiczenie zmieniło się przed potwierdzeniem otwarcia.');
-      }
-      this.acceptDurableState(metadata);
-      this.invalidateEditorView();
-      this.selectedView = null; this.selectionRequest++;
-      this.generation++; this.lastSeq = 0; this.documents.clear(); this.loadErrors.clear(); this.state.fileConflict = null; this.state.activePath = '';
-      this.projectState(project); this.reconnect(); return true;
-    } catch (error) { this.fail(error); return false; }
+      return await this.confirmExerciseOpen(project, durableProjectId);
+    } catch (error) { if (!this.stopped) this.fail(error); return false; }
     finally {this.openingProject=false;}
   }
   async mutateFile(operation: 'CREATE' | 'RENAME' | 'DELETE', path: string, newPath: string | null = null, content: string | null = null) {

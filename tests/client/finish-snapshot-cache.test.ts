@@ -333,6 +333,32 @@ test('REAL delayed Open cannot publish an exercise replaced before its readback'
   assert.deepEqual(stale, []);
 });
 
+for (const drop of [false, true]) test(`REAL late exercise confirmation ${drop ? 'failure' : 'read'} preserves the exercise already synchronized`, { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const latest = path.join(path.dirname(f.root), 'latest');
+  fs.mkdirSync(latest);
+  fs.writeFileSync(path.join(latest, 'challenge.md'), '# Latest exercise\n');
+  const held = f.hold('/api/durable-project', drop);
+  const firstRequest = f.requests.length;
+
+  const opening = f.client.openProject(f.other);
+  await Promise.race([held.arrived.promise, opening]);
+  const readback = f.requests.slice(firstRequest).find(request => request.path === '/api/durable-project' && !request.done);
+  assert.equal(readback?.value.durableProject.exercisePath, f.other);
+  await f.openOnServer(latest);
+  await until(() => !f.client.getState().isOffline && f.client.getState().scenario.title === latest, 'newer exercise synchronized');
+  const stale: string[] = [];
+  t.after(f.client.subscribe('state', state => { if (state.scenario.title === f.other) stale.push(state.scenario.title); }));
+
+  held.release.resolve();
+  const result = await opening;
+  assert.equal(f.client.getState().scenario.title, latest);
+  assert.equal(f.client.getState().durableProject?.exercisePath, latest);
+  assert.equal(f.client.getState().connectionError, null);
+  assert.deepEqual(stale, []);
+  assert.equal(result, false);
+});
+
 test('REAL delayed Start cannot restore the clock of the previous exercise', { timeout: 15000 }, async t => {
   const f = await fixture(t, true);
   const held = f.hold('/api/session/start');
