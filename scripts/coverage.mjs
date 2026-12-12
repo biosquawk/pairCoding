@@ -8,6 +8,10 @@ import { boundedSelection, sourceInventory, assertLcovInventory } from './covera
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const report = value => console.log(JSON.stringify(value));
+// Leave time after both test lanes for c8 to write and validate the reports
+// before Quality Guard's 300-second timeout for the whole command.
+const boundedTestMs = 260_000;
+const boundedCoverageMs = 290_000;
 
 // Inspect only membership of our owned group/PID; never signal unrelated processes.
 function ownedProcessRunning(pid, inheritGroup) {
@@ -188,7 +192,7 @@ export async function runCoverageGroups(root, groups) {
   const reports = path.join(stage, 'paircoach-coverage', 'surefire-reports');
   try {
     fs.mkdirSync(reports, { recursive: true });
-    const deadline = Date.now() + 180_000;
+    const deadline = Date.now() + boundedTestMs;
     const failures = [], incomplete = [];
     // Keep the original command line, test file order, stdout and process status.
     const originalNodeOptions = process.env.NODE_OPTIONS;
@@ -239,7 +243,7 @@ async function coverage() {
   let failure;
   try {
     await runBounded(process.execPath, [path.join(root, 'node_modules/c8/bin/c8.js'), '--config', '.c8rc.json',
-      process.execPath, 'scripts/coverage.mjs', '--tests'], { timeout: 240_000, env: { ...process.env, PAIRCOACH_COVERAGE_OWNED_GROUP: '1' } });
+      process.execPath, 'scripts/coverage.mjs', '--tests'], { timeout: boundedCoverageMs, env: { ...process.env, PAIRCOACH_COVERAGE_OWNED_GROUP: '1' } });
   } catch (error) { failure = error; }
   const lcov = fs.readFileSync(path.join(root, 'coverage/lcov.info'), 'utf8');
   const match = assertLcovInventory(lcov, inventory, root);
