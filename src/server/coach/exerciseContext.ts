@@ -7,6 +7,7 @@ import { projectSprintContext } from '../sprint/sprintFacts';
 type Document = CoachContext['documents'][number];
 const recentChatTextBudget = 1024;
 const workspaceInventoryBudget = 4096;
+export const freshTurnsAfterCacheMiss = 4;
 
 export interface ExerciseContext {
   sent: Map<string, Document>;
@@ -23,6 +24,7 @@ export interface ExerciseCheckpoint {
   observed: Document[];
   runId: string | null;
   projectFingerprint?: string;
+  freshTurnsRemaining?: number;
 }
 
 export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckpoint {
@@ -35,6 +37,7 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
     entries.reduce((bytes, doc) => bytes + Buffer.byteLength(doc.content), 0) <= 262144;
   return typeof c.id === 'string' && /^[a-f0-9-]{36}$/i.test(c.id) && validNumber(c.turns) &&
     validNumber(c.inputTokens) && (c.runId === null || typeof c.runId === 'string') && documents(c.sent) && documents(c.observed) &&
+    (c.freshTurnsRemaining === undefined || validNumber(c.freshTurnsRemaining) && c.freshTurnsRemaining <= freshTurnsAfterCacheMiss) &&
     (c.projectFingerprint === undefined || typeof c.projectFingerprint === 'string' && /^[a-f0-9]{64}$/.test(c.projectFingerprint));
 }
 

@@ -216,6 +216,44 @@ test('a saved exercise resumes without resending project memory already received
   assert.deepEqual(JSON.parse((await f.read()).input).durableProject.notes, project.coachContext().notes);
 });
 
+test('a measured resume with no cached tokens prefers fresh turns across a project reopen and then tries again', async t => {
+  const f = await fake(t, `
+    ${nativeUsageFixture}
+    const resume=argv.indexOf('resume');
+    let cached=0;
+    if(resume!==-1){
+      const later=fs.existsSync(record+'.resumed');
+      fs.writeFileSync(record+'.resumed','1');
+      cached=later?80:0;
+    }
+    const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];
+    emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
+      decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:''
+    })}});
+    recordUsage(id,{input_tokens:100,cached_input_tokens:cached,output_tokens:5});
+  `);
+  let project = DurableProjectStore.create(f.base, 'Reuse after cache miss');
+  f.closeBeforeCleanup(async () => project.close());
+  project.recordExercise(f.rootPath);
+  const ask = async (includeMemory = true) => {
+    const provider = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000,
+      undefined, undefined, scope => project.nativeSession(scope));
+    const request = includeMemory ? { ...context, durableProject: project.coachContext() } : context;
+    assert.deepEqual(await provider.decide(request, new AbortController().signal), { kind: 'REPLY', text: 'Exercise response.' });
+    return (await f.read()).argv.includes('resume');
+  };
+  assert.equal(await ask(), false);
+  assert.equal(await ask(), true);
+  const projectFile = project.projectFile;
+  project.close();
+  project = DurableProjectStore.open(projectFile);
+  for (let turn = 0; turn < 4; turn++) assert.equal(await ask(), false);
+  assert.equal(await ask(), true, 'a successful cache hit can permit reuse again');
+  assert.equal(await ask(false), true, 'reuse survives a positive cache measurement without project memory');
+  assert.equal(JSON.parse((await f.read()).input).durableProject, null);
+});
+
 test('a stale managed credential is refreshed regardless of mtime and one auth retry is allowed', async t => {
   const f = await fake(t, `
     const target=require('node:path').join(process.env.CODEX_HOME,'auth.json');

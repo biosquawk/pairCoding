@@ -14,7 +14,7 @@ import {coachFailureCodes, type CoachFailure, type CoachFailureCode} from '../..
 import type {CoachModelTier} from '../../shared/coachModel';
 import { isNativeThreadId, nativeUsage, locateRollout, readTurnUsage, turnUsageOffset, type NativeUsage } from './CodexUsage';
 import { journalCodexCall } from './CodexCallJournal';
-import { exerciseTurn, type ExerciseCheckpoint, type ExerciseContext } from './exerciseContext';
+import { exerciseTurn, freshTurnsAfterCacheMiss, type ExerciseCheckpoint, type ExerciseContext } from './exerciseContext';
 import {COACH_DECISION_SCHEMA, codexDecisionContract} from './schema';
 import {APPLICATION_TURN_POLICY,COACH_SYSTEM_PROMPT,COACH_CONVERSATION_RULES,DURABLE_COACH_RULES,coachLocaleInstruction,coachTurnRules,SPRINT_COACH_RULES} from './prompt';
 import {loadCharacter,type CharacterPackage} from './character';
@@ -75,14 +75,15 @@ export class CodexFailure extends Error {
   }
 }
 
-type ExerciseThread = { id?: string; context?: ExerciseContext; turns: number; inputTokens: number };
+type ExerciseThread = { id?: string; context?: ExerciseContext; turns: number; inputTokens: number; freshTurnsRemaining?: number };
 const exerciseInputBudget = 28_000;
 
 function canResume(thread: ExerciseThread): boolean {
   // Resume resends the native history. Leave room for another turn at the
   // observed average before choosing to carry that history forward.
   const nextTurn = Math.ceil(thread.inputTokens / Math.max(1, thread.turns));
-  return thread.inputTokens > 0 && thread.turns < 15 && thread.inputTokens + nextTurn <= exerciseInputBudget;
+  return !thread.freshTurnsRemaining && thread.inputTokens > 0 && thread.turns < 15 &&
+    thread.inputTokens + nextTurn <= exerciseInputBudget;
 }
 
 function configuredExecutable(): string {
@@ -135,11 +136,12 @@ export class CodexCoachProvider implements CoachProvider {
     const native = this.nativeSessions?.(this.exerciseScope);
     const saved = this.exerciseThread ? undefined : native?.restoreExercise?.();
     const previous = this.exerciseThread ?? (saved && { id: saved.id, turns: saved.turns, inputTokens: saved.inputTokens,
+      freshTurnsRemaining: saved.freshTurnsRemaining,
       context: { runId: saved.runId, projectFingerprint: saved.projectFingerprint,
         sent: new Map(saved.sent.map(document => [document.path, document])),
         observed: new Map(saved.observed.map(document => [document.path, document])) } });
     let thread = previous && canResume(previous)
-      ? previous : { turns: 0, inputTokens: 0 };
+      ? previous : { turns: 0, inputTokens: 0, freshTurnsRemaining: Math.max(0, (previous?.freshTurnsRemaining ?? 0) - 1) };
     let generation = this.exerciseGeneration;
     const editor = !!context.editorRequest;
     const contract = codexDecisionContract(context);
@@ -157,6 +159,7 @@ export class CodexCoachProvider implements CoachProvider {
     try {
       let retriedAuth = false, retriedResume = false;
       for (;;) {
+        const resuming = !!thread.id;
         const turn = exerciseTurn(context, thread.context);
         try {
           return await this.invoke(JSON.stringify({ ...turn.input, applicationTurnRules }), schema, instruction, wrapper => {
@@ -167,20 +170,25 @@ export class CodexCoachProvider implements CoachProvider {
             const decision = contract.parse(wrapper.decision);
             if (context.trigger?.reason === 'CHAT' && decision.kind === 'SILENT') throw Error();
             return decision;
-          }, signal, native, editor ? 'EDITOR' : 'COACH', coachTokenReason(context), undefined, thread, (inputTokens) => {
+          }, signal, native, editor ? 'EDITOR' : 'COACH', coachTokenReason(context), undefined, thread, (usage) => {
             if (generation !== this.exerciseGeneration) return;
-            if (inputTokens === undefined) {
+            if (!usage) {
               // An unmeasured turn cannot support an estimate of the next resume.
               this.exerciseThread = undefined;
               native?.resetExercise?.();
               return;
             }
-            thread.inputTokens += inputTokens;
+            // An uncached resume pays for inherited history. Use fresh turns for
+            // a short window, then sample reuse again as provider cache state changes.
+            if (resuming && usage.cachedInputTokens === 0) thread.freshTurnsRemaining = freshTurnsAfterCacheMiss;
+            thread.inputTokens += usage.inputTokens;
             thread.context = turn.state;
             thread.turns++;
             this.exerciseThread = thread;
             if (thread.id) native?.checkpointExercise?.({ id: thread.id, turns: thread.turns, inputTokens: thread.inputTokens,
-              runId: turn.state.runId, projectFingerprint: turn.state.projectFingerprint,
+              runId: turn.state.runId,
+              ...(turn.state.projectFingerprint !== undefined && { projectFingerprint: turn.state.projectFingerprint }),
+              ...(thread.freshTurnsRemaining && { freshTurnsRemaining: thread.freshTurnsRemaining }),
               sent: [...turn.state.sent.values()], observed: [...turn.state.observed.values()] });
           }, routeCodex(this.configuration,context));
         } catch (error) {
@@ -230,7 +238,7 @@ export class CodexCoachProvider implements CoachProvider {
   }
   private async invoke(input: string, schema: unknown, instruction: string, parse: (wrapper:any)=>unknown, signal: AbortSignal,
     native: NativeCoachSession | undefined, purpose: 'COACH' | 'EDITOR' | 'REPORT', reason: TokenUsageReason, measurementId?: string,
-    thread?: ExerciseThread, checkpoint?: (inputTokens: number | undefined) => void, route = this.configuration): Promise<unknown> {
+    thread?: ExerciseThread, checkpoint?: (usage: NativeUsage | undefined) => void, route = this.configuration): Promise<unknown> {
     signal.throwIfAborted();
     if(!this.validExecutablePath())
       throw new CodexFailure('COACH_CODEX_ABSOLUTE_EXE_REQUIRED');
@@ -406,7 +414,7 @@ export class CodexCoachProvider implements CoachProvider {
             } else if (completed) recordUsage?.complete();
             if (thread && threadId && completed && !failure && code === 0 && !exitSignal && answers === 1 && !answerInvalid && !signal.aborted) {
               thread.id = threadId;
-              checkpoint?.(measured?.inputTokens);
+              checkpoint?.(measured);
             }
           } catch {
             failure ??= 'COACH_CODEX_AUDIT_FAILED';
