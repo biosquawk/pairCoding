@@ -89,17 +89,25 @@ export function snapshotAllowed(relative: string): boolean {
     /(?:^|[._-])credentials?(?:[._-]|$)/.test(part));
 }
 
-type SnapshotEntry = { path: string; hash: string | null; mode: number | null; size: number };
+export type SnapshotImage = { hash: string; mode: number; size: number };
+type SnapshotEntry = ({ path: string } & SnapshotImage) | { path: string; hash: null; mode: null; size: 0 };
+
+export function isSnapshotImage(value: unknown): value is SnapshotImage {
+  if (!value || typeof value !== 'object') return false;
+  const { hash, mode, size } = value as SnapshotImage;
+  return typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash) &&
+    Number.isInteger(mode) && mode >= 0 && mode <= 0o777 &&
+    Number.isInteger(size) && size >= 0 && size <= SNAPSHOT_MAX_BYTES;
+}
 
 function readSnapshotEntry(directory: string, index: number, entry: SnapshotEntry, expectedPath: string): FrozenFile {
   if (entry?.path !== expectedPath) throw snapshotFailure('Snapshot paths mismatch.');
-  const { path: file, hash, mode, size } = entry;
-  if (hash === null && mode === null && size === 0) return { path: file, rawBase64: null, mode: null };
-  if (!/^[a-f0-9]{64}$/.test(hash ?? '') || !Number.isInteger(mode) || mode! < 0 || mode! > 0o777 ||
-      !Number.isInteger(size) || size < 0 || size > SNAPSHOT_MAX_BYTES) throw snapshotFailure('Invalid snapshot entry.');
+  if (entry.hash === null && entry.mode === null && entry.size === 0) return { path: expectedPath, rawBase64: null, mode: null };
+  if (!isSnapshotImage(entry)) throw snapshotFailure('Invalid snapshot entry.');
+  const { hash, mode, size } = entry;
   const bytes = privateRead(path.join(directory, `${index}.bin`), SNAPSHOT_MAX_BYTES);
   if (bytes.length !== size || sha256(bytes) !== hash) throw snapshotFailure('Snapshot bytes do not match their manifest.');
-  return { path: file, rawBase64: bytes.toString('base64'), mode };
+  return { path: expectedPath, rawBase64: bytes.toString('base64'), mode };
 }
 
 /** Signed manifests detect corruption/partial tampering; the local identity key is never sent over a transport. */
@@ -313,7 +321,7 @@ export class SnapshotStorage {
       const bytes = Buffer.from(f.rawBase64, 'base64');
       if (bytes.length > SNAPSHOT_MAX_BYTES) throw new AppError(413, 'FILE_TOO_LARGE', 'Snapshot file exceeds 1 MiB.');
       privateWrite(path.join(staging, `${i}.bin`), bytes);
-      entries.push({ path: f.path, mode: f.mode, hash: sha256(bytes), size: bytes.length });
+      entries.push({ path: f.path, mode: f.mode!, hash: sha256(bytes), size: bytes.length });
       yield;
     }
     this.writeSigned(path.join(staging, 'manifest.json'), { format: 1, binding: this.binding, snapshot, entries });

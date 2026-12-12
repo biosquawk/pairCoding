@@ -4,15 +4,34 @@ import { randomUUID } from 'node:crypto';
 import { drainSteps } from './SnapshotSteps';
 import { AppError } from './errors';
 import { atomicNoReplace, prepareAtomicNoReplace } from './AtomicNoReplace';
-import { SnapshotStorage, type FrozenFile, type Identity, identity, sameIdentity, validIdentity, privateDirectory,
+import { SnapshotStorage, type FrozenFile, type Identity, type SnapshotImage, isSnapshotImage, identity, sameIdentity, validIdentity, privateDirectory,
   privateRead, privateWrite, syncDirectory, sha256, missing, snapshotFailure, SNAPSHOT_MAX_BYTES } from './SnapshotStorage';
 
 export type RestoreBefore = FrozenFile & { identity: Identity | null; mtimeNs: string | null };
-type Image = { hash: string; mode: number; size: number };
-type Entry = { path: string; before: Image | null; after: Image | null; original: Identity | null;
+type Entry = { path: string; before: SnapshotImage | null; after: SnapshotImage | null; original: Identity | null;
   originalMtime: string | null; forward: Identity | null; rollback: Identity | null };
 type Intent = { format: number; id: string; binding: unknown; backupId: string; ownerPid: number; entries: Entry[] };
 const operationName = /^transaction-([0-9a-f-]{36})$/;
+
+function checkOwnership(identity: Identity | null, hasImage: boolean): void {
+  const valid = hasImage
+    ? identity && typeof identity.dev === 'string' && typeof identity.ino === 'string' && validIdentity(identity)
+    : identity === null;
+  if (!valid) throw snapshotFailure('Invalid journal ownership metadata.');
+}
+
+function checkJournalImage(file: string, image: SnapshotImage | null): void {
+  if (image === null) return;
+  if (!isSnapshotImage(image)) throw snapshotFailure('Invalid journal image.');
+  const raw = privateRead(file, SNAPSHOT_MAX_BYTES);
+  if (raw.length !== image.size || sha256(raw) !== image.hash) throw snapshotFailure('Journal image checksum mismatch.');
+}
+
+function checkBackupEntry(entry: Entry, backup: FrozenFile): void {
+  const hash = backup.rawBase64 === null ? null : sha256(Buffer.from(backup.rawBase64, 'base64'));
+  if (backup.path !== entry.path || backup.mode !== (entry.before?.mode ?? null) || hash !== (entry.before?.hash ?? null))
+    throw snapshotFailure('Before-image does not match durable backup.');
+}
 
 /** No forward replay. All captured entries are retained, even after a clean rollback/commit. */
 export class SnapshotJournal {
@@ -95,8 +114,10 @@ export class SnapshotJournal {
   private header(directory: string): Intent {
     privateDirectory(directory);
     const intent = this.store.readSigned<Intent>(path.join(directory, 'intent.json'));
+    if (intent?.format !== 1 || path.basename(directory) !== 'transaction-' + intent.id ||
+        !Number.isSafeInteger(intent.ownerPid) || intent.ownerPid <= 0 || !Array.isArray(intent.entries) || !intent.entries.length ||
+        intent.entries.some(entry => typeof entry?.path !== 'string')) throw snapshotFailure('Invalid journal intent.');
     this.store.assertBinding(intent.binding);
-    if (intent.format !== 1 || path.basename(directory) !== 'transaction-' + intent.id || !Number.isSafeInteger(intent.ownerPid) || intent.ownerPid <= 0 || !Array.isArray(intent.entries) || !intent.entries.length) throw snapshotFailure('Invalid journal intent.');
     this.store.paths(intent.entries.map(e => e.path), false, false);
     return intent;
   }
@@ -106,34 +127,28 @@ export class SnapshotJournal {
     // Backup is independently authenticated and is a complete before-image of this transaction.
     const backup = yield* this.store.readSteps(intent.backupId);
     if (backup.files.length !== intent.entries.length) throw snapshotFailure('Journal backup mismatch.');
-    for (const [i, e] of intent.entries.entries()) {
-      this.checkImages(directory, i, e);
-      if ((e.before === null) !== (e.original === null) || (e.before === null) !== (e.rollback === null) ||
-          (e.after === null) !== (e.forward === null) || (e.original && !validIdentity(e.original)) ||
-          (e.rollback && !validIdentity(e.rollback)) || (e.forward && !validIdentity(e.forward)) ||
-          (e.before && !/^\d+$/.test(e.originalMtime ?? ''))) throw snapshotFailure('Invalid journal ownership metadata.');
-      const b = backup.files[i];
-      if (b.path !== e.path || b.mode !== (e.before?.mode ?? null) ||
-          (b.rawBase64 === null ? e.before !== null : sha256(Buffer.from(b.rawBase64, 'base64')) !== e.before?.hash)) throw snapshotFailure('Before-image does not match durable backup.');
+    for (const [index, entry] of intent.entries.entries()) {
+      const hasBeforeImage = entry.before !== null;
+      checkOwnership(entry.original, hasBeforeImage);
+      checkOwnership(entry.rollback, hasBeforeImage);
+      checkOwnership(entry.forward, entry.after !== null);
+      if (hasBeforeImage && (typeof entry.originalMtime !== 'string' || !/^\d+$/.test(entry.originalMtime)))
+        throw snapshotFailure('Invalid journal ownership metadata.');
+      this.checkImages(directory, index, entry);
+      checkBackupEntry(entry, backup.files[index]);
       yield;
     }
     return intent;
   }
 
   private checkImages(directory: string, i: number, e: Entry): void {
-    const check = (image: Image | null, slot: string) => {
-      if (image === null) return;
-      if (!image || !/^[a-f0-9]{64}$/.test(image.hash) || !Number.isInteger(image.mode) || image.mode < 0 || image.mode > 0o777 ||
-          !Number.isInteger(image.size) || image.size < 0 || image.size > SNAPSHOT_MAX_BYTES) throw snapshotFailure('Invalid journal image.');
-      const raw = privateRead(path.join(directory, slot), SNAPSHOT_MAX_BYTES);
-      if (raw.length !== image.size || sha256(raw) !== image.hash) throw snapshotFailure('Journal image checksum mismatch.');
-    };
-    check(e.before, `${i}.before`); check(e.after, `${i}.after`);
+    checkJournalImage(path.join(directory, `${i}.before`), e.before);
+    checkJournalImage(path.join(directory, `${i}.after`), e.after);
   }
 
   private file(relative: string): string { this.store.assertBinding(this.store.binding); return this.safePath(relative, true); }
 
-  private matches(file: string, id: Identity | null, image: Image | null, links = 1, mtime?: string): boolean {
+  private matches(file: string, id: Identity | null, image: SnapshotImage | null, links = 1, mtime?: string): boolean {
     if (!id || !image) return false;
     const s = fs.lstatSync(file, { bigint: true });
     if (!s.isFile() || s.isSymbolicLink() || !sameIdentity(s, id) || s.nlink < 1n || s.nlink > BigInt(links) ||
@@ -142,7 +157,7 @@ export class SnapshotJournal {
     return sha256(privateRead(file, SNAPSHOT_MAX_BYTES, links)) === image.hash;
   }
 
-  private assertFile(file: string, id: Identity | null, image: Image | null, links = 1, mtime?: string): void {
+  private assertFile(file: string, id: Identity | null, image: SnapshotImage | null, links = 1, mtime?: string): void {
     if (!this.matches(file, id, image, links, mtime)) throw snapshotFailure(`Unexpected inode/bytes at ${file}; preserve public paths and all captures.`);
   }
 
@@ -153,7 +168,7 @@ export class SnapshotJournal {
     const entries: Entry[] = [];
     for (const [i, b] of before.entries()) {
       const a = after[i];
-      const image = (f: FrozenFile, name: string): Image | null => {
+      const image = (f: FrozenFile, name: string): SnapshotImage | null => {
         if (f.rawBase64 === null) return null;
         const bytes = Buffer.from(f.rawBase64, 'base64');
         privateWrite(path.join(staging, name), bytes);
@@ -227,7 +242,7 @@ export class SnapshotJournal {
     this.cleanAlias(stage, e, id, image);
   }
 
-  private cleanAlias(stage: string, e: Entry, id: Identity | null, image: Image | null): void {
+  private cleanAlias(stage: string, e: Entry, id: Identity | null, image: SnapshotImage | null): void {
     if (!this.exists(stage)) return;
     this.assertFile(stage, id, image, 2);
     this.assertFile(this.file(e.path), id, image, 2);

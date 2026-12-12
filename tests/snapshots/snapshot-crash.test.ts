@@ -9,6 +9,8 @@ import { fixture, open, code } from './helpers';
 import { WorkspaceService } from '../../src/server/WorkspaceService';
 import { SessionController } from '../../src/server/SessionController';
 import { WriteGate } from '../../src/server/WriteGate';
+import { SnapshotStorage } from '../../src/server/SnapshotStorage';
+import { SnapshotJournal } from '../../src/server/SnapshotJournal';
 const childFile = fileURLToPath(new URL('./snapshot-child.ts', import.meta.url));
 const expectedWork = { 'a.ts': 'WORK A\n', 'b.ts': 'WORK B\n' };
 const expectedSnapshot = { 'a.ts': 'SNAP A\n', 'b.ts': 'SNAP B\n' };
@@ -110,6 +112,37 @@ for (const tamper of ['manifest', 'captured', 'symlink-ancestor', 'completion'])
   restart(f, 'RECOVERY_REQUIRED'); assert.deepEqual(files(f), before);
   restart(f, 'RECOVERY_REQUIRED'); assert.deepEqual(files(f), before);
   assert.equal(fs.readFileSync(path.join(outside, 'a.ts'), 'utf8'), 'DO NOT TOUCH');
+});
+
+test('authenticated but invalid restore metadata blocks restart before rollback', { timeout: 60000 }, async t => {
+  const f = seed(t);
+  await killAt(t, f, 'restore', 'PUBLISHED', '0');
+  const base = f.file('.paircoach/snapshot-journal-v1');
+  const operation = path.join(base, fs.readdirSync(base).find(n => n.startsWith('transaction-'))!);
+  const file = path.join(operation, 'intent.json');
+  const store = new SnapshotStorage(f.root, f.data, (p, m) => f.workspace._safePath(p, m));
+  const intent = store.readSigned<{ backupId: string; entries: Record<string, unknown>[] }>(file);
+  const journal = new SnapshotJournal(store, (p, m) => f.workspace._safePath(p, m), () => {});
+  const [entry, ...rest] = intent.entries;
+  const originalPublicFiles = files(f);
+  const invalidRecords = [
+    null,
+    { ...intent, entries: [] },
+    { ...intent, entries: [null, ...rest] },
+    ...[{ original: null }, { rollback: null }, { forward: null }, { original: { dev: 'x', ino: '2' } },
+      { rollback: { dev: '1', ino: 'x' } }, { forward: { dev: 'x', ino: '3' } }, { originalMtime: 'invalid' },
+      { before: { hash: 'invalid', size: 7, mode: 0o600 } }].map(change => ({ ...intent, entries: [{ ...entry, ...change }, ...rest] })),
+    { ...intent, backupId: f.snapshot.snapshotId },
+  ];
+  for (const invalid of invalidRecords) {
+    fs.unlinkSync(file);
+    store.writeSigned(file, invalid);
+    const material = journalFiles(f);
+    assert.throws(() => journal.recover(), code('RECOVERY_REQUIRED'));
+    restart(f, 'RECOVERY_REQUIRED');
+    assert.deepEqual(files(f), originalPublicFiles);
+    assert.deepEqual(journalFiles(f), material);
+  }
 });
 
 
