@@ -1578,8 +1578,15 @@ export class LiveBackend {
     this.publish();
     try {
       const value=await this.http<DurableProjectState>('/api/durable-project/coach-model-tier','POST',this.durableBody({tier}));
-      if (this.state.durableProject?.id!==projectId || value.durableProject?.id!==projectId) return false;
-      this.acceptDurableState(value);
+      const current = this.state.durableProject;
+      if (this.stopped || current?.id !== projectId) return false;
+      if (!validateDurableProjectState(value) || value.durableProject?.id !== projectId ||
+          (value.coachModelTier ?? value.durableProject.coachModelTier) !== tier)
+        throw new Error('Nie potwierdzono wybranego modelu trenera.');
+      // The response confirms the model for the training project. Other fields
+      // can already describe a different exercise or a more recent tab state.
+      this.state.durableProject = { ...current, coachModelTier: tier };
+      this.state.coachModelTier = tier;
       return true;
     } catch (error) {
       if (this.state.durableProject?.id===projectId) this.state.projectError=error instanceof Error?error.message:String(error);

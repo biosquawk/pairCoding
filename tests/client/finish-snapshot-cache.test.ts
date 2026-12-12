@@ -279,6 +279,20 @@ test('REAL delayed Start cannot overwrite a more recent Pause', { timeout: 15000
   assert.equal(f.client.getState().sessionStatus, 'PAUSED');
 });
 
+test('REAL delayed coach model response leaves the current exercise selected', { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const held = f.hold('/api/durable-project/coach-model-tier');
+  const changing = f.client.setCoachModelTier('luna');
+  await held.arrived.promise;
+  await f.openOnServer(f.other);
+  await until(() => !f.client.getState().isOffline && f.client.getState().durableProject?.exercisePath === f.other,
+    'model is committed and second exercise is connected');
+  held.release.resolve();
+  assert.equal(await changing, true);
+  assert.equal(f.client.getState().durableProject?.exercisePath, f.other);
+  assert.equal(f.client.getState().coachModelTier, 'luna');
+});
+
 for (const dropOld of [false, true]) {
   test(`REAL close guard: delayed ${dropOld ? 'error' : 'success'} publishes nothing after disposal`, async t => {
     const f = await fixture(t), old = f.hold('/api/snapshots', dropOld), oldRead = f.client.refreshSnapshots(); await old.arrived.promise;
