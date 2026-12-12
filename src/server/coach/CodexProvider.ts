@@ -12,7 +12,7 @@ import {coachTokenReason, type ModelBudget} from './ModelBudget';
 import type {TokenUsageReason} from '../../shared/token-usage';
 import {coachFailureCodes, type CoachFailure, type CoachFailureCode} from '../../shared/coachFailure';
 import type {CoachModelTier} from '../../shared/coachModel';
-import { isNativeThreadId, nativeUsage, locateRollout, readTurnUsage, turnUsageOffset, type NativeUsage } from './CodexUsage';
+import { nativeUsage, locateRollout, readInvocationUsage, type NativeUsage } from './CodexUsage';
 import { journalCodexCall } from './CodexCallJournal';
 import { exerciseTurn, freshTurnsAfterCacheMiss, type ExerciseCheckpoint, type ExerciseContext } from './exerciseContext';
 import {COACH_DECISION_SCHEMA, codexDecisionContract} from './schema';
@@ -400,12 +400,7 @@ export class CodexCoachProvider implements CoachProvider {
           await kill;
           exitCode = code;
           try {
-            const rollout = threadId && await locateRollout(codexHome, threadId).catch(() => undefined);
-            const offset = rollout ? turnUsageOffset(rollout, !!resumeId, previousRollout) : undefined;
-            const fromRollout = rollout && offset !== undefined ? await readTurnUsage(rollout, offset).catch(() => undefined) : undefined;
-            // A native resume can emit lifetime totals on stdout even if its rollout is missing.
-            // Wrapper threads with non-native IDs may report per-invocation JSONL instead.
-            const measured = fromRollout ?? (completed && !rollout && !previousRollout && !isNativeThreadId(resumeId) ? stdoutUsage : undefined);
+            const measured = await readInvocationUsage({ home: codexHome, threadId, resumeId, previousRollout, completed, stdoutUsage });
             if (measured || completed) dispatched();
             if (measured) {
               recordUsage?.complete(measured);

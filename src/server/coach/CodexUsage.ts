@@ -88,3 +88,21 @@ export async function readTurnUsage(rollout: Rollout, previousSize = 0): Promise
     return sumUsageReceipts(lines);
   } finally { await handle.close(); }
 }
+
+export async function readInvocationUsage({ home, threadId, resumeId, previousRollout, completed, stdoutUsage }: {
+  home: string;
+  threadId?: string;
+  resumeId?: string;
+  previousRollout?: Rollout;
+  completed: boolean;
+  stdoutUsage?: NativeUsage;
+}): Promise<NativeUsage | undefined> {
+  const rollout = threadId ? await locateRollout(home, threadId).catch(() => undefined) : undefined;
+  const offset = rollout ? turnUsageOffset(rollout, !!resumeId, previousRollout) : undefined;
+  const fromRollout = rollout && offset !== undefined
+    ? await readTurnUsage(rollout, offset).catch(() => undefined) : undefined;
+  if (fromRollout) return fromRollout;
+  // Native resumes can emit lifetime totals on stdout. Only wrapper threads
+  // without a native rollout are allowed to fall back to per-invocation JSONL.
+  if (completed && !rollout && !previousRollout && !isNativeThreadId(resumeId)) return stdoutUsage;
+}
