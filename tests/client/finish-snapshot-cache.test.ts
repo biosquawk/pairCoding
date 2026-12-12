@@ -299,6 +299,25 @@ test('REAL delayed coach model response leaves the current exercise selected', {
   assert.equal(f.client.getState().coachModelTier, 'luna');
 });
 
+test('REAL lost coach model response is confirmed through a read without another mutation', { timeout: 15000 }, async t => {
+  const f = await fixture(t, true);
+  const held = f.hold('/api/durable-project/coach-model-tier', true);
+  const before = f.requests.filter(request => request.path === '/api/durable-project' && request.method === 'GET').length;
+  const changing = f.client.setCoachModelTier('luna');
+  await held.arrived.promise;
+  const posts = () => f.posts().filter(request => request.path === '/api/durable-project/coach-model-tier');
+  assert.equal(posts()[0].status, 200);
+  assert.equal(f.client.getState().coachModelPending, true);
+  held.release.resolve();
+  assert.equal(await changing, true);
+  assert.equal(posts().length, 1);
+  assert.ok(f.requests.filter(request => request.path === '/api/durable-project' && request.method === 'GET').length > before);
+  assert.equal(f.client.getState().coachModelTier, 'luna');
+  assert.equal(f.client.getState().durableProject?.coachModelTier, 'luna');
+  assert.equal(f.client.getState().coachModelPending, false);
+  assert.equal(f.client.getState().projectError, null);
+});
+
 test('REAL delayed language response leaves the current exercise selected', { timeout: 15000 }, async t => {
   const f = await fixture(t, true);
   const held = f.hold('/api/durable-project/locale');

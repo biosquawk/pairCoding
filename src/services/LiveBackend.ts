@@ -1625,6 +1625,18 @@ export class LiveBackend {
   resumeTimer() { this.safeSend('TIMER_ACTION', { action: 'RESUME', pauseOnHidden: null }); }
   unmuteCoach() { this.safeSend('COACH_UNMUTE', {}); }
   private settingCoachModelTier = false;
+  private confirmCoachModel(value: DurableProjectState, projectId: string, tier: NonNullable<Wire.Session['coachModelTier']>): boolean {
+    const current = this.state.durableProject;
+    if (this.stopped || current?.id !== projectId) return false;
+    if (!validateDurableProjectState(value) || value.durableProject?.id !== projectId ||
+        (value.coachModelTier ?? value.durableProject.coachModelTier) !== tier)
+      throw new Error('Nie potwierdzono wybranego modelu trenera.');
+    // The confirmation is project-wide. Keep the exercise and UI state currently displayed.
+    this.state.durableProject = { ...current, coachModelTier: tier };
+    this.state.coachModelTier = tier;
+    return true;
+  }
+
   async setCoachModelTier(tier: NonNullable<Wire.Session['coachModelTier']>): Promise<boolean> {
     const projectId=this.state.durableProject?.id;
     if (!projectId || this.projectCommandPending || this.openingProject || this.settingCoachModelTier) return false;
@@ -1633,18 +1645,18 @@ export class LiveBackend {
     this.publish();
     try {
       const value=await this.http<DurableProjectState>('/api/durable-project/coach-model-tier','POST',this.durableBody({tier}));
-      const current = this.state.durableProject;
-      if (this.stopped || current?.id !== projectId) return false;
-      if (!validateDurableProjectState(value) || value.durableProject?.id !== projectId ||
-          (value.coachModelTier ?? value.durableProject.coachModelTier) !== tier)
-        throw new Error('Nie potwierdzono wybranego modelu trenera.');
-      // The response confirms the model for the training project. Other fields
-      // can already describe a different exercise or a more recent tab state.
-      this.state.durableProject = { ...current, coachModelTier: tier };
-      this.state.coachModelTier = tier;
-      return true;
+      return this.confirmCoachModel(value, projectId, tier);
     } catch (error) {
-      if (this.state.durableProject?.id===projectId) this.state.projectError=error instanceof Error?error.message:String(error);
+      if (this.stopped || this.state.durableProject?.id !== projectId) return false;
+      if (!(error instanceof HttpRejectedError) || error.ambiguous) {
+        // The POST may have committed even when the response was lost.
+        try {
+          const value = await this.http<DurableProjectState>('/api/durable-project');
+          return this.confirmCoachModel(value, projectId, tier);
+        } catch { /* Preserve the original failure when readback cannot confirm it. */ }
+      }
+      if (!this.stopped && this.state.durableProject?.id === projectId)
+        this.state.projectError = error instanceof Error ? error.message : String(error);
       return false;
     } finally {
       this.settingCoachModelTier = false;
