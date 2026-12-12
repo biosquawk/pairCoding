@@ -65,78 +65,106 @@ function numberedLines(content: string, anchor: number) {
   return { lines: lines.slice(start, end), complete: start === 0 && end === lines.length };
 }
 
-export function exerciseTurn(context: Readonly<CoachContext>, previous?: ExerciseContext) {
-  const observed = new Map(context.documents.map(document => [document.path, document]));
-  const sent = new Map(previous?.sent);
-  const active = observed.get(context.editorRequest?.path ?? context.activeFilePath ?? '');
+function selectDocuments(context: Readonly<CoachContext>, observed: Map<string, Document>, active: Document | undefined,
+  requestText: string) {
   const task = observed.get(context.taskFilePath ?? '');
-  const message = context.messages.find(entry => entry.messageId === context.trigger?.messageId) ??
-    (context.trigger?.reason === 'CHAT' ? context.messages.at(-1) : undefined);
-  const lastRun = context.lastRun && context.lastRun.runId !== previous?.runId
-    ? projectCoachRunFacts(context.lastRun, redactSecrets) : undefined;
-  const needsTest = context.lastRun && (context.lastRun.status !== 'SUCCEEDED' || context.lastRun.testOutcome === 'FAILED') ||
-    /\b(?:tests?|junit|pytest|asercj\w*)\b/i.test(context.editorRequest?.text ?? message?.text ?? '');
+  const failedRun = context.lastRun && (context.lastRun.status !== 'SUCCEEDED' || context.lastRun.testOutcome === 'FAILED');
+  const needsTest = failedRun || /\b(?:tests?|junit|pytest|asercj\w*)\b/i.test(requestText);
   const test = needsTest ? context.documents.find(document => document !== active &&
     /(?:^|\/)(?:tests?|__tests__)\/|(?:test|spec)\.[^.]+$|Test\.java$/i.test(document.path)) : undefined;
   const targets = new Map<string, Document>();
-  const add = (document?: Document) => { if (document) targets.set(document.path, document); };
-  add(task && excerpt(task, 6000));
-  add(test && excerpt(test, 3000));
-  add(active);
-  const workspaceFiles = [...new Set([...observed.keys(), ...context.omittedPaths])];
-  if (previous) for (const [file, document] of observed) {
-    if (!targets.has(file) && previous.observed.has(file) && previous.observed.get(file)?.content !== document.content)
-      add(document);
+  if (task) targets.set(task.path, excerpt(task, 6000));
+  if (test) targets.set(test.path, excerpt(test, 3000));
+  if (active) targets.set(active.path, active);
+  return targets;
+}
+
+function addChangedObservedDocuments(targets: Map<string, Document>, observed: Map<string, Document>,
+  previous: ExerciseContext) {
+  for (const [file, document] of observed) {
+    const prior = previous.observed.get(file);
+    if (prior && prior.content !== document.content && !targets.has(file)) targets.set(file, document);
   }
+}
+
+function activeSourceView(context: Readonly<CoachContext>, active?: Document) {
+  if (!active) return undefined;
+  const showLineNumbers = context.editorRequest?.intent === 'EDIT' ||
+    (context.trigger?.reason === 'CHAT' && !active.readOnly && isCoachWriteAllowed(active.path, context));
+  return showLineNumbers
+    ? numberedLines(active.content, context.editorRequest?.line ?? context.view?.cursor?.line ?? 1)
+    : undefined;
+}
+
+function editorView(view: CoachContext['view']) {
+  if (!view) return null;
+  const { cursor, selection, selectedText } = view;
+  return {
+    cursor: cursor ? { line: cursor.line, column: cursor.column } : null,
+    selection: selection ? { startLine: selection.startLine, startColumn: selection.startColumn,
+      endLine: selection.endLine, endColumn: selection.endColumn } : null,
+    selectedText,
+  };
+}
+
+function documentChanges(targets: Map<string, Document>, sent: Map<string, Document>, observed: Map<string, Document>,
+  omittedPaths: string[], representedPath?: string) {
+  const changes: object[] = [];
+  for (const [file, document] of targets) {
+    const prior = sent.get(file);
+    if (file !== representedPath && (!prior || prior.content !== document.content)) changes.push({
+      path: file, version: document.version, ...documentDiff(prior?.content ?? '', document.content),
+    });
+    sent.set(file, document);
+  }
+  for (const file of sent.keys()) {
+    if (!observed.has(file) && !omittedPaths.includes(file)) {
+      changes.push({ path: file, removed: true });
+      sent.delete(file);
+    }
+  }
+  return changes;
+}
+
+export function exerciseTurn(context: Readonly<CoachContext>, previous?: ExerciseContext) {
+  const observed = new Map(context.documents.map(document => [document.path, document]));
+  const active = observed.get(context.editorRequest?.path ?? context.activeFilePath ?? '');
+  const message = context.messages.find(entry => entry.messageId === context.trigger?.messageId) ??
+    (context.trigger?.reason === 'CHAT' ? context.messages.at(-1) : undefined);
   const request = context.editorRequest ?? (message ? { text: message.text } : undefined);
-  const cursor = context.view?.cursor;
-  const selection = context.view?.selection;
-  const project = context.durableProject;
-  const showLineNumbers = active && (context.editorRequest?.intent === 'EDIT' ||
-    (context.trigger?.reason === 'CHAT' && !active.readOnly && isCoachWriteAllowed(active.path, context)));
-  const numbered = showLineNumbers ? numberedLines(active.content, context.editorRequest?.line ?? cursor?.line ?? 1) : undefined;
+  const lastRun = context.lastRun && context.lastRun.runId !== previous?.runId
+    ? projectCoachRunFacts(context.lastRun, redactSecrets) : undefined;
+  const targets = selectDocuments(context, observed, active, request?.text ?? '');
+  const numbered = activeSourceView(context, active);
   const representedPath = numbered?.complete ? active?.path : undefined;
+  const project = context.durableProject;
   const turn = {
     locale: context.locale ?? 'pl', request, activeFilePath: active?.path,
     durableProject: project && { projectId: project.projectId, rules: project.rules.slice(-20), notes: project.notes.slice(-6),
       transitions: project.transitions.slice(-4), observations: project.observations.slice(-6) },
     activeFileLines: numbered?.lines,
-    view: context.view ? {
-      cursor: cursor ? { line: cursor.line, column: cursor.column } : null,
-      selection: selection ? { startLine: selection.startLine, startColumn: selection.startColumn,
-        endLine: selection.endLine, endColumn: selection.endColumn } : null,
-      selectedText: context.view.selectedText,
-    } : null,
+    view: editorView(context.view),
     lastRun, fileHistory: context.fileHistory,
     sprint: context.sprint && projectSprintContext(context.sprint),
     evidence: context.allowedEvidenceIds?.map((id, index) => ({ index, id })),
     snapshots: context.allowedProposalKinds?.length ? context.availableSnapshots?.map(({label, paths})=>({label,paths})) : undefined,
   };
-  let input;
-  if (!previous) {
-    for (const [file, document] of targets) sent.set(file, document);
-    input = {
-      taskMode: context.taskMode, workspaceFiles, documents: [...targets.values()].filter(document => document.path !== representedPath),
+  const runId = context.lastRun?.runId ?? null;
+  if (previous) {
+    addChangedObservedDocuments(targets, observed, previous);
+    const sent = new Map(previous.sent);
+    const changes = documentChanges(targets, sent, observed, context.omittedPaths, representedPath);
+    return { input: { changes, ...turn }, state: { sent, observed, runId } };
+  }
+  return {
+    input: {
+      taskMode: context.taskMode,
+      workspaceFiles: [...new Set([...observed.keys(), ...context.omittedPaths])],
+      documents: [...targets.values()].filter(document => document.path !== representedPath),
       recentChat: context.messages.filter(entry => entry.messageId !== message?.messageId).slice(-4)
         .map(({ author, text }) => ({ author, text })),
       ...turn,
-    };
-  } else {
-    const changes: object[] = [];
-    for (const [file, document] of targets) {
-      const prior = sent.get(file);
-      if (file !== representedPath && (!prior || prior.content !== document.content)) changes.push({
-        path: file, version: document.version, ...documentDiff(prior?.content ?? '', document.content),
-      });
-      sent.set(file, document);
-    }
-    for (const file of sent.keys()) {
-      if (!observed.has(file) && !context.omittedPaths.includes(file)) {
-        changes.push({ path: file, removed: true });
-        sent.delete(file);
-      }
-    }
-    input = { changes, ...turn };
-  }
-  return { input, state: { sent, observed, runId: context.lastRun?.runId ?? null } };
+    },
+    state: { sent: targets, observed, runId },
+  };
 }

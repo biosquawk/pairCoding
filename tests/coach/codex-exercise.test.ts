@@ -111,6 +111,28 @@ test('only failed runs supply redacted diagnostics and the next turn sends a run
   assert.deepEqual((second.input as { changes?: object[] }).changes, []);
 });
 
+test('a resumed exercise sends edits to previously seen inactive files and keeps omitted files in its checkpoint', () => {
+  const first = exerciseTurn({ ...context, lastRun: failed });
+  const testFile = 'tests/test_main.py';
+  const changed = exerciseTurn({
+    ...context, documents: context.documents.map(document => document.path === testFile
+      ? { ...document, version: 2, content: 'assert 3 == 3\n' } : document),
+  }, first.state);
+  assert.ok('changes' in changed.input);
+  assert.deepEqual(changed.input.changes, [
+    { path: testFile, version: 2, startLine: 1, deleteLines: 1, insertLines: ['assert 3 == 3'] },
+  ]);
+  const documents = context.documents.filter(document => document.path !== testFile);
+  const omitted = exerciseTurn({ ...context, documents, omittedPaths: [testFile] }, changed.state);
+  assert.ok('changes' in omitted.input);
+  assert.deepEqual(omitted.input.changes, []);
+  assert.equal(omitted.state.sent.get(testFile)?.version, 2);
+  const deleted = exerciseTurn({ ...context, documents }, omitted.state);
+  assert.ok('changes' in deleted.input);
+  assert.deepEqual(deleted.input.changes, [{ path: testFile, removed: true }]);
+  assert.equal(deleted.state.sent.has(testFile), false);
+});
+
 test('automatic routing selects fast comments, normal teaching and failed-run debugging', () => {
   const config = { tier: 'auto', model: 'gpt-6.1-terra', reasoning_effort: 'low' } as const;
   assert.deepEqual(routeCodex(config, context), {model:'gpt-6.1-terra',reasoning_effort:'low'});
