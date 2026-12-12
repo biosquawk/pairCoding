@@ -75,10 +75,22 @@ export class CodexFailure extends Error {
   }
 }
 
-type ExerciseThread = { id?: string; context?: ExerciseContext; turns: number; inputTokens: number; freshTurnsRemaining?: number };
+type ExerciseThread = {
+  id?: string;
+  context?: ExerciseContext;
+  turns: number;
+  inputTokens: number;
+  lastUsedAtMs?: number;
+  freshTurnsRemaining?: number;
+};
 const exerciseInputBudget = 28_000;
+const exerciseResumeIdleMs = 10 * 60_000;
 
 function canResume(thread: ExerciseThread): boolean {
+  const idleMs = thread.lastUsedAtMs === undefined ? Infinity : Date.now() - thread.lastUsedAtMs;
+  // Old checkpoints remain readable. Without a recent turn, send fresh context
+  // instead of paying to replay an idle thread's accumulated history.
+  if (idleMs < 0 || idleMs >= exerciseResumeIdleMs) return false;
   // Resume resends the native history. Leave room for another turn at the
   // observed average before choosing to carry that history forward.
   const nextTurn = Math.ceil(thread.inputTokens / Math.max(1, thread.turns));
@@ -136,6 +148,7 @@ export class CodexCoachProvider implements CoachProvider {
     const native = this.nativeSessions?.(this.exerciseScope);
     const saved = this.exerciseThread ? undefined : native?.restoreExercise?.();
     const previous = this.exerciseThread ?? (saved && { id: saved.id, turns: saved.turns, inputTokens: saved.inputTokens,
+      lastUsedAtMs: saved.lastUsedAtMs,
       freshTurnsRemaining: saved.freshTurnsRemaining,
       context: { runId: saved.runId, projectFingerprint: saved.projectFingerprint,
         sent: new Map(saved.sent.map(document => [document.path, document])),
@@ -182,10 +195,12 @@ export class CodexCoachProvider implements CoachProvider {
             // a short window, then sample reuse again as provider cache state changes.
             if (resuming && usage.cachedInputTokens === 0) thread.freshTurnsRemaining = freshTurnsAfterCacheMiss;
             thread.inputTokens += usage.inputTokens;
+            thread.lastUsedAtMs = Date.now();
             thread.context = turn.state;
             thread.turns++;
             this.exerciseThread = thread;
             if (thread.id) native?.checkpointExercise?.({ id: thread.id, turns: thread.turns, inputTokens: thread.inputTokens,
+              lastUsedAtMs: thread.lastUsedAtMs,
               runId: turn.state.runId,
               ...(turn.state.projectFingerprint !== undefined && { projectFingerprint: turn.state.projectFingerprint }),
               ...(thread.freshTurnsRemaining && { freshTurnsRemaining: thread.freshTurnsRemaining }),

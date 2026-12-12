@@ -254,6 +254,39 @@ test('a measured resume with no cached tokens prefers fresh turns across a proje
   assert.equal(JSON.parse((await f.read()).input).durableProject, null);
 });
 
+test('a project reopened after ten idle minutes uses fresh Codex context while quick follow-ups can resume', async t => {
+  const f = await fake(t, `
+    ${nativeUsageFixture}
+    const resume=argv.indexOf('resume');
+    const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];
+    emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
+      decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:''
+    })}});
+    recordUsage(id,{input_tokens:100,cached_input_tokens:resume===-1?0:80,output_tokens:5});
+  `);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  let project = DurableProjectStore.create(f.base, 'Reuse within the idle window');
+  f.closeBeforeCleanup(async () => project.close());
+  project.recordExercise(f.rootPath);
+  const ask = async () => {
+    const provider = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000,
+      undefined, undefined, scope => project.nativeSession(scope));
+    await provider.decide({ ...context, durableProject: project.coachContext() }, new AbortController().signal);
+    return (await f.read()).argv.includes('resume');
+  };
+  assert.equal(await ask(), false);
+  t.mock.timers.tick(9 * 60_000);
+  assert.equal(await ask(), true);
+
+  t.mock.timers.tick(10 * 60_000);
+  const projectFile = project.projectFile;
+  project.close();
+  project = DurableProjectStore.open(projectFile);
+  assert.equal(await ask(), false);
+  assert.equal(await ask(), true);
+});
+
 test('a stale managed credential is refreshed regardless of mtime and one auth retry is allowed', async t => {
   const f = await fake(t, `
     const target=require('node:path').join(process.env.CODEX_HOME,'auth.json');

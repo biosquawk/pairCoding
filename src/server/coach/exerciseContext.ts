@@ -20,6 +20,7 @@ export interface ExerciseCheckpoint {
   id: string;
   turns: number;
   inputTokens: number;
+  lastUsedAtMs?: number;
   sent: Document[];
   observed: Document[];
   runId: string | null;
@@ -37,6 +38,7 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
     entries.reduce((bytes, doc) => bytes + Buffer.byteLength(doc.content), 0) <= 262144;
   return typeof c.id === 'string' && /^[a-f0-9-]{36}$/i.test(c.id) && validNumber(c.turns) &&
     validNumber(c.inputTokens) && (c.runId === null || typeof c.runId === 'string') && documents(c.sent) && documents(c.observed) &&
+    (c.lastUsedAtMs === undefined || validNumber(c.lastUsedAtMs)) &&
     (c.freshTurnsRemaining === undefined || validNumber(c.freshTurnsRemaining) && c.freshTurnsRemaining <= freshTurnsAfterCacheMiss) &&
     (c.projectFingerprint === undefined || typeof c.projectFingerprint === 'string' && /^[a-f0-9]{64}$/.test(c.projectFingerprint));
 }
