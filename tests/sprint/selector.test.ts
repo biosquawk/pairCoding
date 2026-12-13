@@ -60,6 +60,9 @@ test('ordered courses follow the curriculum across topics, including lesson 100,
     s.attempts.push({...base,taskId:String(n),attemptId:s.activeAttemptId,outcome:'TESTED'});
   }
   assert.equal(selectTask(course,s,'next',1).taskId,null);
+  s.attempts=[s.attempts[0],s.attempts[84]];
+  s.activeAttemptId=s.attempts[1].attemptId;
+  assert.equal(selectTask(course,s,'next',1).taskId,'86','after a jump, continue from the selected position');
   s.attempts=[];
   s.topics=['later'];
   course.tasks[10].ready=false;

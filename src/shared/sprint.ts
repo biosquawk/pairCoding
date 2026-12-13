@@ -12,7 +12,7 @@ export interface LearningPack {
   ordered?:boolean;
   tasks:LearningTask[]; sources:KnowledgeFragment[];
 }
-export type SprintAction = 'start'|'new'|'next'|'easier'|'harder'|'deeper'|'bugfix'|'example'|'selfAssess'|'resume'|'topic'|'extend';
+export type SprintAction = 'start'|'new'|'next'|'easier'|'harder'|'deeper'|'bugfix'|'example'|'selfAssess'|'resume'|'topic'|'openTask'|'extend';
 export interface SprintRun {
   runId:string; inputVersion:number; outcome:'PASSED'|'FAILED'|'UNKNOWN'; testCount:number|null;
 }
@@ -33,7 +33,7 @@ export interface SprintView {pack:LearningPack;sprint:SprintState|null;currentVe
 export interface SprintCommand {
   requestId:string;clientId:string;projectId:string;sessionId:string|null;
   expectedSprintId:string|null;expectedAttemptId:string|null;action:SprintAction;
-  topics?:string[];level?:number;budgetMinutes?:number;selfAssessment?:number;topicId?:string;
+  topics?:string[];level?:number;budgetMinutes?:number;selfAssessment?:number;topicId?:string;taskId?:string;
 }
 
 /** A deterministic, bounded selection over available tasks only. No AI or IO. */
@@ -69,7 +69,10 @@ export function selectTask(pack:LearningPack,s:SprintState,action:SprintAction,v
   const passed=hasCurrentSprintPass(attempt,version);
   if (pack.ordered && ['start','new','next'].includes(action)) {
     const unseen = (task:LearningTask) => !visited.has(task.id);
-    return orderedTask(same.find(unseen) ?? candidates.find(unseen), s, passed?'PASSED_NEXT':'AVAILABLE_IN_SELECTED_TOPICS');
+    // After a jump, continue from that lesson before returning to earlier gaps.
+    const following = pack.tasks.slice(current ? pack.tasks.indexOf(current) + 1 : 0)
+      .find(t=>t.ready && s.topics.includes(t.topicId) && unseen(t));
+    return orderedTask(following ?? candidates.find(unseen), s, passed?'PASSED_NEXT':'AVAILABLE_IN_SELECTED_TOPICS');
   }
   const change=difficultyChange(action,attempt,passed,version);
   const harder=change==='harder',easier=change==='easier';
@@ -131,6 +134,7 @@ const sprintActionFields: Record<SprintAction, readonly string[]> = {
   next: [], easier: [], harder: [], deeper: [], bugfix: [], example: [], resume: [],
   selfAssess: ['selfAssessment'],
   topic: ['topicId'],
+  openTask: ['taskId'],
   extend: ['budgetMinutes'],
 };
 const sprintCommandFields = ['requestId', 'clientId', 'projectId', 'sessionId', 'expectedSprintId', 'expectedAttemptId', 'action'];
@@ -140,6 +144,7 @@ export function validSprintCommandEnvelope(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const command = value as SprintCommand;
   if (typeof command.action !== 'string' || !Object.hasOwn(sprintActionFields, command.action)) return false;
+  if (command.action === 'openTask' && !validId(command.taskId)) return false;
   const requiredIds = [command.requestId, command.clientId, command.projectId];
   const optionalIds = [command.sessionId, command.expectedSprintId, command.expectedAttemptId];
   const fields = [...sprintCommandFields, ...sprintActionFields[command.action]];

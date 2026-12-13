@@ -134,6 +134,8 @@ const codeText:Record<string,readonly [string,string]> = {
   SESSION_TRANSITION:['Trwa inna operacja projektu. Poczekaj na jej wynik.','Another project operation is in progress. Wait for its outcome.'],
   LEASE_CONFLICT:['Inna karta posiada sesję. Wróć do niej lub zamknij ją i połącz ponownie.','Another tab owns the session. Return to it or close it and reconnect.'],
   RUN_IN_PROGRESS:['Najpierw zatrzymaj i rozlicz bieżące wykonanie.','Stop and settle the current execution first.'],
+  SPRINT_TASK_BUDGET:['Na to zadanie zostało za mało czasu w sprincie.','Not enough time left in this sprint for this task.'],
+  SPRINT_TASK_UNAVAILABLE:['Wybierz dostępne zadanie z tematów tego sprintu.','Choose an available task in the selected topics.'],
   CONTROL_UNAVAILABLE:['Najpierw przerwij pisanie trenera (Weto).','Veto the coach before continuing.'],
   COACH_RESPONSE_REJECTED:['Odpowiedź trenera odrzucona. Zachowano pracę w edytorze.','Coach response rejected. Your editor work was preserved.'],
   COACH_CODEX_AUTH_REQUIRED:['Uwierzytelnienie Codexa nie działa. Uruchom codex login na serwerze PairCoach.','Codex authentication failed. Run codex login on the PairCoach server.'],

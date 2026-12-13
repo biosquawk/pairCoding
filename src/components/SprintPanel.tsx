@@ -1,7 +1,8 @@
 import {useEffect,useMemo,useState,useRef} from 'react';
 import type {PairCoachClient} from '../services/PairCoachClient';
 import type {ClientState} from '../services/liveTypes';
-import {currentAttempt,hasCurrentSprintPass,selectTask,type SprintView,type SprintAction} from '../shared/sprint';
+import {currentAttempt,hasCurrentSprintPass,selectTask,type SprintView,type SprintAction,type AttemptOutcome} from '../shared/sprint';
+import {CourseContents} from './CourseContents';
 type PanelProps = {client:PairCoachClient;state:ClientState};
 
 function useSprintView(client:PairCoachClient, state:ClientState) {
@@ -53,13 +54,24 @@ export function SprintPanel({client,state}:PanelProps) {
   const elapsed=s?.status==='ACTIVE'?Math.max(s.elapsedMs,state.elapsedMs):s?.elapsedMs??0;
   const passed=hasCurrentSprintPass(a,state.workspaceVersion);
   const blocked=busy||state.isOffline;
+  const outcomes=useMemo(()=>{
+    const byTask=new Map<string,AttemptOutcome>();
+    for (const attempt of s?.attempts??[]) {
+      if (attempt.outcome==='IN_PROGRESS' || (attempt.outcome==='INTERRUPTED' && byTask.has(attempt.taskId))) continue;
+      byTask.set(attempt.taskId,attempt.outcome);
+    }
+    return byTask;
+  },[s?.attempts]);
   return <section aria-label={text('Sprint nauki','Learning sprint')} className="pc-sprint p-2 text-xs border-b border-zinc-700 space-y-2 min-h-0 overflow-y-auto" aria-busy={busy}>
     {!view?<p>{text('Wczytywanie sprintu…','Loading sprint…')}</p>:!s||startNew?<>
       <SprintSetup view={view} text={text} busy={blocked} action={action} cancel={()=>setStartNew(false)} />
     </>:<>
-      <strong>{task?.title}</strong>
+      {s.status==='ACTIVE' && a && s.packId===view.pack.id && s.packVersion===view.pack.version && <CourseContents key={a.attemptId} pack={view.pack} sprint={s}
+        currentId={a.taskId} text={text} outcomes={outcomes} busy={blocked} error={error}
+        select={taskId=>void action('openTask',{taskId})} />}
+      <strong className="block">{task?.title}</strong>
       <SprintProgress sprint={s} view={view} text={text} busy={blocked} action={action} elapsed={elapsed}
-        topicId={task?.topicId} difficulty={task?.difficulty} recommendation={recommendation} />
+        topicId={task?.topicId} difficulty={task?.difficulty} recommendation={recommendation} outcomes={[...outcomes.values()]} />
       {s.status==='SUSPENDED'?<button disabled={blocked} onClick={()=>void action('resume')}>{text('Wznów sprint','Resume sprint')}</button>:s.status==='FINISHED'?<button onClick={()=>setStartNew(true)}>{text('Nowy sprint','New sprint')}</button>:<>
         <AttemptControls key={s.activeAttemptId} view={view} sprint={s} text={text} busy={blocked}
           passed={passed} action={action} />
@@ -78,7 +90,8 @@ type SprintControls = {
   action:(kind:SprintAction,extra?:object)=>Promise<void>;
 };
 
-function SprintProgress({sprint:s,view,topicId,difficulty,recommendation,elapsed,text,busy,action}: SprintControls & {
+function SprintProgress({sprint:s,view,topicId,difficulty,recommendation,elapsed,text,busy,action,outcomes}: SprintControls & {
+  outcomes:AttemptOutcome[];
   sprint:NonNullable<SprintView['sprint']>; topicId?:string; difficulty?:number; elapsed:number;
   recommendation?:NonNullable<SprintView['sprint']>['recommendation'];
 }) {
@@ -90,7 +103,7 @@ function SprintProgress({sprint:s,view,topicId,difficulty,recommendation,elapsed
   return <>
       <p>{view.pack.topics.find(t=>t.id===topicId)?.title} · {text('trudność','difficulty')} {difficulty}/5 · {Math.max(0,Math.ceil(s.budgetMinutes-elapsed/60000))} min</p>
       {recommendation&&<p>{why[recommendation.reason]??recommendation.reason}</p>}
-      <p>{text('Rozwiązane','Test-confirmed')}: {s.attempts.filter(x=>x.outcome==='TESTED').length} · {text('z pomocą','with help')}: {s.attempts.filter(x=>x.outcome==='ASSISTED').length} · {text('pominięte','skipped')}: {s.attempts.filter(x=>x.outcome==='DECLARED_SKIP').length} · {text('do powtórki','review')}: {s.attempts.filter(x=>x.outcome==='REVIEW').length}</p>
+      <p>{text('Rozwiązane','Test-confirmed')}: {outcomes.filter(x=>x==='TESTED').length} · {text('z pomocą','with help')}: {outcomes.filter(x=>x==='ASSISTED').length} · {text('pominięte','skipped')}: {outcomes.filter(x=>x==='DECLARED_SKIP').length} · {text('do powtórki','review')}: {outcomes.filter(x=>x==='REVIEW').length}</p>
       {s.budgetMinutes*60000<=elapsed&&s.status==='ACTIVE'&&<p>{text('Podsumowanie: użyj Zakończ, lub','Summary: use Finish, or')} <button disabled={busy||s.budgetMinutes>=1440} onClick={()=>void action('extend',{budgetMinutes:Math.min(1440,s.budgetMinutes+15)})}>{text('Kontynuuj +15 min','Continue +15 min')}</button></p>}
   </>;
 }

@@ -83,5 +83,23 @@ test('SprintPanel uses Java and REST pack defaults and only displays current-ver
   await expect(recentPass).toBeVisible({timeout:2500});
   await expect(page.getByLabel('Pewność (opcjonalnie)')).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>(window as any).fixture.reads())).toBe(reads+2);
+  const contents=page.getByRole('button',{name:/Spis zadań/});
+  await contents.click();
+  const dialog=page.getByRole('dialog',{name:'Spis zadań'});
+  await expect(dialog.getByRole('searchbox')).toBeFocused();
+  const rows=dialog.locator('section button');
+  await expect(rows).toHaveCount(packs[1].tasks.length);
+  await expect(dialog.locator('[aria-current="step"]')).toContainText(packs[1].tasks[0].title);
+  await expect(rows.nth(3)).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await contents.click();
+  await dialog.getByRole('combobox').selectOption('http');
+  await expect(rows).toHaveCount(3);
+  await dialog.getByRole('searchbox').fill('3');
+  await expect(rows).toHaveCount(1);
+  await rows.click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.actions.at(-1)))
+    .toEqual({kind:'openTask',taskId:'update-item'});
   assert.deepEqual(errors,[]);
 });

@@ -117,6 +117,28 @@ test('choosing a topic requires one selected for the sprint and opens its eligib
  assert.equal(currentAttempt(f.view.sprint!).taskId,'map-dto');
  assert.notEqual(currentAttempt(f.view.sprint!).sessionId,previous.sessionId);
 });
+test('opening a title targets that task, preserves work and never duplicates the current attempt',async t=>{
+ const f=await fixture(t);
+ await f.command('start',{topics:['http','dto'],level:1,budgetMinutes:60});
+ await f.connect();
+ const first=currentAttempt(f.view.sprint!);
+ const saved='package demo; // before jumping to another chapter\n';
+ await f.edit(saved);
+ await f.command('openTask',{taskId:first.taskId});
+ await f.command('openTask',{taskId:'../outside'},400);
+ await f.command('openTask',{taskId:'missing-item'},409);
+ await f.command('openTask',{taskId:'unknown'},409);
+ assert.equal(currentAttempt(f.view.sprint!).attemptId,first.attemptId);
+ const move=await f.command('openTask',{taskId:'validate-input'});
+ await f.connect();
+ assert.equal(currentAttempt(f.view.sprint!).taskId,'validate-input');
+ assert.equal(f.view.sprint!.attempts[0].outcome,'INTERRUPTED');
+ assert.equal((await f.req('POST','/api/durable-project/sprint',move.b)).status,200);
+ await f.command('openTask',{taskId:first.taskId});
+ await f.connect();
+ assert.equal(f.view.sprint!.attempts.length,3);
+ assert.equal(fs.readFileSync(path.join(f.app.workspace.rootPath,'src/main/java/demo/ApiApplication.java'),'utf8'),saved);
+});
 test('TEST201 forged results/task IDs are rejected, old projects and unavailable material remain usable',async t=>{
  const f=await fixture(t);
  assert.equal((await f.req('POST','/api/durable-project/sprint',f.body('start',{topics:['http'],level:1,budgetMinutes:60,testOutcome:'PASSED'}))).status,400);

@@ -1021,6 +1021,15 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         if (sprint.status !== 'SUSPENDED')
           fail(409, 'SPRINT_NOT_SUSPENDED', 'The current sprint is already open or finished.');
         return currentAttempt(sprint).taskId;
+      case 'openTask': {
+        const task = pack.tasks.find(t => t.id === command.taskId);
+        if (!task?.ready || !sprint.topics.includes(task.topicId))
+          fail(409, 'SPRINT_TASK_UNAVAILABLE', 'Choose an available task in the selected topics.');
+        if (task.estimatedMinutes * 60000 > sprint.budgetMinutes * 60000 - sprint.elapsedMs)
+          fail(409, 'SPRINT_TASK_BUDGET', 'Not enough time left in this sprint for this task.');
+        sprint.recommendation = {taskId:task.id,reason:'SELECTED_TASK'};
+        return task.id;
+      }
       case 'topic': {
         const recommendation = selectTopicTask(pack, sprint, command.topicId);
         if (!recommendation) fail(400, 'INVALID_SPRINT_TOPIC', 'Choose a selected topic.');
@@ -1082,6 +1091,10 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       next=clone(old!);
       if(next.packId!==pack.id||next.packVersion!==pack.version)fail(409,'SPRINT_PACK_CHANGED','Restore the original pack version.');
       if(b.action!=='resume'&&!sprintOwnsCurrent(next,pack))fail(409,'SPRINT_SUSPENDED','Resume the sprint before using its actions.');
+      if (b.action === 'openTask') {
+        if (next.status !== 'ACTIVE') fail(409,'SPRINT_SUSPENDED','An active sprint is required.');
+        if (b.taskId === currentAttempt(next).taskId) return null;
+      }
       if(sprintOwnsCurrent(next,pack))next.elapsedMs=Math.max(next.elapsedMs,session.getSession().timer.elapsedMs);
     }
     return next;

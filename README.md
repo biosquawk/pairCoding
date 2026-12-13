@@ -177,8 +177,16 @@ To instrukcja obsługi kandydata, nie deklaracja zakończenia odbioru LIVE.
 
 Wybierz **Otwórz projekt** i wskaż plik `.paircoding.json`. Jeśli autor
 rozpoczął już kurs, w zakładce **Zadanie** zobaczysz bieżącą lekcję.
-W przeciwnym razie zacznij od **Rozpocznij sprint**. Po zakończeniu zadania
-wybierz **Dalej**. Zmiany w plikach ćwiczeń są zachowywane.
+W przeciwnym razie zacznij od **Rozpocznij sprint**.
+
+W zakładce **Zadanie** otwórz **Spis zadań** nad tytułem lekcji. Możesz
+wybrać rozdział, wpisać numer lub fragment tytułu i kliknąć wybrane zadanie.
+Gdy jest tylko jeden wynik, możesz też nacisnąć Enter.
+Numer odpowiada pozycji w kursie. PairCoach zapisze bieżące zmiany przed
+przejściem. Powrót do lekcji otwiera Twoje pliki. **Dalej** w kursie
+uporządkowanym szuka kolejnej nieodwiedzonej lekcji od wybranej pozycji,
+a po dojściu do końca wraca do wcześniejszych luk. Samo otwarcie lekcji
+nie zalicza zadania.
 
 Autor może umieścić pakiet z `curriculum.json`, `knowledge-index.json`
 i katalogiem `tasks/` w `.pairCoding/learning-pack/` danego projektu.
