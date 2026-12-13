@@ -66,3 +66,31 @@ test('UNIT admitted queued operation fences synchronous caller BEFORE first micr
   assert.throws(()=>f.gate.write({...auth(f),path:'main.py',baseVersion:original.version,content:'bypass\n'}),{code:'WORKSPACE_BUSY'});
   await pending;assert.equal(f.workspace.getDocument('main.py').content,'queued\n');
 });
+
+test('Run rejects incomplete or ambiguous inventory before staging even for files too big for the editor', async t => {
+  const f = await coreFixture(t, {'data.txt': 'x'.repeat(1_048_577)});
+  const entry = (await inventory(f.rootPath)).find(file => file.path === 'data.txt')!;
+  assert.equal(entry.bytes, 1_048_577);
+  assert.throws(() => f.workspace.getDocument('data.txt'), {code:'FILE_TOO_LARGE'});
+  let copies = 0;
+  const capture = (entries: (typeof entry)[]) => f.gate.captureRun(request(f), {
+    inventory: async () => entries,
+    copy: async options => { copies++; return copy(options); }
+  });
+  const invalid = [
+    [entry, entry],
+    [undefined as unknown as typeof entry],
+    [{...entry, bytes:-1}],
+    [{...entry, bytes:1.5}],
+    [{...entry, sha256:'x'.repeat(64)}],
+    [{...entry, sha256:[entry.sha256] as unknown as string}]
+  ];
+  for (const entries of invalid) {
+    await assert.rejects(capture(entries), {code:'RUN_INPUT_CHANGED'});
+  }
+  await assert.rejects(capture([{...entry, path:'missing.txt'}]), {code:'FILE_NOT_FOUND'});
+  assert.equal(copies, 0);
+  const successful = await capture([entry]);
+  assert.equal(successful.files[0].sha256, entry.sha256);
+  assert.equal(copies, 1);
+});

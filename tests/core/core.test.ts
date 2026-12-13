@@ -544,3 +544,27 @@ test('DELETE safety backup failure blocks deletion; dataDir symlink/junction is 
     assert.equal(f.workspace.workspaceVersion, 0);
   } finally { f.close(); }
 });
+
+test('workspace opening validates source and ownership before starting observation', t => {
+  const parent = fs.mkdtempSync(path.join(tmpdir(), 'paircoach-open-'));
+  t.after(() => fs.rmSync(parent, { recursive:true, force:true }));
+  const root = path.join(parent, 'project');
+  for (const invalid of ['', 'bad\0root']) {
+    assert.throws(() => new WorkspaceService(invalid), error('INVALID_ROOT'));
+  }
+  assert.throws(() => new WorkspaceService(root), error('ROOT_UNAVAILABLE'));
+  fs.writeFileSync(root, 'keep');
+  assert.throws(() => new WorkspaceService(root), error('UNSAFE_ROOT'));
+  assert.equal(fs.readFileSync(root, 'utf8'), 'keep');
+  fs.unlinkSync(root);
+  fs.mkdirSync(root);
+  assert.throws(() => new WorkspaceService(root, root), error('INVALID_DATA_DIR'));
+  assert.throws(() => new WorkspaceService(root, undefined, {recoverSnapshotsBeforeVersions:true}), error('DURABLE_VERSIONS_REQUIRED'));
+  assert.deepEqual(fs.readdirSync(root), []);
+  const owner = new WorkspaceService(root, undefined, {durableVersions:true, deferObservation:true});
+  try {
+    assert.throws(() => new WorkspaceService(root), error('WORKSPACE_BUSY'));
+  } finally { owner.close(); }
+  const reopened = new WorkspaceService(root, undefined, { durableVersions:true, recoverSnapshotsBeforeVersions:true });
+  try { assert.equal(reopened.projectId, owner.projectId); } finally { reopened.close(); }
+});

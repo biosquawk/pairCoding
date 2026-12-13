@@ -385,3 +385,27 @@ test('RENAME retains ctime-only external change detection after successful final
   assert.equal(doc.version, 2); assert.equal(f.workspace.workspaceVersion, 2);
   assert.equal(events.length, 1); assert.equal(events[0].operation, 'UPDATED');
 });
+
+test('RENAME an incomplete journal on a full disk reports both faults and retains the captured source', t => {
+  const f = fixture(t);
+  const open = fs.openSync, rename = fs.renameSync;
+  const full = Object.assign(new Error('cannot write incomplete journal'), {code:'ENOSPC'});
+  const ambiguous = Object.assign(new Error('rename result unknown'), {code:'EIO'});
+  const errors: unknown[] = [];
+  f.workspace.on('watcherError', error => errors.push(error));
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to);
+    if (String(from) === f.source) throw ambiguous;
+  });
+  t.mock.method(fs, 'openSync', (...args: Parameters<typeof open>) => {
+    if (path.basename(String(args[0])) === 'incomplete.json') throw full;
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  assert.throws(f.rename, error => conflict(error) && (error as Error).cause === ambiguous);
+  assert.deepEqual(errors, [full]);
+  assert.deepEqual(fs.readFileSync(f.source), original);
+  assert.deepEqual(fs.readFileSync(f.target), original);
+  const retained = collect(path.join(f.root, '.paircoach', 'rename-recovery'));
+  assert.ok(retained.some(file => path.basename(file.path) === 'source' && file.bytes.equals(original)));
+});

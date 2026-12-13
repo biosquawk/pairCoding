@@ -108,6 +108,34 @@ type DiskFile = {
 type Tracked = DiskFile & { version: number; signature: string };
 type RunInventoryFile = Pick<InputFile, 'path' | 'sha256' | 'bytes'>;
 
+function resolveWorkspaceDirectory(rootPath: string): string {
+  if (typeof rootPath !== 'string' || !rootPath || rootPath.includes('\0')) {
+    throw new AppError(400, 'INVALID_ROOT', 'Choose an existing workspace directory.');
+  }
+  try {
+    const root = path.resolve(rootPath);
+    if (fs.lstatSync(root).isSymbolicLink() || !fs.statSync(root).isDirectory()) {
+      throw new AppError(403, 'UNSAFE_ROOT', 'Workspace must be a real directory, not a link.');
+    }
+    const canonical = fs.realpathSync.native(root);
+    fs.accessSync(canonical, fs.constants.R_OK | fs.constants.W_OK);
+    return canonical;
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(400, 'ROOT_UNAVAILABLE', 'Workspace directory does not exist or is not accessible.');
+  }
+}
+
+function validRunEntry(file: RunInventoryFile) {
+  return typeof file.sha256 === 'string' && /^[a-f0-9]{64}$/.test(file.sha256) &&
+    Number.isSafeInteger(file.bytes) && file.bytes >= 0;
+}
+
+function matchesRunSource(record: Tracked | undefined, file: RunInventoryFile): record is Tracked {
+  return !!record && Number.isSafeInteger(record.version) && record.version >= 1 &&
+    (record.raw === null || (record.rawHash === file.sha256 && record.raw.length === file.bytes));
+}
+
 function compareInventoryPaths(a: RunInventoryFile, b: RunInventoryFile): number {
   return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 }
@@ -142,20 +170,7 @@ export class WorkspaceService extends EventEmitter {
   constructor(rootPath: string, dataDir?: string, options: { durableVersions?: true; recoverSnapshotsBeforeVersions?: true; deferObservation?: true } = {}) {
     super();
     this.observationDeferred = options.deferObservation === true;
-    if (typeof rootPath !== 'string' || !rootPath || rootPath.includes('\0')) {
-      throw new AppError(400, 'INVALID_ROOT', 'Choose an existing workspace directory.');
-    }
-    try {
-      const root = path.resolve(rootPath);
-      if (fs.lstatSync(root).isSymbolicLink() || !fs.statSync(root).isDirectory()) {
-        throw new AppError(403, 'UNSAFE_ROOT', 'Workspace must be a real directory, not a link.');
-      }
-      this.rootPath = fs.realpathSync.native(root);
-      fs.accessSync(this.rootPath, fs.constants.R_OK | fs.constants.W_OK);
-    } catch (error) {
-      if (error instanceof AppError) throw error;
-      throw new AppError(400, 'ROOT_UNAVAILABLE', 'Workspace directory does not exist or is not accessible.');
-    }
+    this.rootPath = resolveWorkspaceDirectory(rootPath);
     if (activeRoots.has(this.rootPath)) throw new AppError(409, 'WORKSPACE_BUSY', 'An operation owns this workspace root.');
     const existing = openWorkspaces.get(this.rootPath);
     if (existing?.size && (options.durableVersions === true || [...existing].some(w => w.versionStore)))
@@ -181,27 +196,31 @@ export class WorkspaceService extends EventEmitter {
     this.snapshotJournal = new SnapshotJournal(this.snapshotStore, (p, missing) => this._safePath(p, missing),
       (phase, index) => this.emit('snapshotCheckpoint', { phase, index }));
     try {
-      try { this.recoveryRequired = this.snapshotJournal.hasPending(); }
-      catch { this.recoveryRequired = true; } // Gate reports the exact cause before mutation.
-      if (options.recoverSnapshotsBeforeVersions) {
-        this.startupSnapshotRecovery = true;
-        try { this._recoverSnapshots(); } finally { this.startupSnapshotRecovery = false; }
-      } else if (this.versionStore && this.recoveryRequired) throw snapshotFailure('Recover snapshots before enabling durable V2 versions.');
-      if (!this.recoveryRequired) this.scan(true);
-      if (this.versionStore) {
-        this.versionStore.reconcileDisk(this.versionSnapshot());
-        const recovered = this.versionStore.snapshot();
-        this.workspaceVersion = recovered.workspaceVersion;
-        this.versions = new Map(recovered.files.map(f => [f.path, f.version]));
-        for (const file of recovered.files) {
-          const current = this.records.get(file.path);
-          if (current) this.records.set(file.path, this.track(file.path, current, file.version));
-        }
-      }
+      this.initializeWorkspace(options.recoverSnapshotsBeforeVersions === true);
     } catch (error) { this.versionStore?.close(); throw error; }
     if (!options.deferObservation) this._startObservation();
     if (!openWorkspaces.has(this.rootPath)) openWorkspaces.set(this.rootPath, new Set());
     openWorkspaces.get(this.rootPath)!.add(this);
+  }
+
+  private initializeWorkspace(recoverFirst: boolean) {
+    try { this.recoveryRequired = this.snapshotJournal.hasPending(); }
+    catch { this.recoveryRequired = true; } // Gate reports the exact cause before mutation.
+    if (recoverFirst) {
+      this.startupSnapshotRecovery = true;
+      try { this._recoverSnapshots(); } finally { this.startupSnapshotRecovery = false; }
+    } else if (this.versionStore && this.recoveryRequired) throw snapshotFailure('Recover snapshots before enabling durable V2 versions.');
+    if (!this.recoveryRequired) this.scan(true);
+    if (this.versionStore) {
+      this.versionStore.reconcileDisk(this.versionSnapshot());
+      const recovered = this.versionStore.snapshot();
+      this.workspaceVersion = recovered.workspaceVersion;
+      this.versions = new Map(recovered.files.map(f => [f.path, f.version]));
+      for (const file of recovered.files) {
+        const current = this.records.get(file.path);
+        if (current) this.records.set(file.path, this.track(file.path, current, file.version));
+      }
+    }
   }
 
   /** @internal V2 composition calls this ONLY after settings recovery, before publishing its core. */
@@ -798,33 +817,46 @@ export class WorkspaceService extends EventEmitter {
       try { closePins(); } catch (closeError) { this.emit('watcherError', closeError); }
       const cleanupError = this.cleanupRenameLink(temporary, 2);
       if (!published && !cleanupError) throw error;
-      // Reconcile a syscall with unknown outcome by reading its private target.
-      // This never retries the destructive move of the public source.
-      if (!captured && recovery) captured = fs.existsSync(path.join(recovery, 'source'));
-      if (captured && recovery) {
+      this.reconcileFailedRename({ relative, newPath, temporary, recovery, captured }, error);
+    } finally { closePins(); }
+  }
+
+  private reconcileFailedRename(
+    { relative, newPath, temporary, recovery, captured }: {
+      relative: string; newPath: string; temporary: string; recovery: string | undefined; captured: boolean;
+    },
+    error: unknown,
+  ): never {
+    // Reconcile a syscall with unknown outcome by reading its private target.
+    // This never retries the destructive move of the public source.
+    if (recovery) {
+      captured ||= fs.existsSync(path.join(recovery, 'source'));
+      if (captured) {
         try { this.restoreCapturedSource(recovery, relative); }
         catch (restoreError) { this.emit('watcherError', restoreError); }
       }
-      if (recovery) {
-        try { this.recoveryFile(recovery, 'incomplete.json', Buffer.from(JSON.stringify({
-          path: relative, newPath, temporary, captured,
-          code: error instanceof AppError ? error.code : (error as NodeJS.ErrnoException).code ?? 'IO_ERROR'
-        }))); } catch (journalError) { this.emit('watcherError', journalError); }
-      }
-      // Both readable copies and inaccessible (hardlinked) entries are tracked.
-      // No public destination rollback; a foreign replacement always survives.
-      for (const relativePath of [relative, newPath]) {
-        try { this.external(relativePath, this.disk(relativePath)); }
-        catch (reconcileError) { this.emit('watcherError', reconcileError); }
-      }
-      try { this.refreshDirectories(); }
+      try { this.recoveryFile(recovery, 'incomplete.json', Buffer.from(JSON.stringify({
+        path: relative, newPath, temporary, captured,
+        code: (error as NodeJS.ErrnoException | null)?.code ?? 'IO_ERROR'
+      }))); } catch (journalError) { this.emit('watcherError', journalError); }
+    }
+    this.refreshRenamePaths(relative, newPath);
+    const incomplete = new AppError(409, 'RENAME_INCOMPLETE',
+      `Rename incomplete. No public path was overwritten or deleted for rollback. Recovery: ${recovery ?? temporary}. ` +
+      'Preserve both public paths. Copy original and source from recovery to NEW names before resolving private aliases; see intent.json.');
+    incomplete.cause = error;
+    throw incomplete;
+  }
+
+  private refreshRenamePaths(relative: string, newPath: string): void {
+    // Both readable copies and inaccessible (hardlinked) entries are tracked.
+    // No public destination rollback; a foreign replacement always survives.
+    for (const relativePath of [relative, newPath]) {
+      try { this.external(relativePath, this.disk(relativePath)); }
       catch (reconcileError) { this.emit('watcherError', reconcileError); }
-      const incomplete = new AppError(409, 'RENAME_INCOMPLETE',
-        `Rename incomplete. No public path was overwritten or deleted for rollback. Recovery: ${recovery ?? temporary}. ` +
-        'Preserve both public paths. Copy original and source from recovery to NEW names before resolving private aliases; see intent.json.');
-      incomplete.cause = error;
-      throw incomplete;
-    } finally { closePins(); }
+    }
+    try { this.refreshDirectories(); }
+    catch (reconcileError) { this.emit('watcherError', reconcileError); }
   }
 
   _delete(relative: string, baseVersion: number, actor: string, authorize: () => void): void {
@@ -957,9 +989,7 @@ export class WorkspaceService extends EventEmitter {
       if (!file) throw new AppError(409, 'RUN_INPUT_CHANGED', 'Inventory is missing a source entry.');
       this._safePath(file.path);
       const record = this.records.get(file.path);
-      if (paths.has(file.path) || !record || !Number.isSafeInteger(record.version) || record.version < 1 ||
-          !/^[a-f0-9]{64}$/.test(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes < 0 ||
-          (record.raw !== null && (record.rawHash !== file.sha256 || record.raw.length !== file.bytes))) {
+      if (paths.has(file.path) || !validRunEntry(file) || !matchesRunSource(record, file)) {
         throw new AppError(409, 'RUN_INPUT_CHANGED', 'Inventory does not match current authoritative document records.');
       }
       paths.add(file.path);
