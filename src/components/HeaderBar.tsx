@@ -284,11 +284,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
   return (
     <header aria-label={t("Pasek menu")} className="app-menu shrink-0 border-b border-zinc-800 select-none text-zinc-200">
-      {/* Main Top Row */}
-      <div className="flex min-w-0 items-center whitespace-nowrap px-3 py-1.5 gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [scrollbar-width:thin] [&>*]:shrink-0">
+      <div className="flex min-w-0 flex-wrap items-center whitespace-nowrap px-3 py-1.5 gap-x-2 gap-y-1">
           {/* Left Section: Brand & Write Owner Status */}
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-2">
               <svg
                 role="img"
@@ -306,7 +304,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <div className="h-5 w-px bg-zinc-800 hidden md:block" />
 
             {/* Write Owner Indicator */}
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {emptyWorkspaceLabel ? (
                 <div className="px-2.5 py-1 rounded-md text-xs font-semibold bg-zinc-800 text-zinc-400 border border-zinc-700">
                   {t(emptyWorkspaceLabel)}
@@ -358,8 +356,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             </button>
           </div>
 
-          {/* Right Section: Task Mode, Capabilities, Execution & Finish */}
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Task Mode Badge */}
             <div
               title={t("Tryb zadania: {0}",{0: stateText(taskMode)})}
@@ -371,7 +368,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
             <RunControls capabilities={capabilities} executionStatus={executionStatus} onRunMain={onRunMain}
               onRunTests={onRunTests} onStopExecution={onStopExecution} />
+          </div>
 
+          <div className="flex flex-wrap items-center gap-2">
             {/* Finish & Abandon Buttons */}
             <div className="flex items-center gap-1 border-l border-zinc-800 pl-2">
               <button
@@ -403,6 +402,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               <Wrench className="w-3.5 h-3.5" />
             </button>
           </div>
+        <div className="flex flex-wrap items-center gap-2">
           {onToggleTheme && <button type="button" aria-label={t('Zmień motyw')} title={t('Zmień motyw')+': '+uiThemeLabel(theme)} onClick={onToggleTheme}
             className="pc-theme-control shrink-0 flex items-center gap-1 p-1 rounded-full border border-zinc-700 bg-zinc-900">
             {theme==='light'?<Sun className="w-5 h-5 p-0.5"/>:<Moon className="w-5 h-5 p-0.5"/>}
@@ -433,7 +433,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <span aria-hidden="true">{locale==='pl'?'🇵🇱':'🇺🇸'}</span> {locale.toUpperCase()}
           </button>}
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
           {tokenMeter && <TokenUsageMeter {...tokenMeter} locale={locale} />}
           <SessionTimer sessionStatus={sessionStatus} elapsedMs={elapsedMs} limitMs={limitMs}
             pauseOnHidden={pauseOnHidden} finished={coachStatusContext?.lifecycle === 'FINISHED'}

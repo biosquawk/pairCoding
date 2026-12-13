@@ -30,6 +30,21 @@ test('HeaderBar actual Start handler -> real POST200/lifecycle RUNNING; Pause an
       });
     });
     await page.goto(`http://127.0.0.1:${port}/`);
+    const header = page.locator('header.app-menu');
+    await expect(header.getByRole('button', {name:'Uruchom testy'})).toBeVisible();
+    for (const width of [1366, 1024, 1920, 1280]) {
+      await page.setViewportSize({width,height:800});
+      const clipped = await header.locator('button, select, #session-timer').evaluateAll(elements => elements.filter(element => {
+        const box = element.getBoundingClientRect();
+        if (!box.width) return false;
+        const hit = document.elementFromPoint(box.x + box.width/2, box.y + box.height/2);
+        return box.x < -1 || box.right > window.innerWidth+1 || !element.contains(hit);
+      }).map(element => element.getAttribute('aria-label') || element.textContent || element.id));
+      assert.deepEqual(clipped, [], 'controls accessible without horizontal scrolling at '+width+'px');
+      const meter = await header.locator('#session-token-meter').boundingBox();
+      const timer = await header.locator('#session-timer').boundingBox();
+      assert.ok(meter && timer && meter.x+meter.width <= timer.x+1 && meter.y < timer.y+timer.height && timer.y < meter.y+meter.height);
+    }
     const started = page.waitForResponse(response => isStart(response.request()));
     await page.getByTitle('Start sesji', { exact: true }).click();
     assert.equal((await started).status(), 200);

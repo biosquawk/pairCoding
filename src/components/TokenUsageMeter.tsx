@@ -186,7 +186,7 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, lo
       className="shrink-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs tabular-nums hover:border-zinc-400">
       <span className="hidden text-zinc-400 sm:inline">{label}</span><span className="text-zinc-400 sm:hidden">{text('Tokeny', 'Tokens')}</span>{' '}
       <strong className="hidden lg:inline">{caption(number)}</strong><strong className="lg:hidden">{caption(compact)}</strong>
-      {opened && !!atOpen?.session.calls && <span className="hidden text-emerald-300 lg:block">{opened}</span>}
+      {opened && !!atOpen?.session.calls && <span className="block text-emerald-300">{opened}</span>}
       {(status || unmeasured) && <span className={lastReading ? 'ml-1.5 text-amber-300' :
         'ml-1.5 hidden text-amber-300 sm:inline'}>{status || unmeasured}</span>}
     </button>
