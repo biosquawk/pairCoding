@@ -1,6 +1,6 @@
 import type * as M from 'monaco-editor';
 import type { CompleteRequest, CompleteResult, CompletionItem } from '../../shared/language-v2';
-import { validateCompletionEdits } from '../../shared/validation-v2';
+import { createCompletionEditValidator } from '../../shared/validation-v2';
 import { normalizeContent } from '../../language/uriCodec';
 
 type WorkerSpan = { start: number; length: number };
@@ -49,6 +49,7 @@ export function createBuiltinCompletionProvider(workerFactory: BuiltinWorkerFact
     if (!info || !current()) return result;
     const { items } = result;
     const content = normalizeContent(model.getValue());
+    const valid = createCompletionEditValidator(stamp, content);
     for (const entry of info.entries) {
       if (items.length >= 100) break;
       if (!plainEntry(entry)) continue;
@@ -56,7 +57,7 @@ export function createBuiltinCompletionProvider(workerFactory: BuiltinWorkerFact
       if (!range) continue;
       const item: CompletionItem = { id: `builtin-${items.length}`, label: entry.name, detail: null,
         primary: { path: stamp.path, range, text: entry.insertText ?? entry.name }, additionalTextEdits: [] };
-      if (validateCompletionEdits(item, stamp, content)) items.push(item);
+      if (valid(item)) items.push(item);
     }
     result.isIncomplete = info.isIncomplete ?? false;
     return result;

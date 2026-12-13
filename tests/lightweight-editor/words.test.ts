@@ -30,6 +30,24 @@ test('Java and Python prefix results read ONLY the current model bytes without A
     assert.deepEqual((await provider(model(edited,language),request(edited),new AbortController().signal)).items.map(i=>i.label),['apricot']);
   }
 });
+test('CRLF offsets use the exact model prefix, not characters past the caret',async()=>{
+  const content='apple apply applet\r\napplOther';
+  const m=model(content);
+  m.getOffsetAt=()=>content.indexOf('applOther')+4;
+  const input={...request(content),position:{line:2,column:5}};
+  const {items}=await provider(m,input,new AbortController().signal);
+  assert.deepEqual(items.map(i=>i.label),['applOther','apple','applet','apply']);
+  for(const item of items) assert.deepEqual(item.primary.range,{startLine:2,startColumn:1,endLine:2,endColumn:5});
+});
+
+test('bounded prefix matching skips a long identifier and never suggests a member after a dot',async()=>{
+  const long='z'.repeat(4000);
+  for(const content of [long+' ',long+'.app',long]){
+    const text='apple apply '+content;
+    assert.deepEqual((await provider(model(text),request(text),new AbortController().signal)).items,[]);
+  }
+});
+
 test('empty prefix, dot member, stale hash/version and abort give no invented semantic suggestions',async()=>{
   for(const content of ['apple apply ','apple obj.ap'])assert.equal((await provider(model(content),request(content),new AbortController().signal)).items.length,0);
   const content='apple app',m=model(content),abort=new AbortController();abort.abort();

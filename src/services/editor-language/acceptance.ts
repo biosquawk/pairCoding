@@ -1,5 +1,5 @@
 import type { AcceptanceResult, AcceptanceState, CompleteResult, CompletionAcceptanceFacade, CompletionCandidate, DocumentStamp } from '../../shared/language-v2';
-import { validateCompleteResult, validateCompletionEdits, validateDocumentStamp } from '../../shared/validation-v2';
+import { createCompletionEditValidator, validateCompleteResult, validateCompletionEdits, validateDocumentStamp } from '../../shared/validation-v2';
 import { contentSha256, normalizeContent } from '../../language/uriCodec';
 export const sameStamp = (a: Readonly<DocumentStamp>, b: Readonly<DocumentStamp>) =>
   Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k as keyof DocumentStamp] === b[k as keyof DocumentStamp]);
@@ -30,7 +30,7 @@ export function createCompletionAcceptance(deps: AcceptanceDependencies): Comple
       try {
         const state = actual();
         if (!validateCompleteResult(result) || !state || !mayAccept(state) || !sameStamp(result.stamp,state.stamp) ||
-          !result.items.every(item => validateCompletionEdits(item,result.stamp,state.content))) return;
+          !result.items.every(createCompletionEditValidator(result.stamp,state.content))) return;
         // No mutable caller object may alter an already presented candidate.
         candidates = JSON.parse(JSON.stringify(result.items.map(item => ({ requestId:result.requestId,stamp:result.stamp,item }))));
         deps.show(candidates.map(c => JSON.parse(JSON.stringify(c))));

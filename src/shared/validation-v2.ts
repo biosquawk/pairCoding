@@ -179,16 +179,30 @@ export const validateLanguageServerMessage = guard<LanguageServerMessage>(L.Lang
 },B.responseBytes);
 /** Actual bytes/UTF16 checks for a single atomic same-document edit set. Authority/hash/stamp equality is caller-owned. */
 export function validateCompletionEdits(item: unknown, stamp: unknown, content: string): item is CompletionItem {
-  if (!validateCompletionItem(item) || !validateDocumentStamp(stamp) || !editsValid(item,stamp) || content.length > B.contentUtf16) return false;
-  const lines=content.split('\n');
-  const offset=(line:number,column:number):number|null=>{
-    const text=lines[line-1],i=column-1;
-    if(text === undefined || i > text.length) return null;
-    // UTF16 code-unit boundaries may not split a surrogate pair. No clamping.
-    if(i>0 && i<text.length && /[\uD800-\uDBFF]/.test(text[i-1]) && /[\uDC00-\uDFFF]/.test(text[i])) return null;
-    let n=i; for(let l=0;l<line-1;l++) n+=lines[l].length+1;
-    return n;
+  return createCompletionEditValidator(stamp,content)(item);
+}
+
+/** Reuse the UTF-16 line starts for one synchronous list of suggestions.
+ * Acceptance always builds a new validator from the current document. */
+export function createCompletionEditValidator(stamp: unknown, content: string): (item: unknown) => item is CompletionItem {
+  if (!validateDocumentStamp(stamp) || content.length > B.contentUtf16) return (_): _ is CompletionItem => false;
+  const starts = [0];
+  for (let i = content.indexOf('\n'); i >= 0; i = content.indexOf('\n', i + 1)) starts.push(i + 1);
+  const offset = (line: number, column: number): number | null => {
+    const start = starts[line - 1];
+    if (start === undefined) return null;
+    const index = start + column - 1;
+    const end = line === starts.length ? content.length : starts[line] - 1;
+    if (index > end) return null;
+    if (index > start && index < end && /[\uD800-\uDBFF]/.test(content[index - 1]) && /[\uDC00-\uDFFF]/.test(content[index])) return null;
+    return index;
   };
+  return (item: unknown): item is CompletionItem => {
+    return validateCompletionItem(item) && editsValid(item, stamp) && validEditRanges(item, offset);
+  };
+}
+
+function validEditRanges(item: CompletionItem, offset: (line: number, column: number) => number | null): boolean {
   const ranges = [item.primary,...item.additionalTextEdits].map(e=>({ start:offset(e.range.startLine,e.range.startColumn),end:offset(e.range.endLine,e.range.endColumn) }));
   if(ranges.some(r=>r.start === null || r.end === null)) return false;
   ranges.sort((a,b)=>a.start!-b.start! || a.end!-b.end!);
