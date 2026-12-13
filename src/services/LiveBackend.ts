@@ -678,7 +678,7 @@ export class LiveBackend {
     this.clearForeignSnapshots(project.projectId);
     const previous=this.project;
     if (previous && previous.projectId!==project.projectId) {
-      this.state.tokenUsage=undefined;this.state.tokenUsageReceivedAt=undefined;
+      this.state.tokenUsage=undefined;this.state.tokenUsageReceivedAt=undefined;this.state.tokenUsageAtOpen=undefined;
     }
     if(previous && previous!==project && (previous.projectId!==project.projectId || JSON.stringify(previous.files)!==JSON.stringify(project.files))) this.wiring.sourceChanged();
     this.project = project;
@@ -869,6 +869,13 @@ export class LiveBackend {
 
   private applySnapshotTokenUsage(bundle: BundleSnapshot) {
     this.state.tokenUsage = 'tokenUsage' in bundle ? bundle.tokenUsage : undefined;
+    const usage = this.state.tokenUsage;
+    // A resumed exercise can already contain months of usage. Keep the first
+    // reading through resyncs of this measurement, not across project switches.
+    if (usage && usage.measurementId !== this.state.tokenUsageAtOpen?.measurementId) {
+      const { measurementId, session, storageError } = usage;
+      this.state.tokenUsageAtOpen = { measurementId, session, storageError };
+    }
     this.state.tokenUsageReceivedAt = this.state.tokenUsage ? Date.now() : undefined;
   }
 

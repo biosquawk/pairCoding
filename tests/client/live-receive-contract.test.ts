@@ -200,6 +200,16 @@ test('V2 snapshots and updates accept incomplete telemetry and sanitized failure
   f.receive(7,'TOKEN_USAGE_UPDATED',{...tokenUsage,revision:2});
   assert.deepEqual(f.client.getState().coachFailure,coachFailure);
   assert.equal(f.client.getState().tokenUsage?.revision,2);
+  assert.equal(f.client.getState().tokenUsageAtOpen?.session.totalTokens,20);
+  const session = { ...total, totalTokens:40, inputTokens:36, calls:2 };
+  const newer = { ...tokenUsage, revision:3, session, project:session };
+  f.receive(8, 'TOKEN_USAGE_UPDATED', newer);
+  f.receive(9, 'SESSION_SNAPSHOT', { ...snapshot, tokenUsage:newer });
+  await setImmediate();
+  assert.equal(f.client.getState().tokenUsageAtOpen?.session.totalTokens,20,'resync preserves the first reading');
+  f.receive(10, 'SESSION_SNAPSHOT', { ...snapshot, tokenUsage:{ ...newer, measurementId:randomUUID() } });
+  await setImmediate();
+  assert.equal(f.client.getState().tokenUsageAtOpen?.session.totalTokens,40,'a different session takes a new baseline');
   assert.equal(f.client.getState().isOffline,false);
   assert.equal(f.ws.readyState,1);
 });

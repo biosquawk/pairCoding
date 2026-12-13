@@ -29,7 +29,9 @@ function freshInputIncomplete(totals: TokenUsageTotals, storageError: boolean): 
     totals.inputTokens === null || totals.cachedInputTokens === null;
 }
 
-function sessionTokenCounts(usage: TokenUsageView | undefined, emptyProject: boolean) {
+type SessionReading = Pick<TokenUsageView, 'measurementId'|'session'|'storageError'>;
+
+function sessionTokenCounts(usage: SessionReading | undefined, emptyProject: boolean) {
   if (!usage) {
     const count = emptyProject ? 0 : null;
     return { fresh: count, cached: count, lowerBound: false };
@@ -45,7 +47,19 @@ function sessionTokenCounts(usage: TokenUsageView | undefined, emptyProject: boo
   };
 }
 
-export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, locale, projectName, exerciseOpen, offline, receivedAt }: {
+function sinceOpening(usage?: TokenUsageView, atOpen?: SessionReading) {
+  if (!usage || !atOpen || usage.measurementId !== atOpen.measurementId) return;
+  const before = sessionTokenCounts(atOpen, false);
+  const now = sessionTokenCounts(usage, false);
+  const fresh = (now.fresh ?? 0) - (before.fresh ?? 0);
+  const cached = (now.cached ?? 0) - (before.cached ?? 0);
+  const calls = usage.session.calls - atOpen.session.calls;
+  if (fresh < 0 || cached < 0 || calls < 0) return;
+  return { fresh, cached, calls, incomplete: before.lowerBound || now.lowerBound };
+}
+
+export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, locale, projectName, exerciseOpen, offline, receivedAt }: {
+  atOpen?: SessionReading;
   usage?: TokenUsageView; locale: 'pl' | 'en'; projectName?: string; exerciseOpen: boolean; offline: boolean; receivedAt?: number;
 }) {
   const panel = useId();
@@ -56,6 +70,9 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, locale, pr
   const time = new Intl.DateTimeFormat(localeTag, { dateStyle: 'short', timeStyle: 'medium' });
   const format = (count: number | null, lowerBound = false) => count === null ? '—' : (lowerBound ? '≥ ' : '') + number.format(count);
   const label = text('Tokeny sesji', 'Session tokens');
+  const delta = sinceOpening(usage, atOpen);
+  const opened = delta && text('Od otwarcia', 'Since opening') + ' · ' + format(delta.fresh, delta.incomplete) +
+    ' ' + t('świeże + wyjście', {}, locale) + ' · ' + format(delta.cached, delta.incomplete) + ' ' + text('cache','cached');
   const pending = usage?.session.pending ?? 0;
   const missing = usage?.session.unmeasured ?? 0;
   const { lowerBound, cached, fresh } = sessionTokenCounts(usage, !!projectName && !exerciseOpen && !offline);
@@ -92,6 +109,12 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, locale, pr
           text('Brak połączenia. Ostatnia synchronizacja', 'Disconnected. Last synced')+' '+(receivedAt ? time.format(receivedAt) : '—')}
       </p>}
       {usage && <div className="mt-2 space-y-3">
+        {delta && <div>
+          <h3 className="font-semibold">{opened}</h3>
+          <p>{format(delta.calls)} {text('nowych wywołań', 'new calls')}</p>
+          <p className="text-zinc-400">{text('Przyrost licznika w tej karcie od otwarcia ćwiczenia lub odświeżenia strony.',
+            'Counter increase in this tab since opening the exercise or reloading the page.')}</p>
+        </div>}
         {([[text('Ta sesja','This session'),usage.session],[text('Ten projekt od początku pomiaru','This project since tracking began'),usage.project]] as const).map(([title, total])=>{
           const incomplete = usageIncomplete(total, usage.storageError);
           return <div key={title}>
@@ -123,10 +146,11 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, locale, pr
   }
   return <>
     <button type="button" id="session-token-meter" popoverTarget={panel}
-      aria-label={[label+' '+caption(number), status, unmeasured].filter(Boolean).join(', ')}
+      aria-label={[label+' '+caption(number), opened, status, unmeasured].filter(Boolean).join(', ')}
       className="shrink-0 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs tabular-nums hover:border-zinc-400">
       <span className="hidden text-zinc-400 sm:inline">{label}</span><span className="text-zinc-400 sm:hidden">{text('Tokeny', 'Tokens')}</span>{' '}
       <strong className="hidden lg:inline">{caption(number)}</strong><strong className="lg:hidden">{caption(compact)}</strong>
+      {opened && !!atOpen?.session.calls && <span className="hidden text-emerald-300 lg:block">{opened}</span>}
       {(status || unmeasured) && <span className={lastReading ? 'ml-1.5 text-amber-300' :
         'ml-1.5 hidden text-amber-300 sm:inline'}>{status || unmeasured}</span>}
     </button>

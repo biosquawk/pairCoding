@@ -145,6 +145,18 @@ test('provider diagnostics choose safe recovery copy in the requested language',
   assert.match(coachFailureDetails('CONTEXT_UNAVAILABLE', { code: 'COACH_CONTEXT_UNAVAILABLE' }, 'pl'), /bieżącego kontekstu/);
 });
 
+test('opening an archive distinguishes new usage from previous calls and cache, even when the opening sample is large', () => {
+  const session = { totalTokens:1400,inputTokens:1300,cachedInputTokens:500,outputTokens:100,calls:98,pending:0,unmeasured:0 };
+  const usage = {measurementId:'session',revision:2,startedAt:'2026-12-01T10:00:00Z',storageError:false,session,project:session,recent:[]};
+  const initial = {...session,totalTokens:1200,inputTokens:1150,cachedInputTokens:400,outputTokens:50,calls:97};
+  const render = (before: TokenUsageTotals, measurementId='session') => renderToStaticMarkup(createElement(TokenUsageMeter, {
+    locale:'en',exerciseOpen:true,offline:false,usage,atOpen:{measurementId, session:before,storageError:false} }));
+  assert.match(render(initial),/Since opening · 100 fresh \+ output · 100 cached/);
+  assert.match(render(session),/Since opening · 0 fresh \+ output · 0 cached/);
+  assert.doesNotMatch(render(initial,'other'),/Since opening/);
+  assert.doesNotMatch(render({...session,calls:99}),/Since opening/);
+});
+
 test('the meter preserves partial subtotals and labels recent reasoning and credits', () => {
   const counts = {totalTokens:1500,inputTokens:1000,cachedInputTokens:200,outputTokens:500,reasoningTokens:40};
   const call:TokenUsageCall = {callId:'partial-call',reason:'CHAT',provider:'CODEX',model:'gpt-6-luna',

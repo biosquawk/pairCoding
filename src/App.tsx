@@ -328,7 +328,7 @@ export default function App() {
         coachModelTier={state.coachModelTier}
         coachModelPending={state.coachModelPending}
         onCoachModelTier={hasExercise && (!isLive || state.durableProject) ? tier => void client.setCoachModelTier(tier) : undefined}
-        tokenMeter={isLive ? {usage:state.tokenUsage,offline:state.isOffline,receivedAt:state.tokenUsageReceivedAt,
+        tokenMeter={isLive ? {usage:state.tokenUsage,atOpen:state.tokenUsageAtOpen,offline:state.isOffline,receivedAt:state.tokenUsageReceivedAt,
           projectName:state.durableProject?.name,exerciseOpen:hasExercise} : undefined}
         sessionStatus={state.sessionStatus}
         elapsedMs={state.elapsedMs}

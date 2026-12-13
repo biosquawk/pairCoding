@@ -17,6 +17,7 @@ export type ClientState = import('../shared/durable-project').DurableProjectStat
   storageError: string | null;
   snapshotsError: string | null;
   tokenUsage?: import('../shared/token-usage').TokenUsageView;
+  tokenUsageAtOpen?: Pick<import('../shared/token-usage').TokenUsageView, 'measurementId'|'session'|'storageError'>;
   tokenUsageReceivedAt?: number;
   aiStatusReason?: Wire.AiStatusReason;
   coachFailure?: Wire.Session['coachFailure'];
