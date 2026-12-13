@@ -1482,6 +1482,95 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if (bundle.project.capabilities.execution.runtime.problem?.code === 'RUNTIME_READINESS_PENDING') refreshReadiness(ws);
   }
 
+  function coachChatRefusal(): string | null {
+    const state = session.getSession(), english = locale === 'en';
+    if (!workspace.settings.aiConsent) return english
+      ? 'AI consent is missing in this folder. Open AI consent settings; your question was not sent to the model.'
+      : 'Brak zgody AI w tym folderze. Otwórz ustawienia zgody AI; nie wysłano pytania do modelu.';
+    if (state.lifecycle === 'FINISHED') return english
+      ? 'Open a new exercise to ask the coach.'
+      : 'Otwórz nowe ćwiczenie, aby zadać pytanie trenerowi.';
+    if (state.coachMode === 'MUTED_MANUAL') return english
+      ? 'Unmute the coach and send your question again.'
+      : 'Włącz trenera i ponownie wyślij pytanie.';
+    if (state.presence === 'HIDDEN') return english
+      ? 'Return to the visible training window and send your question again.'
+      : 'Wróć do widocznego okna treningu i ponownie wyślij pytanie.';
+    if (!coach) return english
+      ? 'AI coach unavailable. Check provider configuration; no model was called.'
+      : 'Trener AI niedostępny. Sprawdź konfigurację dostawcy; nie wywołano modelu.';
+    return null;
+  }
+
+  function acceptChatMessage(command: ClientMessage): null {
+    const entry: ChatEntry = {
+      messageId: command.messageId,
+      author: 'STUDENT',
+      text: redactChatText(command.payload.text, [token, process.env.GEMINI_API_KEY || '']),
+      createdAt: new Date().toISOString(),
+      locale,
+    };
+    const nextChat = [...chat, entry];
+    durable?.capture(nextChat, session.getSession(), [], binding?.measurementId);
+    chat = durable ? nextChat : nextChat.slice(-100);
+    session.noteNewFact('CHAT');
+    if (!options.enableCoach) return null;
+    const refusal = coachChatRefusal();
+    if (refusal) emit('CHAT_REPLY', { replyTo: command.messageId, text: refusal });
+    else coach?.trigger('CHAT', entry);
+    return null;
+  }
+
+  async function applyAcceptedProposal(proposal: Proposal, command: ClientMessage): Promise<void> {
+    if (Date.parse(proposal.expiresAt) <= Date.now() ||
+        proposal.basedOnWorkspaceVersion !== command.payload.basedOnWorkspaceVersion ||
+        proposal.basedOnWorkspaceVersion !== workspace.workspaceVersion)
+      fail(409, 'STALE_PROPOSAL', 'Projekt zmienił się lub propozycja wygasła.');
+    if (proposal.kind === 'FINISH_EXERCISE') {
+      await finish('COMPLETED', proposal.basedOnWorkspaceVersion);
+      return;
+    }
+    if (proposal.kind !== 'RESTORE_SNAPSHOT' && proposal.kind !== 'RETRY_FROM_SNAPSHOT')
+      fail(503, 'GENERATION_UNAVAILABLE', 'Generowanie testów wymaga aktualnego, zwalidowanego planu AI; istniejące asercje pozostają chronione.');
+
+    transitioning = true;
+    try {
+      coach?.abort();
+      session.releaseCoach();
+      await gate.restoreSnapshot({
+        ...authInput(command.clientId, command.sessionId, session.state.controlEpoch),
+        snapshotId: proposal.snapshotId!,
+        paths: proposal.paths,
+        expectedWorkspaceVersion: proposal.basedOnWorkspaceVersion,
+      });
+      coach?.resetExerciseThread?.();
+    } catch (error) {
+      // Only documented pre-effect failures map to stale. Ambiguous recovery stays visible.
+      if (['SNAPSHOT_BACKUP_FAILED', 'DISK_CONFLICT', 'WORKSPACE_VERSION_CONFLICT'].includes((error as { code?: string } | null)?.code ?? ''))
+        fail(409, 'STALE_PROPOSAL', 'Nie można bezpiecznie wykonać kopii lub projekt zmienił się. Pliki nie zostały przywrócone.');
+      throw error;
+    } finally { transitioning = false; }
+  }
+
+  async function settleProposalResponse(command: ClientMessage): Promise<{ proposalDuplicate: boolean }> {
+    const { proposalId, accepted, basedOnWorkspaceVersion } = command.payload;
+    const outcome = proposalOutcomes.run(`${command.sessionId}:${proposalId}`,
+      { clientId: command.clientId, accepted, basedOnWorkspaceVersion }, async () => {
+        if (transitioning) fail(409, 'SESSION_TRANSITION', 'Trwa utrwalanie sesji; zachowaj lokalny draft.');
+        const proposal = proposals.find(item => item.proposalId === proposalId);
+        if (!proposal) fail(409, 'STALE_PROPOSAL', 'Propozycja została już rozliczona albo wygasła.');
+        try {
+          if (accepted) await applyAcceptedProposal(proposal, command);
+          return null;
+        } finally {
+          proposals = proposals.filter(item => item.proposalId !== proposalId);
+          await snapshot();
+        }
+      });
+    await outcome.result;
+    return { proposalDuplicate: outcome.duplicate };
+  }
+
   async function receive(ws:WebSocket,raw:string) {
     const peer=peers.get(ws);if(!peer) return;
     let message:ClientMessage|undefined;
@@ -1556,7 +1645,6 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       const op=commandLedger.run(`WS:${message.messageId}`,message,async()=>{
         if(closing) fail(503,'SESSION_CLOSED','Serwer zamyka sesję.');
         assertPeerCurrent();
-        if(transitioning && !['PING','PROPOSAL_RESPONSE','WINDOW_STATE','TIMER_ACTION'].includes(command.type)) fail(409,'SESSION_TRANSITION','Trwa utrwalanie sesji; zachowaj lokalny draft.');
         switch(command.type) {
           case 'VIEW_CHANGED': {
             // A view is a guarded document read, not Run admission. Join the SAME
@@ -1579,58 +1667,13 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             return null;
           case 'TIMER_ACTION': session.timerAction(p.action,p.pauseOnHidden);return null;
           case 'COACH_UNMUTE': session.unmute();return null;
-          case 'CHAT_MESSAGE': {
-            const entry:ChatEntry={messageId:command.messageId,author:'STUDENT',text:redactChatText(p.text,[token,process.env.GEMINI_API_KEY||'']),createdAt:new Date().toISOString(),locale};
-            const nextChat=[...chat,entry];durable?.capture(nextChat,session.getSession(),[],binding?.measurementId);chat=durable?nextChat:nextChat.slice(-100);
-            session.noteNewFact('CHAT'); // Preserve the existing explicit-question veto policy.
-            if (!options.enableCoach) return null;
-            const state=session.getSession();
-            const refusal=!workspace.settings.aiConsent ? (locale==='en'?'AI consent is missing in this folder. Open AI consent settings; your question was not sent to the model.':'Brak zgody AI w tym folderze. Otwórz ustawienia zgody AI; nie wysłano pytania do modelu.') :
-              state.lifecycle==='FINISHED' ? (locale==='en'?'Open a new exercise to ask the coach.':'Otwórz nowe ćwiczenie, aby zadać pytanie trenerowi.') :
-              state.coachMode==='MUTED_MANUAL' ? (locale==='en'?'Unmute the coach and send your question again.':'Włącz trenera i ponownie wyślij pytanie.') :
-              state.presence==='HIDDEN' ? (locale==='en'?'Return to the visible training window and send your question again.':'Wróć do widocznego okna treningu i ponownie wyślij pytanie.') :
-              !coach ? (locale==='en'?'AI coach unavailable. Check provider configuration; no model was called.':'Trener AI niedostępny. Sprawdź konfigurację dostawcy; nie wywołano modelu.') : null;
-            if(refusal)emit('CHAT_REPLY',{replyTo:command.messageId,text:refusal});
-            else coach?.trigger('CHAT',entry);
-            return null;
-          }
+          case 'CHAT_MESSAGE': return acceptChatMessage(command);
           case 'PROPOSAL_REQUEST': {
             const stored=workspace.listSnapshots().find(s=>s.snapshotId===p.snapshotId);
             if(!stored) fail(404,'SNAPSHOT_NOT_FOUND','Nie znaleziono kopii.');
             postProposal({kind:'PROPOSE',proposalKind:'RESTORE_SNAPSHOT',questionText:'Przywrócić wskazaną kopię? Bieżące pliki zostaną zabezpieczone.',snapshotId:p.snapshotId,paths:stored.paths,resetTimer:false});return null;
           }
-          case 'PROPOSAL_RESPONSE': {
-            const outcome=proposalOutcomes.run(`${command.sessionId}:${p.proposalId}`,
-              {clientId:command.clientId,accepted:p.accepted,basedOnWorkspaceVersion:p.basedOnWorkspaceVersion},async()=>{
-              if(transitioning) fail(409,'SESSION_TRANSITION','Trwa utrwalanie sesji; zachowaj lokalny draft.');
-              const proposal=proposals.find(item=>item.proposalId===p.proposalId);
-              if(!proposal) fail(409,'STALE_PROPOSAL','Propozycja została już rozliczona albo wygasła.');
-              try {
-                if(p.accepted) {
-                  if(Date.parse(proposal.expiresAt)<=Date.now() || proposal.basedOnWorkspaceVersion!==p.basedOnWorkspaceVersion || proposal.basedOnWorkspaceVersion!==workspace.workspaceVersion) fail(409,'STALE_PROPOSAL','Projekt zmienił się lub propozycja wygasła.');
-                  if(proposal.kind==='RESTORE_SNAPSHOT'||proposal.kind==='RETRY_FROM_SNAPSHOT') {
-                    transitioning=true;
-                    try {
-                      coach?.abort();session.releaseCoach();
-                      await gate.restoreSnapshot({...authInput(command.clientId,command.sessionId,session.state.controlEpoch),
-                        snapshotId:proposal.snapshotId!,paths:proposal.paths,expectedWorkspaceVersion:proposal.basedOnWorkspaceVersion});
-                      coach?.resetExerciseThread?.();
-                    } catch(error) {
-                      // Only documented pre-effect failures map to stale. Ambiguous recovery stays visible.
-                      if(['SNAPSHOT_BACKUP_FAILED','DISK_CONFLICT','WORKSPACE_VERSION_CONFLICT'].includes((error as {code?:string}).code||''))
-                        fail(409,'STALE_PROPOSAL','Nie można bezpiecznie wykonać kopii lub projekt zmienił się. Pliki nie zostały przywrócone.');
-                      throw error;
-                    } finally {transitioning=false;}
-                  } else if(proposal.kind==='FINISH_EXERCISE') await finish('COMPLETED',proposal.basedOnWorkspaceVersion);
-                  else fail(503,'GENERATION_UNAVAILABLE','Generowanie testów wymaga aktualnego, zwalidowanego planu AI; istniejące asercje pozostają chronione.');
-                }
-                return null;
-              } finally {
-                proposals=proposals.filter(item=>item.proposalId!==p.proposalId);await snapshot();
-              }
-            });
-            await outcome.result;return {proposalDuplicate:outcome.duplicate};
-          }
+          case 'PROPOSAL_RESPONSE': return settleProposalResponse(command);
           default: return fail(400,'UNKNOWN_MESSAGE','Nieobsługiwany komunikat.');
         }
       });

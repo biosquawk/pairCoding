@@ -97,6 +97,7 @@ export const boundedFiles = [
   'tests/integration/static-stream.test.ts',
   'tests/integration/g3-corrections.test.ts',
   'tests/integration/ledger-budget-p1.test.ts',
+  'tests/integration/ledger-http-p1.test.ts',
   'tests/journal-lease-native/lease.test.ts',
   'tests/language-adapters/livebackend-neutral-local-request.test.ts',
   'tests/executor-unstarted-recovery/absent-admission.test.ts',
