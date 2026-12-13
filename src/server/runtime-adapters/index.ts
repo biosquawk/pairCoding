@@ -7,7 +7,7 @@ import type { AdapterFamily, RuntimeProfile, RunProfileV2 } from '../../shared/r
 import { validateRunProfileV2, validateRuntimeProfile } from '../../shared/validation-v2';
 import type { AdapterValidation, ExecutionPlan, PlanContext, TaskRuntimeAdapter } from '../execution/ports';
 import { interpretOutcome, readArtifact, type ArtifactReader } from './outcome';
-export { parseJUnit } from './junit';
+export { parseJUnit } from '../junit';
 export { interpretOutcome, readArtifact } from './outcome';
 export type { ArtifactReader } from './outcome';
 export class AdapterError extends Error { constructor(public readonly code: string, message: string) { super(message); } }

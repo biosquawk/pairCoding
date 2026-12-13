@@ -4,7 +4,7 @@ import { decodeSpec } from '../../../scripts/runtime-spec.mjs';
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { AdapterOutcome, CollectedArtifacts, ExecutionExit, ExecutionPlan } from '../execution/ports';
-import { parseJUnit, REPORT_LIMIT, type JUnitCounts } from './junit';
+import { parseJUnit, REPORT_LIMIT, type JUnitCounts } from '../junit';
 import { inside, readRegular, safeId } from '../execution/files';
 export type ArtifactReader = (file: string, maxBytes: number) => Promise<Uint8Array>;
 /** Bounded regular non-symlink read. Executor supplies scoped, immutable collection, never workspace. */
