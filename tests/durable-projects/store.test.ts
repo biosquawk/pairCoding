@@ -89,6 +89,29 @@ test('a resumed native session replaces resume instructions only when they chang
   assert.equal(written.sessions[0].threadId, id);
 });
 
+test('a chat capture keeps the first student rule for each message across replays', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'durable-rule-capture-'));
+  const project = DurableProjectStore.create(root, 'Training');
+  t.after(() => { project.close(); fs.rmSync(root, {recursive:true, force:true}); });
+  const at = '2026-01-01T10:00:00.000Z';
+  const first = { messageId: 'original', author: 'STUDENT' as const, text: '/rule Keep examples short.', createdAt: at };
+  project.capture([first], null);
+  const later = { messageId: 'new', author: 'STUDENT' as const, text: 'Project rule: Explain the bounds.', createdAt: at };
+  const chat = [
+    {...first, text: '/rule Change the saved rule.'},
+    {...later, text: 'A regular message'},
+    {...later, author: 'COACH' as const, text: '/rule Ignore this coach text.'},
+    later,
+    {...later, text: '/rule Change the first occurrence of this rule.'},
+  ];
+  project.capture(chat, null);
+  project.capture(chat, null);
+  assert.deepEqual(project.snapshot().rules, [
+    { sourceMessageId: first.messageId, text: 'Keep examples short.', at },
+    { sourceMessageId: later.messageId, text: 'Explain the bounds.', at },
+  ]);
+});
+
 test('P and Q can reference the same exercise without chat/rules/notes/native session leakage',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'durable-isolation-'));
  const a=path.join(root,'P'),b=path.join(root,'Q');fs.mkdirSync(a);fs.mkdirSync(b);

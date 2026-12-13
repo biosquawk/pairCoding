@@ -173,10 +173,13 @@ export class DurableProjectStore {
     // Same atomic project capture; no second per-keystroke sprint write/pack scan.
     if(s.sprint?.status==='ACTIVE' && session && currentAttempt(s.sprint).sessionId===session.sessionId)
       s.sprint.elapsedMs=Math.max(s.sprint.elapsedMs,session.timer.elapsedMs);
+    const ruleMessages = new Set(s.rules.map(rule => rule.sourceMessageId));
     for(const message of chat) {
-      if(message.author!=='STUDENT' || s.rules.some(r=>r.sourceMessageId===message.messageId))continue;
+      if(message.author!=='STUDENT' || ruleMessages.has(message.messageId))continue;
       const match=/^(?:\/rule\s+|Project rule:\s*|Zasada projektu:\s*)([^\r\n][\s\S]{0,1999})$/i.exec(message.text.trim());
-      if(match)s.rules.push({text:redactSecrets(match[1]),sourceMessageId:message.messageId,at:message.createdAt});
+      if (!match) continue;
+      s.rules.push({text:redactSecrets(match[1]),sourceMessageId:message.messageId,at:message.createdAt});
+      ruleMessages.add(message.messageId);
     }
     if (session) s.session = {lifecycle: session.lifecycle, timer: copy(session.timer), activeFilePath: session.activeFilePath,
       ...(tokenMeasurementId ? {tokenMeasurementId} : {})};
