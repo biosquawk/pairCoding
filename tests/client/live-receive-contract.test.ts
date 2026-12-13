@@ -233,3 +233,54 @@ test('a recovered coach clears its prior diagnostic without clearing other error
   assert.match(f.client.getState().connectionError ?? '',/RUN_NOT_READY/);
   assert.equal(f.client.getState().isOffline,false);
 });
+
+async function unfocusedResult(t: TestContext, presence: 'BLURRED' | 'HIDDEN') {
+  const f = await fixture(t);
+  const snapshot = structuredClone(f.b);
+  snapshot.project.settings.aiConsent = true;
+  Object.assign(snapshot.session, { aiStatus:'READY', lifecycle:'RUNNING', coachMode:'ACTIVE_WATCHING', presence });
+  snapshot.session.timer.status = 'RUNNING';
+  f.receive(6, 'SESSION_SNAPSHOT', snapshot);
+  await setImmediate();
+  const failed = { ...run(), status:'FAILED', workspaceVersionAtStart:snapshot.session.workspaceVersion,
+    testOutcome:'FAILED', finishedAt:createdAt, exitCode:1, testCount:3,
+    outputTail:'[ERROR]   ParserTest.remove:3 expected: <42> but was: <0>' } as const;
+  f.receive(7, 'RUN_STATE', failed);
+  assert.equal(f.client.getState().activeHintBubble, null);
+  const focused = { ...snapshot.session, presence:'FOCUSED' as const };
+  return { ...f, failed, focused, snapshot };
+}
+
+test('returning to the editor shows the latest local failure once without a coach request', async t => {
+  const f = await unfocusedResult(t, 'BLURRED');
+  f.receive(8, 'SESSION_STATE', f.focused);
+  assert.match(f.client.getState().activeHintBubble?.text ?? '', /remove.*42.*0/);
+  f.client.dismissHintBubble();
+  f.receive(9, 'SESSION_STATE', f.snapshot.session);
+  f.receive(10, 'SESSION_STATE', f.focused);
+  assert.equal(f.client.getState().activeHintBubble, null);
+  assert.deepEqual(f.client.getState().chatEntries, []);
+  assert.ok(!f.sent.some(frame => frame.type === 'CHAT_MESSAGE'));
+});
+
+test('a later test, edit, mute or reconnection retires any deferred local hint', async t => {
+  const f = await unfocusedResult(t, 'HIDDEN');
+  f.receive(8, 'RUN_STATE', { ...f.failed, status:'SUCCEEDED', runId:'passed', testOutcome:'PASSED', exitCode:0 });
+  f.receive(9, 'SESSION_STATE', f.focused);
+  assert.equal(f.client.getState().activeHintBubble, null);
+  f.receive(10, 'SESSION_STATE', f.snapshot.session);
+  f.receive(11, 'RUN_STATE', { ...f.failed, runId:'before-mute' });
+  f.receive(12, 'SESSION_STATE', { ...f.snapshot.session, coachMode:'MUTED_MANUAL' });
+  f.receive(13, 'SESSION_STATE', f.focused);
+  assert.equal(f.client.getState().activeHintBubble, null);
+  f.receive(14, 'SESSION_STATE', f.snapshot.session);
+  f.receive(15, 'RUN_STATE', { ...f.failed, runId:'before-reconnect' });
+  f.receive(16, 'SESSION_SNAPSHOT', f.snapshot);
+  await setImmediate();
+  f.receive(17, 'SESSION_STATE', f.focused);
+  assert.equal(f.client.getState().activeHintBubble, null);
+  f.receive(18, 'SESSION_STATE', f.snapshot.session);
+  f.receive(19, 'RUN_STATE', { ...f.failed, runId:'before-edit' });
+  f.receive(20, 'SESSION_STATE', { ...f.focused, workspaceVersion:f.focused.workspaceVersion + 1 });
+  assert.equal(f.client.getState().activeHintBubble, null);
+});

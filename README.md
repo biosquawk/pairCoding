@@ -245,8 +245,11 @@ Po skonfigurowaniu dostawcy AI asysta jest domyślnie włączona w nowych ćwicz
 Pierwsza potwierdzona edycja kodu albo pytanie na czacie uruchamia sesję.
 Gdy testy bieżącej wersji kodu nie przejdą, IDE może pokazać dymek
 „Lokalny wynik testów”. Przy liczbowym wyniku asercji JUnit porównuje
-wartości oczekiwaną i otrzymaną. Ta wskazówka działa w przeglądarce,
-bez wysyłania kodu do modelu. Działa również przy zatrzymanym zegarze.
+wartości oczekiwaną i otrzymaną. Przy błędzie kompilacji Javy wskazuje
+wiersz w otwartym pliku i podpowiada, co w nim sprawdzić. Jeśli wynik
+nadejdzie podczas pracy w innym oknie, po powrocie zobaczysz podpowiedź
+dla nadal aktualnego pliku i wyniku. Te wskazówki działają w przeglądarce
+również przy zatrzymanym zegarze i nie wymagają wysłania kodu do modelu.
 Wyciszenie trenera i brak zgody AI wyłączają ją. Aby uzyskać analizę modelu, wpisz pytanie na czacie albo
 komentarz w kodzie, np. `// AI: Dlaczego ten test nie przechodzi?`.
 

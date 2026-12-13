@@ -2,7 +2,7 @@ import { t } from '../i18n';
 import { CHAT_MESSAGE_MAX_CHARACTERS, CHAT_TEXT_TOO_LONG, fitsChatText } from '../shared/chatText';
 import {isLocale,validProjectWorkspace,type DurableProject,type DurableProjectState,type Locale,type ProjectWorkspace} from '../shared/durable-project';
 import { ServicePreparationV2 } from './ServicePreparationV2';
-import { testFailureHint } from './testFailureHint';
+import { isCurrentLocalFailure, testFailureHint } from './testFailureHint';
 import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ProjectV2, type RunV2, type SettingsV2, type RunRequestV2, type UpdateSettingsRequestV2 } from '../shared/runtime-v2';
 import type { MutationIdentity } from '../shared/runtime-mutation-v2';
 import type { LanguageAuthorityV2, AutosaveAckEnvelope } from './runtimeWiringV2';
@@ -246,6 +246,7 @@ export class LiveBackend {
   }
   private latestRuntimeRun: {run:RunV2;seq:number;projectId:string;sessionId:string}|null=null;
   private lastTestHint?: {sessionId: string; workspaceVersion: number; text: string};
+  private deferredTestHint?: {generation: number; path: string; version: number};
   private connectionGeneration = id();
   private maintenanceSourceRevision = 0;
   private sourceRequests = 0;
@@ -740,6 +741,7 @@ export class LiveBackend {
     this.state.coachModelTier = this.state.durableProject?.coachModelTier ?? session.coachModelTier ?? this.state.coachModelTier;
     this.state.sessionStatus = session.timer.status; this.state.pauseOnHidden = session.timer.pauseOnHidden;
     this.state.windowPresence = session.presence; this.state.elapsedMs = session.timer.elapsedMs; this.state.limitMs = session.timer.limitMs ?? 0;
+    this.resumeTestHint(session);
     clearInterval(this.tick);
     const at = Date.now();
     if (session.timer.status === 'RUNNING' || session.timer.status === 'OVERTIME') this.tick = setInterval(() => {
@@ -1106,13 +1108,31 @@ export class LiveBackend {
     }
   }
 
+  private resumeTestHint(session: Wire.Session) {
+    const pending = this.deferredTestHint;
+    if (!pending) return;
+    const latest = this.latestRuntimeRun;
+    this.deferredTestHint = undefined;
+    if (!this.synced || !latest || latest.sessionId !== session.sessionId || pending.generation !== this.generation ||
+        pending.path !== this.state.activePath || pending.version !== this.documents.get(pending.path)?.version ||
+        !isCurrentLocalFailure(latest.run, session)) return;
+    this.updateTestHint(latest.run, session);
+  }
+
   private updateTestHint(run: RunV2, session: Wire.Session) {
+    this.deferredTestHint = undefined;
     if (this.state.activeHintBubble?.id === 'test-' + run.runId && !run.workspaceChangedDuringRun) return;
     if (this.state.activeHintBubble?.id.startsWith('test-')) this.state.activeHintBubble = null;
     if (run.testOutcome === 'PASSED') this.lastTestHint = undefined;
     if (!this.state.projectSettings.aiConsent || this.preparing || this.vetoPending || this.saves.size || this.state.activeHintBubble) return;
     const file = this.documents.get(this.state.activePath);
     if (!file) return;
+    // A build may finish while the learner is looking at a terminal. Remember
+    // only its live editor scope, never replay a historical result on connect.
+    if (session.presence !== 'FOCUSED' && isCurrentLocalFailure(run, session)) {
+      this.deferredTestHint = {generation: this.generation, path: file.path, version: file.version};
+      return;
+    }
     const hint = testFailureHint(run, session, file, this.state.locale);
     if (!hint) return;
     const previous = this.lastTestHint;
