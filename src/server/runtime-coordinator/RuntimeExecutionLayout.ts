@@ -17,7 +17,18 @@ export interface RuntimeExecutionLayout {
   readonly projectId: string;
   readonly workspaceRoot: string;
 }
-const inside = (root: string, candidate: string) => candidate === root || candidate.startsWith(root + path.sep);
+function inside(root: string, candidate: string) {
+  const relative = path.relative(root, candidate);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+function installationOwner(bytes: Buffer, workspaceRoot: string, projectId: string): string | undefined {
+  const record = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  if (!record || canonical(Object.keys(record).sort()) !== canonical(['installationId','projectId','version','workspaceRoot']) ||
+      record.version !== 1 || record.workspaceRoot !== workspaceRoot || record.projectId !== projectId || !validId(record.installationId))
+    return;
+  return record.installationId;
+}
 const planHash = (plan: ExecutionPlan) => sha256(canonical(plan));
 
 export function createRuntimeExecutionLayout(applicationStateDirectory: string, workspaceRoot: string, projectId: string, readOnlyRoots: readonly string[] = []): RuntimeExecutionLayout {
@@ -39,25 +50,25 @@ export function createRuntimeExecutionLayout(applicationStateDirectory: string, 
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     bytes = readRecord(file, 4096)!;
   }
-  const record = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  if (!record || canonical(Object.keys(record).sort()) !== canonical(['installationId','projectId','version','workspaceRoot']) ||
-      record.version !== 1 || record.workspaceRoot !== workspaceRoot || record.projectId !== projectId || !validId(record.installationId))
+  const installationId = installationOwner(bytes, workspaceRoot, projectId);
+  if (!installationId)
     throw new AppError(409, 'RUNTIME_OWNERSHIP_CHANGED', 'Retain original execution ownership; do not replace installation identity.');
   const runRoot = path.join(stateDirectory, 'runs'); privateDirectory(runRoot);
   const journalDirectory = path.join(stateDirectory, 'journal'); privateDirectory(journalDirectory);
-  return Object.freeze({ stateDirectory, runRoot, journalDirectory, installationId: record.installationId, projectId, workspaceRoot });
+  return Object.freeze({ stateDirectory, runRoot, journalDirectory, installationId, projectId, workspaceRoot });
 }
 
 async function retireRelocatedRuns(retained: RuntimeExecutionLayout, plans: readonly ExecutionPlan[],
   retiredPlanHashes: readonly string[], unresolvedRun: boolean): Promise<string[]> {
-  const { workspaceRoot, stateDirectory, journalDirectory, runRoot, projectId, installationId } = retained;
-  if (unresolvedRun || fs.existsSync(workspaceRoot) || journalDirectory !== path.join(stateDirectory, 'journal') ||
-      runRoot !== path.join(stateDirectory, 'runs') || path.basename(stateDirectory) !== sha256(workspaceRoot))
-    throw Error('Foreign retained layout');
+  const {workspaceRoot, stateDirectory, journalDirectory, runRoot, projectId, installationId} = retained;
+  // existsSync follows a dangling link and also hides lookup failures. Only
+  // a genuinely absent original name permits re-anchoring a moved exercise.
+  if (unresolvedRun || fs.lstatSync(workspaceRoot, {throwIfNoEntry:false}) ||
+      journalDirectory !== path.join(stateDirectory, 'journal') || runRoot !== path.join(stateDirectory, 'runs') ||
+      path.basename(stateDirectory) !== sha256(workspaceRoot)) throw Error('Foreign retained layout');
   canonicalDirectory(journalDirectory);
-  const installation = JSON.parse(readRecord(path.join(stateDirectory, 'installation.json'), 4096)!.toString());
-  if (installation.version !== 1 || installation.workspaceRoot !== workspaceRoot ||
-      installation.projectId !== projectId || installation.installationId !== installationId)
+  const bytes = readRecord(path.join(stateDirectory, 'installation.json'), 4096)!;
+  if (!installationId || installationOwner(bytes, workspaceRoot, projectId) !== installationId)
     throw Error('Foreign retained layout');
 
   const records = await new DurableRunJournal(journalDirectory, installationId).list();
@@ -73,6 +84,18 @@ async function retireRelocatedRuns(retained: RuntimeExecutionLayout, plans: read
   return [...retiredPlanHashes, ...settled];
 }
 
+function readRetainedLayout(bytes: Buffer): {layout: RuntimeExecutionLayout; retired: string[]} {
+  const value = JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(bytes));
+  if (!value || ![1,2].includes(value.version)) throw Error('Corrupt retained execution layout');
+  const body = value.version === 2 ? {layout:value.layout, retiredPlanHashes:value.retiredPlanHashes} : value.layout;
+  if (value.sha256 !== sha256(canonical(body))) throw Error('Corrupt retained execution layout');
+  if (!value.layout) throw Error('Foreign retained layout');
+  const retired = value.version === 2 ? value.retiredPlanHashes : [];
+  if (!Array.isArray(retired) || !retired.every((digest: unknown) =>
+    typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest))) throw Error('Corrupt retired Run inventory');
+  return {layout:value.layout, retired};
+}
+
 /** Stable per-project anchor is independent of today's runnable settings/configuration.
  * On the first upgraded startup, original admissions locate the original private layout;
  * no scanning/discovery or later prepared-cache lookup is permitted. */
@@ -84,16 +107,9 @@ export async function retainRuntimeExecutionLayout(dataDirectory:string, applica
   let retiredPlanHashes: string[] = [];
   let moved = false;
   if(bytes) {
-    const value=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(bytes));
-    const body = value.version === 2 ? {layout:value.layout, retiredPlanHashes:value.retiredPlanHashes} : value.layout;
-    if(![1,2].includes(value.version) || value.sha256!==sha256(canonical(body)))throw Error('Corrupt retained execution layout');
-    retained=value.layout;
-    if(!retained)throw Error('Foreign retained layout');
-    if (value.version===2) {
-      if (!Array.isArray(value.retiredPlanHashes) || !value.retiredPlanHashes.every((digest: unknown) =>
-        typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest))) throw Error('Corrupt retired Run inventory');
-      retiredPlanHashes = value.retiredPlanHashes;
-    }
+    const previous = readRetainedLayout(bytes);
+    retained = previous.layout;
+    retiredPlanHashes = previous.retired;
     if (retained.workspaceRoot === workspaceRoot) {
       if (retained.projectId !== projectId) throw Error('Foreign retained layout');
       applicationStateDirectory=path.dirname(path.dirname(retained.stateDirectory));

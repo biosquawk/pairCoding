@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { createRuntimeExecutionLayout } from '../../src/server/runtime-coordinator/RuntimeExecutionLayout';
+import { createRuntimeExecutionLayout, retainRuntimeExecutionLayout } from '../../src/server/runtime-coordinator/RuntimeExecutionLayout';
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'execution-layout-'));
   const project = path.join(root, 'project'), state = path.join(root, 'runtime-state'); fs.mkdirSync(project);
@@ -45,10 +45,33 @@ test('SEAM corrupted/foreign identity never resets, discards or overwrites retai
 
 test('SEAM read-only prepared roots cannot become writable runtime state, checks precede ANY mkdir', t => {
   const f = fixture(t);
-  for (const selected of [f.state, path.join(f.state, 'prepared'), f.root]) {
+  for (const selected of [f.state, path.join(f.state, 'prepared'), f.root,
+    f.state+path.sep, f.root+path.sep+'unused'+path.sep+'..', path.parse(f.root).root]) {
     assert.throws(() => createRuntimeExecutionLayout(f.state, f.project, 'project-id', [selected]), { code: 'UNSAFE_RUNTIME_STATE' });
     assert.equal(fs.existsSync(f.state), false);
   }
+});
+test('SEAM moving a project cannot retire a dangling original name or altered installation identity',async t=>{
+  const f=fixture(t),moved=path.join(f.root,'moved');
+  fs.mkdirSync(path.join(f.project,'.paircoach'));
+  const owner=await retainRuntimeExecutionLayout(path.join(f.project,'.paircoach'),f.state,f.project,'before',[]);
+  fs.renameSync(f.project,moved);
+  const data=path.join(moved,'.paircoach'), anchor=path.join(data,'runtime-execution-layout.json');
+  const previous=fs.readFileSync(anchor);
+  const reopen=()=>retainRuntimeExecutionLayout(data,f.state,moved,'after',[]);
+  fs.symlinkSync(path.join(f.root,'missing'),f.project,'dir');
+  await assert.rejects(reopen(),/Foreign retained layout/);
+  assert.deepEqual(fs.readFileSync(anchor),previous);
+  fs.unlinkSync(f.project);
+  const installation=path.join(owner.stateDirectory,'installation.json');
+  const original=fs.readFileSync(installation);
+  fs.writeFileSync(installation,JSON.stringify({...JSON.parse(original.toString()),extra:true}));
+  await assert.rejects(reopen(),/Foreign retained layout/);
+  assert.deepEqual(fs.readFileSync(anchor),previous);
+  fs.writeFileSync(installation,original);
+  const next=await reopen();
+  assert.notEqual(next.installationId,owner.installationId);
+  assert.deepEqual(await reopen(),next);
 });
 test('SEAM absent installation record with retained Run journal refuses a replacement identity', t => {
   const f = fixture(t), layout = createRuntimeExecutionLayout(f.state, f.project, 'project-id');
