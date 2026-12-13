@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ExecutionPort } from '../execution/ports';
 import type { ExecutionView, ImageLock, ImageLockEntry, ModeReadiness, RunKind, RunProfileV2, RuntimeCatalog, RuntimeConfigV1, RuntimeProblem, RuntimeProfile, SettingsV2, TaskField } from '../../shared/runtime-v2';
-import { validateCatalogImageReferences, validateImageLock, validateRuntimeCatalog, validateRuntimeConfigV1, validateSettingsV2, validateTaskForProfile } from '../../shared/validation-v2';
+import { validateCatalogImageReferences, validateImageLock, validateRuntimeCatalog, validateRuntimeConfigV1, validateModeReadiness, validateSettingsV2, validateTaskForProfile } from '../../shared/validation-v2';
 
 export interface RuntimeEnvironment { PAIRCOACH_RUNTIME_PROFILE?: string; PAIRCOACH_WORKSPACE_DIR?: string }
 export interface ResolvedRuntime {
@@ -48,6 +48,17 @@ function jsonFile(file: string): unknown {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, count)));
   } finally { fs.closeSync(fd); }
 }
+function resolveImages(configPath: string, configurationGeneration: string, catalog: RuntimeCatalog,
+  local: LocalRuntimeConfiguration): ResolvedRuntime {
+  const { config, profile } = local;
+  const imageLock = jsonFile(path.resolve(path.dirname(configPath), config.imageLock));
+  if (!validateImageLock(imageLock) || !validateCatalogImageReferences(catalog, imageLock, profile.id))
+    throw Error('Selected image pins or supplied tool references are invalid');
+  return { ...local, configurationGeneration, configPath, catalog, imageLock,
+    image: imageLock.images.find(i => i.key === profile.imageLockKey)!,
+    languageImage: profile.language.imageLockKey === null ? null : imageLock.images.find(i => i.key === profile.language.imageLockKey)! };
+}
+
 /** New generation on EVERY load, including failures. Env is explicitly injected, not forwarded to processes. */
 export function loadRuntimeConfiguration(options: { configPath: string; environment?: RuntimeEnvironment; explicitWorkspaceRoot?: string }): RuntimeConfiguration {
   const configurationGeneration = randomUUID();
@@ -65,11 +76,7 @@ export function loadRuntimeConfiguration(options: { configPath: string; environm
     const workspace = options.explicitWorkspaceRoot ?? options.environment?.PAIRCOACH_WORKSPACE_DIR ?? config.workspaceRoot;
     if (!workspace || /[\x00-\x1f\x7f]/.test(workspace)) throw Error('Invalid workspace root');
     local={config,profile,workspaceRoot:path.resolve(base,workspace)};
-    const imageLock = jsonFile(path.resolve(base,config.imageLock));
-    if (!validateImageLock(imageLock) || !validateCatalogImageReferences(catalog,imageLock,profile.id)) throw Error('Selected image pins or supplied tool references are invalid');
-    const resolved: ResolvedRuntime = { configurationGeneration, configPath, workspaceRoot: path.resolve(base, workspace), config, catalog, imageLock,
-      profile, image: imageLock.images.find(i => i.key === profile.imageLockKey)!,
-      languageImage: profile.language.imageLockKey === null ? null : imageLock.images.find(i => i.key === profile.language.imageLockKey)! };
+    const resolved = resolveImages(configPath, configurationGeneration, catalog, local);
     return freeze({ configurationGeneration, resolved, problem: null, local });
   } catch {
     // Paths/config bytes may contain sensitive data. Never echo parser errors or environment values to UI.
@@ -90,8 +97,6 @@ export interface RuntimeModeProbe {
   probe(runtime: ResolvedRuntime, mode: RunKind, run: RunProfileV2): Promise<ModeReadiness>;
 }
 export interface RuntimeReadinessDependencies { execution: Pick<ExecutionPort, 'readiness'>; probe: RuntimeModeProbe; timeoutMs?: number }
-const wellFormed = (m: ModeReadiness): boolean => !!m && typeof m.canRun === 'boolean' &&
-  (m.canRun ? m.problem === null : !!m.problem && (['code','message','recovery'] as const).every(k => typeof m.problem![k] === 'string' && m.problem![k].length > 0) && typeof m.problem.retryable === 'boolean');
 class ReadinessDeadlineError extends Error {}
 async function bounded<T>(operation: () => Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -109,12 +114,30 @@ export function describeRunSelector(settings: SettingsV2, profile: RuntimeProfil
   return { run, problem: null };
 }
 
+async function probeMode(runtime: ResolvedRuntime, mode: RunKind, selector: ReturnType<typeof describeRunSelector>,
+  engine: ModeReadiness, probe: RuntimeModeProbe, timeoutMs: number): Promise<ModeReadiness> {
+  if (selector.problem !== null) return denied(selector.problem);
+  if (!engine.canRun) return structuredClone(engine);
+  try {
+    const result = await bounded(() => probe.probe(runtime, mode, structuredClone(selector.run)), timeoutMs);
+    if (!validateModeReadiness(result)) throw Error('Invalid probe response');
+    return structuredClone(result);
+  } catch {
+    return denied(runtimeProblem('PREPARE_REQUIRED', 'Current project dependencies could not be confirmed ready.',
+      'Run explicit runtime preparation for this project and retry.', true));
+  }
+}
+
+function runtimeView(configuration: RuntimeConfiguration): ExecutionView['runtime'] {
+  const selected=configuration.resolved??configuration.local;
+  return { profileId: selected?.profile.id ?? null, label: selected?.profile.label ?? '',
+    configurationGeneration: configuration.configurationGeneration, state: 'READY', problem: null,
+    taskFields: runtimeTaskFields(selected?.profile) };
+}
+
 /** No execution/mutation. A false mode never disables the editor. Every invocation re-probes dependency readiness. */
 export async function aggregateRuntimeReadiness(configuration: RuntimeConfiguration, settings: unknown, dependencies: RuntimeReadinessDependencies): Promise<ExecutionView> {
-  const selected=configuration.resolved??configuration.local;
-  const runtime = { profileId: selected?.profile.id ?? null, label: selected?.profile.label ?? '',
-    configurationGeneration: configuration.configurationGeneration, state: 'READY' as ExecutionView['runtime']['state'], problem: null as RuntimeProblem | null,
-    taskFields: runtimeTaskFields(selected?.profile) };
+  const runtime = runtimeView(configuration);
   const failBoth = (problem: RuntimeProblem, state: ExecutionView['runtime']['state']): ExecutionView => ({ runtime: { ...runtime, state, problem }, modes: { RUN_MAIN: denied(problem), RUN_TESTS: denied(problem) } });
   if (configuration.problem !== null) return failBoth(configuration.problem, 'CONFIG_ERROR');
   if (!validateSettingsV2(settings)) return failBoth(runtimeProblem('LEGACY_RUN_PROFILE_REQUIRES_MIGRATION', 'Execution requires explicitly saved V2 settings; original settings are preserved.', 'Review task selectors and explicitly save V2 settings. No commands are inferred. You can keep editing.'), 'CONFIG_ERROR');
@@ -139,18 +162,11 @@ export async function aggregateRuntimeReadiness(configuration: RuntimeConfigurat
       ? runtimeProblem('RUNTIME_READINESS_TIMEOUT', 'Execution readiness measurement exceeded its deadline.', 'Retry current readiness. Cache, engine and image checks must complete before Run; editing remains available.', true)
       : runtimeProblem('RUNTIME_READINESS_UNAVAILABLE', 'Execution readiness could not be measured.', 'Retry current readiness and check the runtime configuration. No host fallback is used; editing remains available.', true), 'PREPARE_REQUIRED');
   }
-  if (readiness?.configurationGeneration !== configuration.configurationGeneration || !wellFormed(readiness?.modes?.RUN_MAIN) || !wellFormed(readiness?.modes?.RUN_TESTS))
+  if (readiness?.configurationGeneration !== configuration.configurationGeneration || !validateModeReadiness(readiness?.modes?.RUN_MAIN) || !validateModeReadiness(readiness?.modes?.RUN_TESTS))
     return failMeasurement(runtimeProblem('RUNTIME_READINESS_INVALID', 'Execution readiness evidence is stale or invalid.', 'Reload the current configuration and measure readiness again. No execution is permitted from invalid evidence.', true), 'CONFIG_ERROR');
   const modes = {} as ExecutionView['modes'];
   for (const mode of ['RUN_MAIN','RUN_TESTS'] as const) {
-    const { run, problem } = selectors[mode];
-    if (problem !== null) { modes[mode] = denied(problem); continue; }
-    if (!readiness.modes[mode].canRun) { modes[mode] = structuredClone(readiness.modes[mode]); continue; }
-    try {
-      const probed = await bounded(() => dependencies.probe.probe(resolved, mode, structuredClone(run)), timeoutMs);
-      if (!wellFormed(probed)) throw Error('Invalid probe response');
-      modes[mode] = structuredClone(probed);
-    } catch { modes[mode] = denied(runtimeProblem('PREPARE_REQUIRED', 'Current project dependencies could not be confirmed ready.', 'Run explicit runtime preparation for this project and retry.', true)); }
+    modes[mode] = await probeMode(resolved, mode, selectors[mode], readiness.modes[mode], dependencies.probe, timeoutMs);
   }
   // A failed mode must not suppress an independently ready mode. Task problems live per-mode.
   if (!Object.values(modes).some(m => m.canRun)) {

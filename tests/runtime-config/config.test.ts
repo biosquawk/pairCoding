@@ -185,3 +185,22 @@ test('existing prepared catalog lacking timeout descriptor exposes explicit 15mi
   const invalid=createRuntimeSettingsDraftV2(base);invalid.RUN_MAIN.fields.timeoutMs='3600001';
   assert.throws(()=>buildRuntimeSettingsV2(base,invalid,fields));
 });
+
+test('untrusted readiness fields cannot break the editor snapshot or invalidate the other mode',async t=>{
+  const configuration=fixture(t).load();
+  const extra={...okay,trace:'unvalidated internal output'};
+  const d=deps(configuration);
+  let probes=0;
+  d.probe.probe=async()=> ++probes===1 ? extra : okay;
+  const view=await aggregateRuntimeReadiness(configuration,settings(),d);
+  assert.equal(view.modes.RUN_MAIN.canRun,false);
+  assert.equal(view.modes.RUN_TESTS.canRun,true);
+  assert.ok(validateExecutionView(view));
+  assert.doesNotMatch(JSON.stringify(view),/unvalidated internal output/);
+
+  const malformed=deps(configuration,{...bad('IMAGE_MISSING'),trace:extra.trace} as ModeReadiness);
+  const rejected=await aggregateRuntimeReadiness(configuration,settings(),malformed);
+  assert.equal(rejected.runtime.problem?.code,'RUNTIME_READINESS_INVALID');
+  assert.ok(validateExecutionView(rejected));
+  assert.doesNotMatch(JSON.stringify(rejected),/unvalidated internal output/);
+});

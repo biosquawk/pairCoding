@@ -10,7 +10,7 @@ import type { ProjectV2 } from './runtime-v2';
 import { ProtocolV2Schema } from './protocol-v2.schema';
 import { definitionRegistry } from './schema-v2';
 import { TokenUsageCallSchema, type TokenUsageCall } from './token-usage';
-import type { ExecutionView, ImageLock, RunProfileV2, RunRequestV2, RuntimeCatalog, RuntimeConfigV1, RuntimeProfile, RunV2, SettingsV2, TaskField, TaskRunConfig, UpdateSettingsRequestV2 } from './runtime-v2';
+import type { ExecutionView, ModeReadiness, ImageLock, RunProfileV2, RunRequestV2, RuntimeCatalog, RuntimeConfigV1, RuntimeProfile, RunV2, SettingsV2, TaskField, TaskRunConfig, UpdateSettingsRequestV2 } from './runtime-v2';
 import type { AnalysisSource, CancelRequest, CompleteRequest, CompleteResult, CompletionItem, DiagnosticsResult, DocumentStamp, LanguageClientMessage, LanguageFileOperation, LanguageServerMessage, LanguageView, OpenOrChange } from './language-v2';
 import { LANGUAGE_LIMITS as B } from './language-v2';
 const ajv = new Ajv2020({ strict: true, allErrors: false, coerceTypes: false, removeAdditional: false, useDefaults: false, ownProperties: true });
@@ -56,13 +56,18 @@ function guard<T>(schema: object, semantic: (v: T) => boolean = () => true, maxB
 const unique = (values: readonly unknown[]) => new Set(values).size === values.length;
 export const validateTokenUsageCall = guard<TokenUsageCall>(TokenUsageCallSchema, call =>
   call.status === 'MEASURED' ? call.counts !== null : call.counts === null, 2048);
+function validTaskBounds({ key, min, max }: TaskField): boolean {
+  if (min === null || max === null || min > max) return false;
+  if (key === 'timeoutMs') return min >= 1000 && max <= 3600000;
+  return key === 'entry.containerPort' && min >= 1 && max <= 65535;
+}
+
 const fieldsValid = (fields: TaskField[]) => unique(fields.map(f=>f.key)) && fields.every(f => {
   if (!unique(f.choices.map(c=>c.value))) return false;
   if (f.input === 'CHOICE') return f.choices.length > 0 && f.min === null && f.max === null &&
     (f.key !== 'entry.kind' || f.choices.every(c=>['SCRIPT','MODULE','JAVA_MAIN','SPRING_BOOT','TESTS'].includes(c.value)));
   if (f.choices.length) return false;
-  if (f.input === 'INTEGER') return ['entry.containerPort','timeoutMs'].includes(f.key) && f.min !== null && f.max !== null &&
-    f.min <= f.max && (f.key === 'timeoutMs' ? f.min >= 1000 && f.max <= 3600000 : f.min >= 1 && f.max <= 65535);
+  if (f.input === 'INTEGER') return validTaskBounds(f);
   if (f.min !== null || f.max !== null) return false;
   if (f.key === 'entry.kind' || f.key === 'entry.containerPort' || f.key === 'timeoutMs') return false;
   return f.input === (['workingDirectory','entry.path','tests.paths'].includes(f.key) ? 'PATH' : 'TEXT');
@@ -108,6 +113,8 @@ export function validateTaskForProfile(profile: unknown, run: unknown): boolean 
 }
 export const validateRunRequestV2 = guard<RunRequestV2>(R.RunRequestV2Schema);
 export const validateUpdateSettingsRequestV2 = guard<UpdateSettingsRequestV2>(R.UpdateSettingsRequestV2Schema,v=>validateSettingsV2(v.settings));
+export const validateModeReadiness = guard<ModeReadiness>(R.ModeReadinessSchema, mode =>
+  mode.canRun === (mode.problem === null));
 export const validateExecutionView = guard<ExecutionView>(R.ExecutionViewSchema,v=>fieldsValid(v.runtime.taskFields) &&
   (v.runtime.state === 'READY' ? v.runtime.problem === null && v.runtime.profileId !== null : v.runtime.problem !== null) &&
   Object.values(v.modes).every(m=>m.canRun ? m.problem === null && v.runtime.state === 'READY' : m.problem !== null));
@@ -115,12 +122,21 @@ const serviceUrlValid = (url:string) => {
   try { const u=new URL(url); return u.protocol === 'http:' && u.hostname === '127.0.0.1' && Number(u.port)>=1 && Number(u.port)<=65535 && !u.username && !u.password; }
   catch { return false; }
 };
-export const validateRunV2 = guard<RunV2>(R.RunV2Schema,v=>v.outputTail.length <= 65536 &&
-  (v.status !== 'PROCESS_STOP_UNCONFIRMED' || v.processProblem?.code === 'PROCESS_STOP_UNCONFIRMED') &&
-  (v.processProblem?.code !== 'PROCESS_STOP_UNCONFIRMED' || v.status === 'PROCESS_STOP_UNCONFIRMED') &&
-  (v.testOutcome !== 'PASSED' || v.mode === 'RUN_TESTS' && v.status === 'SUCCEEDED' && v.exitCode === 0 && v.testCount !== null && v.testCount > 0) &&
-  (!['STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(v.status) || v.finishedAt === null) &&
-  (v.serviceReadiness === null || (v.serviceReadiness.ready ? v.serviceReadiness.url !== null && serviceUrlValid(v.serviceReadiness.url) && v.status === 'RUNNING' : v.serviceReadiness.url === null)));
+function validServiceReadiness(run: RunV2) {
+  const service = run.serviceReadiness;
+  if (!service) return true;
+  if (!service.ready) return service.url === null;
+  return run.status === 'RUNNING' && service.url !== null && serviceUrlValid(service.url);
+}
+function consistentRunStatus(run: RunV2) {
+  const uncertain = run.status === 'PROCESS_STOP_UNCONFIRMED';
+  if (uncertain !== (run.processProblem?.code === 'PROCESS_STOP_UNCONFIRMED')) return false;
+  if ((uncertain || run.status === 'STOPPING') && run.finishedAt !== null) return false;
+  return run.testOutcome !== 'PASSED' ||
+    (run.mode === 'RUN_TESTS' && run.status === 'SUCCEEDED' && run.exitCode === 0 && run.testCount !== null && run.testCount > 0);
+}
+export const validateRunV2 = guard<RunV2>(R.RunV2Schema, run =>
+  run.outputTail.length <= 65536 && consistentRunStatus(run) && validServiceReadiness(run));
 const stampValid = (s: DocumentStamp) => s.documentVersion === null || s.documentVersion === s.baseDocumentVersion;
 export const validateDocumentStamp = guard<DocumentStamp>(L.DocumentStampSchema,stampValid);
 const rangeValid = (r: CompletionItem['primary']['range']) => r.startLine < r.endLine || r.startLine === r.endLine && r.startColumn <= r.endColumn;
