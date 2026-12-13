@@ -6,6 +6,7 @@ import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { WorkspaceService } from '../../src/server/WorkspaceService';
 import { WriteGate } from '../../src/server/WriteGate';
+import { buildContext } from '../../src/server/coach/context';
 import { fixture, open, code } from './helpers';
 
 // No existing oracle is changed; these exercise the actual service and real disk.
@@ -46,6 +47,33 @@ test('listing snapshots verifies payloads without creating base64 copies', t => 
 
   fs.writeFileSync(path.join(f.data, 'snapshots-v1', snapshot.snapshotId, '0.bin'), Buffer.alloc(raw.length, 0x78));
   assert.throws(() => f.workspace.listSnapshots(), code('RECOVERY_REQUIRED'));
+});
+
+test('coach context reads payloads only for the oldest and latest nineteen snapshots', t => {
+  const f = fixture(t, { 'a.ts': 'snapshot selection fixture\n' });
+  f.workspace.updateSettings({ ...f.workspace.settings, aiConsent: true });
+  for (let i = 0; i < 23; i++) f.workspace.createSnapshot(`Backup ${i}`);
+  const all = f.workspace.listSnapshots();
+  const selected = [all[0], ...all.slice(-19)].map(snapshot => snapshot.snapshotId);
+  const base = path.join(f.data, 'snapshots-v1');
+  const read = fs.openSync;
+  const opened: string[] = [];
+  t.mock.method(fs, 'openSync', (file: fs.PathLike, ...args: unknown[]) => {
+    if (typeof file === 'string' && file.startsWith(base + path.sep) && path.basename(file) === '0.bin') {
+      opened.push(path.basename(path.dirname(file)));
+    }
+    return Reflect.apply(read, fs, [file, ...args]);
+  });
+  syncBuiltinESMExports();
+
+  const context = () => buildContext(f.workspace, f.session.getSession(), [], null, []);
+  assert.deepEqual(context().availableSnapshots?.map(snapshot => snapshot.snapshotId), selected);
+  assert.deepEqual(opened, selected);
+  fs.writeFileSync(path.join(base, all[1].snapshotId, '0.bin'), 'damaged old backup');
+  assert.equal(context().availableSnapshots?.length, 20);
+  assert.throws(() => f.workspace.listSnapshots(), code('RECOVERY_REQUIRED'));
+  fs.writeFileSync(path.join(base, selected[0], '0.bin'), 'damaged visible backup');
+  assert.throws(context, code('RECOVERY_REQUIRED'));
 });
 
 test('snapshot identity is stable even before first persistence; opening does not create private data', t => {

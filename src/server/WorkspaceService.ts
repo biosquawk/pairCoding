@@ -1058,7 +1058,7 @@ export class WorkspaceService extends EventEmitter {
     return yield* this.snapshotStore.putSteps(label, captured.version, captured.files, captured.validate);
   }
 
-  listSnapshots(): Snapshot[] { this.assertReadable(); return this.snapshotStore.list(); }
+  listSnapshots(limit?: number): Snapshot[] { this.assertReadable(); return this.snapshotStore.list(limit); }
   /** Internal frozen material only: never an automatic AI, wire, or log payload. */
   readSnapshot(snapshotId: string): FrozenSnapshot { this.assertReadable(); return this.snapshotStore.read(snapshotId); }
 

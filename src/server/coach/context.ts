@@ -10,9 +10,10 @@ export interface ContextWorkspace {
   settings: Settings;
   listFiles(): { path: string; kind: string }[];
   getDocument(path: string): Document;
-  listSnapshots?(): Snapshot[];
+  listSnapshots?(limit?: number): Snapshot[];
 }
 export const CONTEXT_DOCUMENT_BYTES = 65536;
+const COACH_SNAPSHOT_LIMIT = 20;
 export const ALLOWED_PROPOSAL_KINDS = ['RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'] as const;
 export type EditorRequest = SourceRequest & { path: string; documentVersion: number };
 export interface CoachContext {
@@ -166,10 +167,11 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
   }
   const allowed = (path: string | null) => path && entries.some(entry => entry.path === path) ? path : null;
   const redact = (value: string) => redactSecrets(value, sensitiveValues);
-  const snapshots = request ? [] : workspace.listSnapshots?.() ?? [];
+  const snapshots = request ? [] : workspace.listSnapshots?.(COACH_SNAPSHOT_LIMIT) ?? [];
   // The workspace lists copies chronologically. Preserve the earliest state and
   // leave the remaining slots for the latest recovery points.
-  const availableSnapshots = snapshots.length > 20 ? [snapshots[0], ...snapshots.slice(-19)] : snapshots;
+  const availableSnapshots = snapshots.length > COACH_SNAPSHOT_LIMIT
+    ? [snapshots[0], ...snapshots.slice(1 - COACH_SNAPSHOT_LIMIT)] : snapshots;
   const context: CoachContext = {
     availableSnapshots:availableSnapshots.map(snapshot=>({
       snapshotId:snapshot.snapshotId,label:snapshot.label,workspaceVersion:snapshot.workspaceVersion,

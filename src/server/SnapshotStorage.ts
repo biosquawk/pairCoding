@@ -341,7 +341,7 @@ export class SnapshotStorage {
 
   readSteps(id: string): Generator<void, FrozenSnapshot, void> { return this.snapshotSteps(id, true); }
 
-  private *snapshotSteps(id: string, includeFiles: boolean): Generator<void, FrozenSnapshot, void> {
+  private *manifestSteps(id: string): Generator<void, { directory: string; snapshot: Snapshot; entries: SnapshotEntry[] }, void> {
     if (typeof id !== 'string' || !uuid.test(id)) throw new AppError(400, 'INVALID_SNAPSHOT_ID', 'Invalid snapshot ID.');
     const directory = path.join(this.dataDir, 'snapshots-v1', id);
     try { privateDirectory(directory); }
@@ -354,19 +354,30 @@ export class SnapshotStorage {
         typeof s.createdAt !== 'string' || !Number.isFinite(Date.parse(s.createdAt)) || !Array.isArray(value.entries)) throw snapshotFailure('Invalid snapshot manifest.');
     yield* this.pathSteps(s.paths, true, false);
     if (value.entries.length !== s.paths.length) throw snapshotFailure('Snapshot entry count mismatch.');
-    const files: FrozenFile[] = [];
-    for (const [index, entry] of value.entries.entries()) {
-      const bytes = readSnapshotBytes(directory, index, entry, s.paths[index]);
-      if (includeFiles) files.push({ path: s.paths[index], rawBase64: bytes?.toString('base64') ?? null, mode: entry.mode });
-      yield;
-    }
-    return { snapshot: structuredClone(s), files };
+    return { directory, snapshot: s, entries: value.entries };
   }
 
-  list(): Snapshot[] {
+  private *snapshotSteps(id: string, includeFiles: boolean): Generator<void, FrozenSnapshot, void> {
+    const { directory, snapshot, entries } = yield* this.manifestSteps(id);
+    const files: FrozenFile[] = [];
+    for (const [index, entry] of entries.entries()) {
+      const bytes = readSnapshotBytes(directory, index, entry, snapshot.paths[index]);
+      if (includeFiles) files.push({ path: snapshot.paths[index], rawBase64: bytes?.toString('base64') ?? null, mode: entry.mode });
+      yield;
+    }
+    return { snapshot: structuredClone(snapshot), files };
+  }
+
+  list(limit?: number): Snapshot[] {
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new RangeError('Snapshot list limit must be a positive integer.');
     const base = path.join(this.dataDir, 'snapshots-v1');
     try { privateDirectory(base); } catch (e) { if (missing(e)) return []; throw e; }
-    return fs.readdirSync(base).filter(id => uuid.test(id))
-      .map(id => drainSteps(this.snapshotSteps(id, false)).snapshot).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const ids = fs.readdirSync(base).filter(id => uuid.test(id));
+    const byCreation = (a: Snapshot, b: Snapshot) => a.createdAt.localeCompare(b.createdAt);
+    const read = (id: string) => drainSteps(this.snapshotSteps(id, false)).snapshot;
+    if (limit === undefined || ids.length <= limit) return ids.map(read).sort(byCreation);
+    // Authenticate every manifest for ordering; open file blobs only for the choices we expose.
+    const ordered = ids.map(id => drainSteps(this.manifestSteps(id)).snapshot).sort(byCreation);
+    return [ordered[0], ...ordered.slice(ordered.length - limit + 1)].map(snapshot => read(snapshot.snapshotId));
   }
 }
