@@ -890,13 +890,16 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(pendingProjectObservations.length>1000)pendingProjectObservations.shift();
     scheduleProjectSave();
   }
-  function transitionAdmission(clientId:string):void {
+  function transitionAdmission(clientId:string, scope: 'project'|'exercise'='project'):void {
     if(transitioning || closing)fail(409,'SESSION_TRANSITION','Another project operation is in progress.');
     if(!startup.core)return;
     if(session.leaseClientId && session.leaseClientId!==clientId)fail(409,'LEASE_CONFLICT','Another browser owns this exercise.');
     binding!.mutations.assertNoPendingRuns();
     if(controlPreparing || session.state.writeOwner!=='STUDENT')fail(409,'CONTROL_UNAVAILABLE','Veto the coach before changing project.');
-    if([...(execution?.runner.list()??[]),...(runtimeExecution?.runner.list()??[])].some(r=>['QUEUED','RUNNING','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(r.status)))
+    const runs = [...(execution?.runner.list() ?? []), ...(runtimeExecution?.runner.list() ?? [])];
+    if (scope === 'exercise' && runs.some(run => run.status === 'PROCESS_STOP_UNCONFIRMED'))
+      fail(409,'RUN_RECOVERY_REQUIRED','Previous process stop is unconfirmed; recover retained Runs before changing project.');
+    if (runs.some(r=>['QUEUED','RUNNING','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(r.status)))
       fail(409,'RUN_IN_PROGRESS','Stop and settle the current Run before changing project.');
     if(persistingFinish)fail(409,'SESSION_TRANSITION','Session finish is still pending.');
   }
@@ -1023,6 +1026,66 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     };
   }
 
+  function requireCommandSession(clientId: string, sessionId: string | null) {
+    if (!startup.core) {
+      if (sessionId !== null) fail(409,'SESSION_MISMATCH','No exercise is open.');
+      return;
+    }
+    session.assertClient(clientId, sessionId!);
+    binding!.clients.assertBound(clientId, sessionId!);
+  }
+
+  function planSprint(b: SprintCommand, pack: ReturnType<typeof learningPack>, old?: SprintState) {
+    if((old?.sprintId??null)!==b.expectedSprintId||(old?.activeAttemptId??null)!==b.expectedAttemptId)
+      fail(409,'SPRINT_STATE_CHANGED','Read the current sprint; this action belongs to an old attempt.');
+    if(b.action==='start'&&old)return null; // Explicit new required to reset history.
+    let next:SprintState;
+    if(b.action==='start'||b.action==='new') {
+      next = startSprintState(b, pack, old);
+    } else {
+      if(!old)fail(409,'SPRINT_REQUIRED','Start a sprint first.');
+      next=clone(old!);
+      if(next.packId!==pack.id||next.packVersion!==pack.version)fail(409,'SPRINT_PACK_CHANGED','Restore the original pack version.');
+      if(b.action!=='resume'&&!sprintOwnsCurrent(next,pack))fail(409,'SPRINT_SUSPENDED','Resume the sprint before using its actions.');
+      if(sprintOwnsCurrent(next,pack))next.elapsedMs=Math.max(next.elapsedMs,session.getSession().timer.elapsedMs);
+    }
+    return next;
+  }
+
+  async function openSprintTarget(desk: DurableProjectStore, b: SprintCommand, pack: ReturnType<typeof learningPack>,
+    next: SprintState, old: SprintState | undefined, target: string, version: number) {
+    const task=pack.tasks.find(t=>t.id===target&&t.ready&&next.topics.includes(t.topicId));
+    if(!task)fail(409,'SPRINT_TASK_UNAVAILABLE','Task is unavailable.');
+    if(next.attempts.length && b.action!=='resume')closeAttempt(currentAttempt(next),version,b.action);
+    const root=installLearningTask(desk.directory,pack,task!,options.learningPackPath,[...next.attempts,...(old?.attempts??[]),...(old?.previous??[]).flatMap(s=>s.attempts)].some(a=>a.taskId===target));
+    coach?.abort();proposals=[]; // Existing cancellation boundary, even when provider ignores abort.
+    const attempt={attemptId:randomUUID(),taskId:target,sessionId:'pending',startedAt:new Date().toISOString(),
+      outcome:'IN_PROGRESS' as const,runs:[],help:false,selfAssessment:null};
+    next.attempts.push(attempt);next.activeAttemptId=attempt.attemptId;next.status='ACTIVE';
+    await adoptExercise(root,b.clientId,desk,false,next);
+  }
+
+  async function applySprintCommand(b: SprintCommand, hash: string) {
+    if (!durable || durable.view().id !== b.projectId) fail(409,'PROJECT_STATE_CHANGED','Training project changed.');
+    requireCommandSession(b.clientId, b.sessionId);
+    transitionAdmission(b.clientId);
+    const pack = learningPack(), old = durable.snapshot().sprint;
+    const next = planSprint(b, pack, old);
+    if (!next) return sprintView();
+    if(next.requests.length>=1000||next.attempts.length>=1000)fail(409,'SPRINT_HISTORY_LIMIT','Preserve this project; start a fresh project to continue.');
+    next.requests.push({requestId:b.requestId,payloadHash:hash});
+    const version=startup.core?.workspace.workspaceVersion??0;
+    const target = chooseSprintTarget(b, pack, next, version);
+    if(target) {
+      await openSprintTarget(durable, b, pack, next, old, target, version);
+    } else {
+      if(!next.attempts.length)fail(409,'SPRINT_TASK_UNAVAILABLE','No verified task fits the selected topics and time.');
+      if(['selfAssess','example','extend'].includes(b.action))next.recommendation=selectTask(pack,next,'next',version);
+      durable.update(state=>{state.sprint=next;});if(b.action==='extend')session.state.timer.limitMs=next.budgetMinutes*60000;persistProject();respondState();
+    }
+    return sprintView();
+  }
+
   async function sprintHttp(req:IncomingMessage,res:ServerResponse):Promise<void> {
     if(req.method==='GET'){respond(res,200,sprintView());return;}
     if(req.method!=='POST')fail(404,'NOT_FOUND','Unknown sprint method.');
@@ -1032,47 +1095,72 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     const hash=sha256(Buffer.from(JSON.stringify(b)));
     const duplicate=durable.snapshot().sprint?.requests.find(r=>r.requestId===b.requestId);
     if(duplicate){if(duplicate.payloadHash!==hash)fail(409,'REQUEST_ID_CONFLICT','RequestId was used for another sprint action.');respond(res,200,sprintView());return;}
-    const op=openLedger.run('SPRINT:'+b.requestId,b,async()=>{
-      if(!durable||durable.view().id!==b.projectId)fail(409,'PROJECT_STATE_CHANGED','Training project changed.');
-      if(startup.core){session.assertClient(b.clientId,b.sessionId!);binding!.clients.assertBound(b.clientId,b.sessionId!);}
-      else if(b.sessionId!==null)fail(409,'SESSION_MISMATCH','No exercise is open.');
-      transitionAdmission(b.clientId);
-      const pack=learningPack(),old=durable.snapshot().sprint;
-      if((old?.sprintId??null)!==b.expectedSprintId||(old?.activeAttemptId??null)!==b.expectedAttemptId)
-        fail(409,'SPRINT_STATE_CHANGED','Read the current sprint; this action belongs to an old attempt.');
-      if(b.action==='start'&&old)return sprintView(); // Explicit new required to reset history.
-      let next:SprintState;
-      if(b.action==='start'||b.action==='new') {
-        next = startSprintState(b, pack, old);
-      } else {
-        if(!old)fail(409,'SPRINT_REQUIRED','Start a sprint first.');
-        next=clone(old!);
-        if(next.packId!==pack.id||next.packVersion!==pack.version)fail(409,'SPRINT_PACK_CHANGED','Restore the original pack version.');
-        if(b.action!=='resume'&&!sprintOwnsCurrent(next,pack))fail(409,'SPRINT_SUSPENDED','Resume the sprint before using its actions.');
-        if(sprintOwnsCurrent(next,pack))next.elapsedMs=Math.max(next.elapsedMs,session.getSession().timer.elapsedMs);
+    const op = openLedger.run('SPRINT:' + b.requestId, b, () => applySprintCommand(b, hash));
+    respond(res, 200, await op.result);
+  }
+
+  function saveTabs(value: unknown) {
+    if(!durable)fail(409,'DURABLE_PROJECT_REQUIRED','Create/open a project first.');
+    if(!validProjectWorkspace(value))fail(400,'INVALID_PROJECT_WORKSPACE','Invalid tabs/active file.');
+    const files = new Set(startup.core?.workspace.listFiles().filter(f=>f.kind==='FILE').map(f=>f.path));
+    if(value.openTabs.some((p:string)=>!files.has(p)))fail(409,'PROJECT_STATE_CHANGED','A selected tab no longer exists.');
+    durable.setWorkspace(value);persistProject();respondState();return durableState();
+  }
+
+  function selectCoachTier(tier: unknown) {
+    if (!durable) fail(409,'DURABLE_PROJECT_REQUIRED','Create/open a project first.');
+    if (!isCoachModelTier(tier)) fail(400,'VALIDATION_ERROR','Choose auto, luna, terra or sol.');
+    durable!.setCoachModelTier(tier);
+    if (startup.core) session.setCoachModelTier(tier);
+    respondState();
+    return durableState();
+  }
+
+  function changeLocale(value: unknown) {
+    if(!isLocale(value))fail(400,'INVALID_LOCALE','Choose pl or en.');
+    if (value === locale) return durableState();
+    // Cut off stale answers BEFORE saving or awaiting anything, also when abort is ignored.
+    coach?.abort();coach?.resetExerciseThread?.();if(startup.core)session.releaseCoach();proposals=[];reports?.cancelLocale?.();
+    durable?.setLocale(value);locale=value;
+    if(startup.core){emit('COACH_POINTER',{id:randomUUID(),path:session.state.activeFilePath??'unused',documentVersion:1,range:null,clear:true});emit('CONTROL_STATE',{writeOwner:session.state.writeOwner,controlEpoch:session.state.controlEpoch,coachMode:session.state.coachMode,cooldownAfterVeto:session.state.cooldownAfterVeto,interventionId:session.state.interventionId,purpose:null});}
+    respondState();return durableState();
+  }
+
+  async function switchProject(action: string, b: Awaited<ReturnType<typeof readBody>>) {
+    transitionAdmission(b.clientId);persistProject();
+    if(action==='close') {
+      transitioning=true;
+      try {coach?.abort();await clearExercise();const old=durable;durable=null;old?.close();projectError=null;return durableState();}
+      finally {transitioning=false;}
+    }
+    if(action==='open' && durable && b.projectFile===durable.projectFile)return durableState();
+    let next:DurableProjectStore|undefined;
+    try {
+      if(action==='create' && b.locale!==undefined && !isLocale(b.locale))fail(400,'INVALID_LOCALE','Choose pl or en.');
+      next=action==='create'?DurableProjectStore.create(b.directory,b.name,b.locale??locale):DurableProjectStore.open(b.projectFile);
+      const saved=next.snapshot(),old=durable;
+      if(startup.core && saved.exercisePath===startup.core.workspace.rootPath)fail(409,'CLOSE_PROJECT_FIRST','Close the current project before opening another project with the same exercise.');
+      if(saved.exercisePath)await adoptExercise(saved.exercisePath,b.clientId,next,true);
+      else {
+        transitioning=true;
+        try {coach?.abort();await clearExercise();durable=next;locale=saved.locale;chat=saved.chat;}
+        finally {transitioning=false;}
       }
-      if(next.requests.length>=1000||next.attempts.length>=1000)fail(409,'SPRINT_HISTORY_LIMIT','Preserve this project; start a fresh project to continue.');
-      next.requests.push({requestId:b.requestId,payloadHash:hash});
-      const version=startup.core?.workspace.workspaceVersion??0;
-      const target = chooseSprintTarget(b, pack, next, version);
-      if(target) {
-        const task=pack.tasks.find(t=>t.id===target&&t.ready&&next.topics.includes(t.topicId));
-        if(!task)fail(409,'SPRINT_TASK_UNAVAILABLE','Task is unavailable.');
-        if(next.attempts.length && b.action!=='resume')closeAttempt(currentAttempt(next),version,b.action);
-        const root=installLearningTask(durable.directory,pack,task!,options.learningPackPath,[...next.attempts,...(old?.attempts??[]),...(old?.previous??[]).flatMap(s=>s.attempts)].some(a=>a.taskId===target));
-        coach?.abort();proposals=[]; // Existing cancellation boundary, even when provider ignores abort.
-        const attempt={attemptId:randomUUID(),taskId:target,sessionId:'pending',startedAt:new Date().toISOString(),
-          outcome:'IN_PROGRESS' as const,runs:[],help:false,selfAssessment:null};
-        next.attempts.push(attempt);next.activeAttemptId=attempt.attemptId;next.status='ACTIVE';
-        await adoptExercise(root,b.clientId,durable,false,next);
-      } else {
-        if(!next.attempts.length)fail(409,'SPRINT_TASK_UNAVAILABLE','No verified task fits the selected topics and time.');
-        if(['selfAssess','example','extend'].includes(b.action))next.recommendation=selectTask(pack,next,'next',version);
-        durable.update(state=>{state.sprint=next;});if(b.action==='extend')session.state.timer.limitMs=next.budgetMinutes*60000;persistProject();respondState();
-      }
-      return sprintView();
-    });
-    respond(res,200,await op.result);
+      old?.close();next=undefined;projectError=null;return durableState();
+    } finally {next?.close();}
+  }
+
+  function applyProjectCommand(action: string, body: Awaited<ReturnType<typeof readBody>>) {
+    if (body.projectId !== (durable?.view().id ?? null))
+      fail(409,'PROJECT_STATE_CHANGED','Training project changed. Synchronize before applying this command.');
+    requireCommandSession(body.clientId, body.sessionId);
+    if (transitioning || closing) fail(409,'SESSION_TRANSITION','Project transition in progress.');
+    switch (action) {
+      case 'workspace': return saveTabs(body.workspace);
+      case 'coach-model-tier': return selectCoachTier(body.tier);
+      case 'locale': return changeLocale(body.locale);
+      default: return switchProject(action, body);
+    }
   }
 
   async function durableHttp(req:IncomingMessage,res:ServerResponse,url:URL):Promise<void> {
@@ -1080,153 +1168,105 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(req.method==='GET' && url.pathname==='/api/durable-project'){respond(res,200,durableState());return;}
     if(req.method!=='POST')fail(404,'NOT_FOUND','Unknown project command.');
     const b=await readBody(req),action=url.pathname.slice('/api/durable-project/'.length);
-    if(!b || typeof b.clientId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(b.clientId) || typeof b.requestId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(b.requestId))fail(400,'VALIDATION_ERROR','Valid requestId and clientId required.');
+    if(!validId(b?.clientId) || !validId(b?.requestId))fail(400,'VALIDATION_ERROR','Valid requestId and clientId required.');
     if(!['create','open','close','workspace','locale','coach-model-tier'].includes(action))fail(404,'NOT_FOUND','Unknown project command.');
     const allowed=['clientId','requestId','projectId','sessionId',...({create:['directory','name','locale'],open:['projectFile'],close:[],workspace:['workspace'],locale:['locale'],'coach-model-tier':['tier']}[action]??[])];
     if(Object.keys(b).some(k=>!allowed.includes(k)))fail(400,'VALIDATION_ERROR','Unknown project command fields.');
-    const operation=openLedger.run('DURABLE:'+b.requestId,{action,body:b},async()=>{
-      if(b.projectId!==(durable?.view().id??null))fail(409,'PROJECT_STATE_CHANGED','Training project changed. Synchronize before applying this command.');
-      if(startup.core){session.assertClient(b.clientId,b.sessionId!);binding!.clients.assertBound(b.clientId,b.sessionId!);}
-      else if(b.sessionId!==null)fail(409,'SESSION_MISMATCH','There is no exercise session.');
-      if(action==='workspace') {
-        if(!durable)fail(409,'DURABLE_PROJECT_REQUIRED','Create/open a project first.');
-        if(!validProjectWorkspace(b.workspace))fail(400,'INVALID_PROJECT_WORKSPACE','Invalid tabs/active file.');
-        const files=startup.core?.workspace.listFiles()??[];
-        if(b.workspace.openTabs.some((p:string)=>!files.some(f=>f.path===p&&f.kind==='FILE')))fail(409,'PROJECT_STATE_CHANGED','A selected tab no longer exists.');
-        durable.setWorkspace(b.workspace);persistProject();respondState();return durableState();
-      }
-      if (action === 'coach-model-tier') {
-        if (!durable) fail(409,'DURABLE_PROJECT_REQUIRED','Create/open a project first.');
-        if (transitioning || closing) fail(409,'SESSION_TRANSITION','Project transition in progress.');
-        if (!isCoachModelTier(b.tier)) fail(400,'VALIDATION_ERROR','Choose auto, luna, terra or sol.');
-        durable!.setCoachModelTier(b.tier);
-        if (startup.core) session.setCoachModelTier(b.tier);
-        respondState();
-        return durableState();
-      }
-      if(action==='locale') {
-        if(!isLocale(b.locale))fail(400,'INVALID_LOCALE','Choose pl or en.');
-        if(transitioning || closing)fail(409,'SESSION_TRANSITION','Project transition in progress.');
-        // Cut off stale answers BEFORE saving or awaiting anything, also when abort is ignored.
-        coach?.abort();coach?.resetExerciseThread?.();if(startup.core)session.releaseCoach();proposals=[];reports?.cancelLocale?.();
-        durable?.setLocale(b.locale);locale=b.locale;
-        if(startup.core){emit('COACH_POINTER',{id:randomUUID(),path:session.state.activeFilePath??'unused',documentVersion:1,range:null,clear:true});emit('CONTROL_STATE',{writeOwner:session.state.writeOwner,controlEpoch:session.state.controlEpoch,coachMode:session.state.coachMode,cooldownAfterVeto:session.state.cooldownAfterVeto,interventionId:session.state.interventionId,purpose:null});}
-        respondState();return durableState();
-      }
-      transitionAdmission(b.clientId);persistProject();
-      if(action==='close') {
-        transitioning=true;
-        try {coach?.abort();await clearExercise();const old=durable;durable=null;old?.close();projectError=null;return durableState();}
-        finally {transitioning=false;}
-      }
-      if(action==='open' && b.projectFile===durable?.projectFile)return durableState();
-      let next:DurableProjectStore|undefined;
-      try {
-        if(action==='create' && b.locale!==undefined && !isLocale(b.locale))fail(400,'INVALID_LOCALE','Choose pl or en.');
-        next=action==='create'?DurableProjectStore.create(b.directory,b.name,b.locale??locale):DurableProjectStore.open(b.projectFile);
-        const saved=next.snapshot(),old=durable;
-        if(startup.core && saved.exercisePath===startup.core.workspace.rootPath)fail(409,'CLOSE_PROJECT_FIRST','Close the current project before opening another project with the same exercise.');
-        if(saved.exercisePath)await adoptExercise(saved.exercisePath,b.clientId,next,true);
-        else {
-          transitioning=true;
-          try {coach?.abort();await clearExercise();durable=next;locale=saved.locale;chat=saved.chat;}
-          finally {transitioning=false;}
-        }
-        old?.close();next=undefined;projectError=null;return durableState();
-      } finally {next?.close();}
-    });
-    respond(res,200,await operation.result);
+    const operation = openLedger.run('DURABLE:' + b.requestId, { action, body: b }, () => applyProjectCommand(action, b));
+    respond(res, 200, await operation.result);
   }
   function respondState():void {if(startup?.core)emit('DURABLE_PROJECT_STATE',durableState());}
-  async function adoptExercise(rootPath:string,clientId:string,desk:DurableProjectStore|null=durable,restore=false,sprint?:SprintState):Promise<ProjectV2> {
-          if(typeof rootPath!=='string'||path.resolve(rootPath).split(path.sep).some(p=>/^\.pair(?:coding|coach)$/i.test(p)))fail(403,'PROTECTED_PROJECT_PATH','Project metadata cannot be opened as an exercise.');
-          if(startup.core?.session.leaseClientId && startup.core.session.leaseClientId!==clientId) fail(409,'LEASE_CONFLICT','Inna karta posiada dzierżawę.');
-          if(transitioning) fail(409,'SESSION_TRANSITION','Project transition is already in progress.');
-          if(startup.core) {
-            binding!.mutations.assertNoPendingRuns();
-            if(controlPreparing || session.state.writeOwner!=='STUDENT')fail(409,'CONTROL_UNAVAILABLE','Przerwij pisanie trenera przed zmianą folderu.');
-            const runs=[...(execution?.runner.list()??[]),...(runtimeExecution?.runner.list()??[])];
-            if(runs.some(run=>run.status==='PROCESS_STOP_UNCONFIRMED'))
-              fail(409,'RUN_RECOVERY_REQUIRED','Previous process stop is unconfirmed; recover retained Runs before changing project.');
-            if(runs.some(run=>['QUEUED','RUNNING','STOPPING'].includes(run.status)))
-              fail(409,'RUN_IN_PROGRESS','Zatrzymaj bieżące wykonanie przed zmianą folderu.');
-          }
-          persistProject();
-          transitioning=true;
-          let next:RuntimeStartup|undefined, prepared:Awaited<ReturnType<typeof prepareBinding>>|undefined, adopted=false;
-          try {
-            // Reserve transition BEFORE awaiting construction/recovery. GET/snapshot refuses mixed bindings.
-            if(startup.core && path.resolve(rootPath)===startup.core.workspace.rootPath) {
-              session.claimLease(clientId); awaitProjectHello(session, clientId);
-              binding!.clients.bind(clientId,session.state.sessionId);
-              if(sprint){
-                const prospective=session.getSession();
-                prospective.sessionId=randomUUID();prospective.lifecycle='RUNNING';prospective.controlEpoch++;
-                prospective.writeOwner='STUDENT';prospective.interventionId=null;prospective.aiStatus='OFF';
-                prospective.timer={...prospective.timer,elapsedMs:sprint.elapsedMs,limitMs:sprint.budgetMinutes*60000};
-                if(sprint.attempts.length===1)prospective.timer.manualPaused=false;
-                currentAttempt(sprint).sessionId=prospective.sessionId;
-                // Durable client linkage alone does not grant a current session/lease.
-                binding!.clients.bind(clientId,prospective.sessionId);
-                const nextLedgers=makeLedgers();
-                desk?.commitExercise(workspace.rootPath,chat,prospective,sprint,prospective.sessionId);
-                binding!.setMeasurementId(prospective.sessionId);
-                session.adoptProgress(prospective);ledger.retire();proposalOutcomes.retire();
-                ({ledger,proposalOutcomes}=nextLedgers);coach?.resetAttempt?.();
-                lastCoachRun=undefined;report=null;facts.length=0;proposals=[];closePeers();awaitProjectHello(session, clientId);
-              }
-              transitioning=false; return await getProject(false);
-            }
-            next=await makeCore(rootPath);
-            const nextCore=requireRuntimeWorkspace(next);
-            const saved=desk?.snapshot();
-            let suspended:SprintState|undefined;
-            if(!sprint && !restore && saved?.sprint?.status==='ACTIVE' && startup.core && sprintOwnsCurrent(saved.sprint)){
-              suspended=clone(saved.sprint);closeAttempt(currentAttempt(suspended),workspace.workspaceVersion,'next');suspended.status='SUSPENDED';
-            }
-            if(sprint){
-              const timer=startup.core?session.getSession().timer:nextCore.session.getSession().timer;
-              nextCore.session.restoreProgress({lifecycle:'RUNNING',timer:{...timer,elapsedMs:sprint.elapsedMs,limitMs:sprint.budgetMinutes*60000},activeFilePath:null});
-              currentAttempt(sprint).sessionId=nextCore.session.state.sessionId;
-            }
-            else if(restore && saved?.session){
-              nextCore.session.restoreProgress({...saved.session,activeFilePath:saved.workspace.activePath});
-              if(saved.sprint && saved.sprint.status==='ACTIVE'){
-                sprint=clone(saved.sprint);currentAttempt(sprint).sessionId=nextCore.session.state.sessionId;
-              }
-            }
-            else if(saved?.workspace.activePath && saved.exercisePath===nextCore.workspace.rootPath)nextCore.session.state.activeFilePath=saved.workspace.activePath;
-            // Open is NOT a settings SAVE. Its opening form is never authority or persisted.
-            nextCore.session.claimLease(clientId);
-            // Reject an unsafe/unaccounted old owner before the next binding can
-            // create runtime state (its config parent may be the old workspace).
-            await execution?.runner.stopAll();
-            await stopRuntimeForTransition();
-            prepared=await prepareBinding(nextCore,next,desk,restore ? saved?.session?.tokenMeasurementId : undefined);
-            prepared.clients.bind(clientId,nextCore.session.state.sessionId);
-            if(closing) fail(503,'SESSION_CLOSED','Server is closing; project was not adopted.');
-            const nextChat=desk?.snapshot().chat??[];
-            // Commit durable metadata BEFORE adopting the prepared core. No await or fallible
-            // IO between this commit and swapping the authority references below.
-            desk?.commitExercise(nextCore.workspace.rootPath,nextChat,nextCore.session.getSession(),sprint??suspended,prepared.measurementId);
-            const previous=binding, previousStartup=startup, previousLedger=ledger, previousProposals=proposalOutcomes;
-            startup=next;({workspace,session,gate}=nextCore);binding=prepared;controlPreparing=false;
-            ({ledger,proposalOutcomes}=makeLedgers());adopted=true;
-            previousLedger.retire();previousProposals.retire();
-            chat=nextChat;proposals=[];report=null;lastCoachRun=undefined;facts.length=0;
-            if(desk){durable=desk;locale=desk.view().locale;}
-            // ONE global sequence, including project changes; never reuse old sequence numbers.
-            try {if(previous)await previous.dispose();else previousStartup.close();} catch { /* adopted authority is not rolled back */ }
-            binding.activate();
-            closePeers();
-            awaitProjectHello(session, clientId);
-            transitioning=false;
-            return await getProject(false);
-          } finally {
-            try {if(!adopted && next){if(prepared){await prepared.execution?.runner.stopAll();await prepared.runtime?.stopAll();await prepared.dispose();}else next.close();}}
-            finally {transitioning=false;}
-          }
+  function reopenExercise(clientId: string, desk: DurableProjectStore | null, sprint?: SprintState) {
+    session.claimLease(clientId); awaitProjectHello(session, clientId);
+    binding!.clients.bind(clientId,session.state.sessionId);
+    if(sprint){
+      const prospective=session.getSession();
+      prospective.sessionId=randomUUID();prospective.lifecycle='RUNNING';prospective.controlEpoch++;
+      prospective.writeOwner='STUDENT';prospective.interventionId=null;prospective.aiStatus='OFF';
+      prospective.timer={...prospective.timer,elapsedMs:sprint.elapsedMs,limitMs:sprint.budgetMinutes*60000};
+      if(sprint.attempts.length===1)prospective.timer.manualPaused=false;
+      currentAttempt(sprint).sessionId=prospective.sessionId;
+      // Durable client linkage alone does not grant a current session/lease.
+      binding!.clients.bind(clientId,prospective.sessionId);
+      const nextLedgers=makeLedgers();
+      desk?.commitExercise(workspace.rootPath,chat,prospective,sprint,prospective.sessionId);
+      binding!.setMeasurementId(prospective.sessionId);
+      session.adoptProgress(prospective);ledger.retire();proposalOutcomes.retire();
+      ({ledger,proposalOutcomes}=nextLedgers);coach?.resetAttempt?.();
+      lastCoachRun=undefined;report=null;facts.length=0;proposals=[];closePeers();awaitProjectHello(session, clientId);
+    }
   }
+
+  function restoreExerciseProgress(nextCore: Core, saved: ReturnType<DurableProjectStore['snapshot']> | undefined,
+    restore: boolean, sprint?: SprintState) {
+    let suspended:SprintState|undefined;
+    if(!sprint && !restore && saved?.sprint?.status==='ACTIVE' && startup.core && sprintOwnsCurrent(saved.sprint)){
+      suspended=clone(saved.sprint);closeAttempt(currentAttempt(suspended),workspace.workspaceVersion,'next');suspended.status='SUSPENDED';
+    }
+    if(sprint){
+      const timer=startup.core?session.getSession().timer:nextCore.session.getSession().timer;
+      nextCore.session.restoreProgress({lifecycle:'RUNNING',timer:{...timer,elapsedMs:sprint.elapsedMs,limitMs:sprint.budgetMinutes*60000},activeFilePath:null});
+      currentAttempt(sprint).sessionId=nextCore.session.state.sessionId;
+    }
+    else if(restore && saved?.session){
+      nextCore.session.restoreProgress({...saved.session,activeFilePath:saved.workspace.activePath});
+      if(saved.sprint && saved.sprint.status==='ACTIVE'){
+        sprint=clone(saved.sprint);currentAttempt(sprint).sessionId=nextCore.session.state.sessionId;
+      }
+    }
+    else if(saved?.workspace.activePath && saved.exercisePath===nextCore.workspace.rootPath)nextCore.session.state.activeFilePath=saved.workspace.activePath;
+    return sprint ?? suspended;
+  }
+
+  async function adoptExercise(rootPath:string,clientId:string,desk:DurableProjectStore|null=durable,restore=false,sprint?:SprintState):Promise<ProjectV2> {
+    if (typeof rootPath !== 'string' || path.resolve(rootPath).split(path.sep).some(p => /^\.pair(?:coding|coach)$/i.test(p)))
+      fail(403,'PROTECTED_PROJECT_PATH','Project metadata cannot be opened as an exercise.');
+    transitionAdmission(clientId, 'exercise');
+    persistProject();
+    transitioning=true;
+    let next:RuntimeStartup|undefined, prepared:Awaited<ReturnType<typeof prepareBinding>>|undefined, adopted=false;
+    try {
+      // Reserve transition BEFORE awaiting construction/recovery. GET/snapshot refuses mixed bindings.
+      if(startup.core && path.resolve(rootPath)===startup.core.workspace.rootPath) {
+        reopenExercise(clientId, desk, sprint);
+        transitioning=false; return await getProject(false);
+      }
+      next=await makeCore(rootPath);
+      const nextCore=requireRuntimeWorkspace(next);
+      const saved=desk?.snapshot();
+      const progress = restoreExerciseProgress(nextCore, saved, restore, sprint);
+      // Open is NOT a settings SAVE. Its opening form is never authority or persisted.
+      nextCore.session.claimLease(clientId);
+      // Reject an unsafe/unaccounted old owner before the next binding can
+      // create runtime state (its config parent may be the old workspace).
+      await execution?.runner.stopAll();
+      await stopRuntimeForTransition();
+      prepared=await prepareBinding(nextCore,next,desk,restore ? saved?.session?.tokenMeasurementId : undefined);
+      prepared.clients.bind(clientId,nextCore.session.state.sessionId);
+      if(closing) fail(503,'SESSION_CLOSED','Server is closing; project was not adopted.');
+      const nextChat=desk?.snapshot().chat??[];
+      // Commit durable metadata BEFORE adopting the prepared core. No await or fallible
+      // IO between this commit and swapping the authority references below.
+      desk?.commitExercise(nextCore.workspace.rootPath,nextChat,nextCore.session.getSession(),progress,prepared.measurementId);
+      const previous=binding, previousStartup=startup, previousLedger=ledger, previousProposals=proposalOutcomes;
+      startup=next;({workspace,session,gate}=nextCore);binding=prepared;controlPreparing=false;
+      ({ledger,proposalOutcomes}=makeLedgers());adopted=true;
+      previousLedger.retire();previousProposals.retire();
+      chat=nextChat;proposals=[];report=null;lastCoachRun=undefined;facts.length=0;
+      if(desk){durable=desk;locale=desk.view().locale;}
+      // ONE global sequence, including project changes; never reuse old sequence numbers.
+      try {if(previous)await previous.dispose();else previousStartup.close();} catch { /* adopted authority is not rolled back */ }
+      binding.activate();
+      closePeers();
+      awaitProjectHello(session, clientId);
+      transitioning=false;
+      return await getProject(false);
+    } finally {
+      try {if(!adopted && next){if(prepared){await prepared.execution?.runner.stopAll();await prepared.runtime?.stopAll();await prepared.dispose();}else next.close();}}
+      finally {transitioning=false;}
+    }
+  }
+
   function respondProject(res: ServerResponse, project: ProjectV2) {
     respond(res, 200, project);
     if (project.capabilities.execution.runtime.problem?.code === 'RUNTIME_READINESS_PENDING') refreshConnectedReadiness();

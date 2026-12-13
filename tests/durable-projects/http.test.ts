@@ -509,3 +509,30 @@ for (const rejected of [
  const chat=await f.chat('Is the chat still available?');
  assert.equal((await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.replyTo===chat)).payload.text,'answer to the explicit question');
 });
+
+test('choosing the current language during a turn preserves the pending answer and does not ask twice',async t=>{
+  let finish!:(decision:unknown)=>void;
+  const calls:AbortSignal[]=[];
+  const provider:CoachProvider={name:'pending',mode:'INJECTED',decide(_context,signal){
+    calls.push(signal);
+    return new Promise(resolve=>{finish=resolve;});
+  }};
+  const f=await fixture(t,provider);
+  await f.command('create',{directory:f.P,name:'Current language',locale:'pl'});
+  await f.exercise(f.A);
+  await f.chat('Jak policzyć złożoność?');
+  const until=Date.now()+3000;
+  while(!calls.length){assert.ok(Date.now()<until);await delay(5);}
+  await f.command('locale',{locale:'pl'});
+  assert.equal(calls[0].aborted,false);
+  finish({kind:'REPLY',text:'Zacznij od liczby operacji.'});
+  await f.wait(m=>m.type==='CHAT_REPLY'&&m.payload.text==='Zacznij od liczby operacji.');
+  assert.equal(calls.length,1);
+});
+
+test('open with no file and no active project cannot report success',async t=>{
+  const f=await fixture(t);
+  const result=await f.command('open',{},409);
+  assert.equal(result.code,'INVALID_PROJECT_FILE');
+  assert.equal(f.state.durableProject,null);
+});

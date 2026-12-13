@@ -35,7 +35,11 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
   const openingRef=useRef(false);
   const folder=location?.listing;
   const verified=location?.verified===true&&pathInput===location.listing.path&&!loading;
+  const busy = loading || opening;
+  const canBrowse = !busy && pathInput.trim().length > 0;
   const canChoose=verified&&!opening&&!blocked;
+  const canSubmit=canChoose && (mode!=='create' || Boolean(create && name.trim()));
+  const problem = actionError || error || blocked;
   async function browse(path?:string) {
     request.current?.abort();const controller=new AbortController();request.current=controller;
     dialog.current?.focus();
@@ -78,19 +82,20 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
   function actionButton() {
     if(mode==='project') return null;
     const label=mode==='create'?t('Utwórz projekt'):t('Otwórz ten folder');
-    return <button type="button" onClick={()=>void choose()} disabled={!canChoose||(mode==='create'&&(!create||!name.trim()))}
+    return <button type="button" onClick={()=>void choose()} disabled={!canSubmit}
       className="bg-blue-700 rounded px-3 py-2 disabled:opacity-50">{opening?t('Otwieranie…'):label}</button>;
   }
+  function finishChoice(completed: boolean) {
+    if (!alive.current) return;
+    if (completed) onClose();
+    else setError(t('Nie zmieniono bieżącego projektu. Sprawdź komunikat błędu.'));
+  }
   async function choose(projectFile?:string) {
-    if(!folder||!canChoose||openingRef.current)return;
+    if(!folder||!canSubmit||openingRef.current)return;
     openingRef.current=true;setOpening(true);setError('');
     dialog.current?.focus();
     try {
-      const completed=await chooseAction(mode,folder,open,create,name,projectFile);
-      if(alive.current) {
-        if(completed)onClose();
-        else setError(t('Nie zmieniono bieżącego projektu. Sprawdź komunikat błędu.'));
-      }
+      finishChoice(await chooseAction(mode,folder,open,create,name,projectFile));
     } catch(e) {
       if(alive.current)setError(e instanceof Error?e.message:String(e));
     } finally {
@@ -117,26 +122,35 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
       <p className="text-xs text-zinc-400">{t(instructions[mode])}</p>
       <div className="flex items-end gap-2 min-w-0">
         <label className="flex-1 min-w-0 text-xs text-zinc-400">{t('Bieżący folder')}
-          <input type="text" value={pathInput} disabled={loading||opening} maxLength={4096}
+          <input type="text" value={pathInput} disabled={busy} maxLength={4096}
             placeholder={t('Wklej pełną ścieżkę folderu')}
             className="block w-full min-w-0 bg-zinc-950 border border-zinc-700 rounded px-2 py-2 text-sm text-zinc-100 font-mono"
             onChange={event=>setPathInput(event.target.value)}
-            onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();if(!loading&&!opening&&pathInput.trim())void browse(pathInput);}}}/>
+            onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.stopPropagation();if(canBrowse)void browse(pathInput);}}}/>
         </label>
-        <button type="button" disabled={loading||opening||!pathInput.trim()} className="border rounded px-3 py-2 disabled:opacity-50"
+        <button type="button" disabled={!canBrowse} className="border rounded px-3 py-2 disabled:opacity-50"
           onClick={()=>void browse(pathInput)}>{t('Przejdź')}</button>
       </div>
       {folder&&pathInput!==folder.path&&<p className="text-xs text-zinc-400">{t('Naciśnij Enter lub Przejdź, aby odczytać wpisany folder.')}</p>}
-      <button type="button" className="border rounded px-3 py-1 self-start disabled:opacity-50" disabled={loading||opening||!folder?.parent}
+      <button type="button" className="border rounded px-3 py-1 self-start disabled:opacity-50" disabled={busy||!folder?.parent}
         onClick={()=>void browse(folder!.parent!)}>{t("Poziom wyżej")}</button>
       <div className="overflow-y-auto min-h-24 border border-zinc-700 rounded" aria-label={t("Podfoldery")} aria-busy={loading}>
         {subfolders()}
       </div>
-      {mode==='create' && <label className="text-sm">{t('Nazwa projektu')}<input className="block w-full bg-zinc-950 border border-zinc-700 rounded p-2" value={name} disabled={opening} maxLength={100} onChange={event=>setName(event.target.value)}/></label>}
+      {mode==='create' && <label className="text-sm">{t('Nazwa projektu')}
+        <input className="block w-full bg-zinc-950 border border-zinc-700 rounded p-2" value={name}
+          disabled={opening} maxLength={100} onChange={event=>setName(event.target.value)}
+          onKeyDown={event=>{
+            if (event.key!=='Enter' || event.nativeEvent.isComposing || event.repeat) return;
+            event.preventDefault();
+            event.stopPropagation();
+            void choose();
+          }}/>
+      </label>}
       {mode==='project' && <div className="overflow-y-auto min-h-16 border border-zinc-700 rounded" aria-label={t('Plik projektu')}>
         {projectChoices()}
       </div>}
-      {(actionError||error||blocked)&&<p role="alert" className="text-amber-300 text-sm">{problemText(actionError||error||blocked)}</p>}
+      {problem&&<p role="alert" className="text-amber-300 text-sm">{problemText(problem)}</p>}
       <div className="flex justify-end gap-3">
         <button type="button" onClick={close} disabled={opening} className="border rounded px-3 py-2">{t("Anuluj")}</button>
         {actionButton()}

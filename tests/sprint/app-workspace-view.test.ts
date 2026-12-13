@@ -280,10 +280,21 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   const create=picker.getByRole('button',{name:/^(Create project|Utwórz projekt)$/});
   await projectName.fill('   ');
   await expect(create).toBeDisabled();
+  await projectName.press('Enter');
+  assert.deepEqual(await run('globalThis.creationAttempts'),[]);
   await projectName.fill('Arrays');
   await create.click();
   await expect(picker.getByRole('alert')).toBeVisible();
   assert.deepEqual(await run('globalThis.creationAttempts'),[['/fixture','Arrays']]);
+  await projectName.fill('Arrays 2');
+  await pathInput.fill('/unverified');
+  await projectName.press('Enter');
+  assert.deepEqual(await run('globalThis.creationAttempts'),[['/fixture','Arrays']]);
+  await pathInput.fill('/fixture');
+  await projectName.press('Enter');
+  await expect.poll(() => run('globalThis.creationAttempts'),{timeout:2000})
+    .toEqual([['/fixture','Arrays'],['/fixture','Arrays 2']]);
+  await expect(projectName).toHaveValue('Arrays 2');
   await picker.getByRole('button',{name:/^(Cancel|Anuluj)$/}).click();
   await expect(picker).toHaveCount(0);
   await openProject.focus();
