@@ -31,6 +31,64 @@ test('durable project restores all chat, original time/locale, rules, notes, tra
  assert.equal(fs.readdirSync(path.join(dir,'.pairCoding','codex')).some(n=>/auth|reasoning|token/.test(n)),false);
 });
 
+test('a no-op keeps a valid compact project readable when pretty-printing would exceed the storage limit', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'durable-compact-limit-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const project = DurableProjectStore.create(root, 'Training', 'pl');
+  const file = path.join(project.desk, 'state.json');
+  const state = project.snapshot();
+  project.close();
+
+  const limit = 8 * 1024 * 1024;
+  state.chat = Array.from({length:760}, (_, index) => ({ messageId:`message-${index}`, author:'STUDENT', text:'',
+    createdAt:'2026-01-01T10:00:00.000Z' }));
+  const messageSize = Math.floor((limit - Buffer.byteLength(JSON.stringify(state))) / state.chat.length);
+  assert.ok(messageSize < 12000);
+  for (const entry of state.chat) entry.text = 'x'.repeat(messageSize);
+  const compact = Buffer.from(JSON.stringify(state));
+  assert.ok(compact.length <= limit);
+  assert.ok(Buffer.byteLength(JSON.stringify(state, null, 2)) > limit);
+  fs.writeFileSync(file, compact);
+
+  const reopened = DurableProjectStore.open(project.projectFile);
+  try {
+    reopened.setLocale('pl');
+    assert.ok(fs.readFileSync(file).equals(compact));
+    assert.throws(() => reopened.setLocale('en'), {code:'PROJECT_STORAGE_LIMIT'});
+    assert.equal(reopened.view().locale, 'pl');
+    assert.ok(fs.readFileSync(file).equals(compact));
+  } finally { reopened.close(); }
+});
+
+test('a resumed native session replaces resume instructions only when they change', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'durable-resume-write-'));
+  const project = DurableProjectStore.create(root, 'Training');
+  t.after(() => { project.close(); fs.rmSync(root, {recursive:true, force:true}); });
+  const native = project.nativeSession('default:exercise:latest');
+  const id = randomUUID();
+  native.started(id, true);
+  const resume = path.join(project.desk, 'resume.json');
+  const original = fs.readFileSync(resume);
+  const rename = fs.renameSync;
+  let replacements = 0;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === resume) replacements++;
+    return rename(from, to);
+  });
+
+  native.started(id, true);
+  assert.equal(replacements, 0);
+  assert.ok(fs.readFileSync(resume).equals(original));
+
+  const sharedHome = path.join(root, 'new-managed-home');
+  fs.mkdirSync(sharedHome);
+  native.started(id, true, sharedHome);
+  assert.equal(replacements, 1);
+  const written = JSON.parse(fs.readFileSync(resume, 'utf8'));
+  assert.equal(written.sessions[0].environment.CODEX_HOME, sharedHome);
+  assert.equal(written.sessions[0].threadId, id);
+});
+
 test('P and Q can reference the same exercise without chat/rules/notes/native session leakage',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'durable-isolation-'));
  const a=path.join(root,'P'),b=path.join(root,'Q');fs.mkdirSync(a);fs.mkdirSync(b);
