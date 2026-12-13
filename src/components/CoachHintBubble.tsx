@@ -18,6 +18,13 @@ const hintAppearance = {
   NEUTRAL: { label: 'Wskazówka', className: 'bg-yellow-950 border-yellow-600 text-yellow-100' },
 } satisfies Record<Hint['severity'], { label: string; className: string }>;
 
+const arrowOffsets = new Map([
+  ['ArrowLeft', { dx: -12, dy: 0 }],
+  ['ArrowRight', { dx: 12, dy: 0 }],
+  ['ArrowUp', { dx: 0, dy: -12 }],
+  ['ArrowDown', { dx: 0, dy: 12 }],
+]);
+
 /** Used inside the editor flex container: a parked hint reserves space instead of covering code. */
 export function CoachHintBubble({ hint, container, protectedCode, onDismiss, onPosition }: Props) {
   const ref = useRef<HTMLDivElement>(null);
@@ -56,15 +63,15 @@ export function CoachHintBubble({ hint, container, protectedCode, onDismiss, onP
   };
   const end = () => { gesture.current = null; };
   const arrows = (event: React.KeyboardEvent, resize = false) => {
-    const dx = event.key === 'ArrowRight' ? 12 : event.key === 'ArrowLeft' ? -12 : 0;
-    const dy = event.key === 'ArrowDown' ? 12 : event.key === 'ArrowUp' ? -12 : 0;
-    if (!dx && !dy) return;
+    const offset = arrowOffsets.get(event.key);
+    if (!offset) return;
+    const { dx, dy } = offset;
     event.preventDefault();
     if (resize) {
-      setRequested({
-        width: Math.max(80, Math.min(container.width, width + dx)),
-        height: Math.max(44, Math.min(container.height, maxHeight + dy)),
-      });
+      setRequested(current => ({
+        width: dx ? Math.max(80, Math.min(container.width, width + dx)) : current.width,
+        height: dy ? Math.max(44, Math.min(container.height, measured.height + dy)) : current.height,
+      }));
     } else {
       setPreferred({ x: placement.x - dx, y: placement.y + dy });
     }

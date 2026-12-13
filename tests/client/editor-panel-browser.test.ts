@@ -21,7 +21,9 @@ test('Monaco locks the right file during coach control and Undo, and renders the
   });
   await fs.writeFile(path.join(fixture, 'index.html'), `<!doctype html><meta charset="utf-8">
     <style>#root{height:560px}.h-full{height:100%}.flex{display:flex}.flex-col{flex-direction:column}
-    .flex-1{flex:1}.min-h-0{min-height:0}.relative{position:relative}.z-30{z-index:30}</style>
+    .flex-1{flex:1}.min-h-0{min-height:0}.relative{position:relative}.z-30{z-index:30}
+    .shrink-0{flex-shrink:0}.overflow-hidden{overflow:hidden}.overflow-auto{overflow:auto}
+    .whitespace-pre-wrap{white-space:pre-wrap}</style>
     <div id="root"></div><script type="module" src="./fixture.jsx"></script>`);
   await fs.writeFile(path.join(fixture, 'fixture.jsx'), `
     import React from 'react';
@@ -63,8 +65,8 @@ test('Monaco locks the right file during coach control and Undo, and renders the
       releaseHistory:() => releaseHistory(null),
       setOwner(owner){state.writeOwner=owner;for(const listener of listeners)listener(state);render();},
       showOffTabConflict(){activePath=other.path;fileConflict={path:file.path,localDraftContent:'draft',diskContent:'disk'};render();},
-      showHint(){activeHintBubble={id:'hint', path:file.path, documentVersion:1, line:1,
-        text:'Sprawdź wartość.', severity:'NEUTRAL', createdAt:0};render();},
+      showHint(text='Sprawdź wartość.'){activeHintBubble={id:'hint', path:file.path, documentVersion:1, line:1,
+        text, severity:'NEUTRAL', createdAt:0};render();},
     };
     render();
   `);
@@ -132,6 +134,20 @@ test('Monaco locks the right file during coach control and Undo, and renders the
   await expect.poll(async () => (await bubble.boundingBox())?.width).toBeGreaterThan(original.width);
   await bubble.getByRole('button', { name: 'Zamknij dymek', exact: true }).click();
   await expect(bubble).toHaveCount(0);
+
+  await page.evaluate(() => (globalThis as any).editorFixture.showHint('Sprawdź wartość.\n'.repeat(6)));
+  await expect(resize).toBeVisible();
+  const fullHeight = (await bubble.boundingBox())!.height;
+  assert.ok(fullHeight > 70 && fullHeight < 228, `hint uses its content height: ${fullHeight}`);
+  await resize.press('ArrowUp');
+  await expect.poll(async () => (await bubble.boundingBox())?.height).toBeLessThan(fullHeight);
+  const reducedHeight = (await bubble.boundingBox())!.height;
+  await resize.press('ArrowRight');
+  await expect.poll(async () => (await bubble.boundingBox())?.width).toBeGreaterThan(original.width);
+  await expect.poll(async () => (await bubble.boundingBox())?.height).toBe(reducedHeight);
+  await resize.press('ArrowDown');
+  await expect.poll(async () => (await bubble.boundingBox())?.height).toBe(fullHeight);
+  await bubble.getByRole('button', { name: 'Zamknij dymek', exact: true }).click();
 
   await input.focus();
   await page.keyboard.insertText(' again');
