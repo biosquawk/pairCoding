@@ -120,3 +120,22 @@ test('ordered coaching steps and fenced code render as distinct blocks', () => {
   assert.match(html, /<ol[^>]*start="3"[^>]*><li>Check the index\.<\/li><li>Return the value\.<\/li><\/ol>/);
   assert.match(html, /<pre[^>]*>const text = &quot;```&quot;;<\/pre>/);
 });
+
+test('short trace tables keep every data row even when the answer omits a separator', () => {
+  const html = render('| step | result |\n| remove 2 | [-1, -3] |\n| done | **ok** |\n1. Try it yourself');
+  assert.match(html, /remove 2/);
+  assert.match(html, /\[-1, -3\]/);
+  assert.equal((html.match(/<td\b/g) || []).length, 4);
+  assert.match(html, /<\/table>.*Try it yourself/);
+  const aligned = render('| step | result |\n| :--- | ---: |\n| 1 | -3 |');
+  assert.equal((aligned.match(/<td\b/g) || []).length, 2);
+  assert.doesNotMatch(aligned, /:---|---:/);
+  assert.match(render('| 1 | 2 |\n| 3 | 4 |'), /<td[^>]*>3<\/td>/);
+});
+
+test('table cells preserve Java operators and escaped pipes without splitting example code', () => {
+  const html = render('| expression | example |\n| --- | --- |\n| `a || b` | left \\| right |');
+  assert.match(html, /<code\b[^>]*>a \|\| b<\/code>/);
+  assert.match(html, /left \| right/);
+  assert.equal((html.match(/<td\b/g) || []).length, 2);
+});

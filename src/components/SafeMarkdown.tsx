@@ -10,6 +10,22 @@ interface SafeMarkdownProps {
   className?: string;
 }
 
+function tableCells(row: string): string[] {
+  const cells = [''];
+  // A Java logical OR inside inline code belongs to a single cell.
+  for (const [part] of row.slice(1, -1).matchAll(/`[^`\n]+`|\\\||\||[^`|\\]+|./gu)) {
+    if (part === '|') cells.push('');
+    else cells[cells.length - 1] += part === '\\|' ? '|' : part;
+  }
+  return cells;
+}
+
+function tableBody(rows: string[][]) {
+  const [header, second] = rows;
+  const separator = second?.length === header.length && second.every(cell => /^:?-+:?$/.test(cell.trim()));
+  return rows.slice(separator ? 2 : 1);
+}
+
 /**
  * XSS-safe Markdown renderer without external images or arbitrary script execution.
  */
@@ -128,7 +144,8 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
 
   const flushTable = (key: number) => {
     if (tableRows.length > 0) {
-      const [header, , ...body] = tableRows;
+      const [header] = tableRows;
+      const body = tableBody(tableRows);
       elements.push(
         <div key={`tbl-${key}`} className="my-3 overflow-x-auto border border-zinc-800 rounded-lg">
           <table className="min-w-full text-xs text-left">
@@ -171,45 +188,7 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
     ordered = null;
   };
 
-  lines.forEach((line, index) => {
-    const numbered = !codeFence && /^(\d{1,9})\.\s+(.+)$/.exec(line.trim());
-    if (numbered) {
-      if (inTable) flushTable(index);
-      ordered ??= { start: Number(numbered[1]), items: [] };
-      ordered.items.push(numbered[2]);
-      return;
-    }
-    flushOrdered(index);
-    const fence = /^(~{3,}|`{3,})(.*)$/.exec(line);
-    if (codeFence) {
-      if (fence && fence[1][0] === codeFence[0] && fence[1].length >= codeFence.length && !fence[2].trim()) {
-        codeFence = '';
-        flushCodeBlock(index);
-      } else {
-        codeBlockContent.push(line);
-      }
-      return;
-    }
-    if (fence) {
-      if (inTable) flushTable(index);
-      codeFence = fence[1];
-      codeLang = fence[2].trim();
-      return;
-    }
-
-    // Markdown Table
-    if (line.trim().startsWith('|') && line.trim().endsWith('|')) {
-      inTable = true;
-      const cells = line
-        .trim()
-        .slice(1, -1)
-        .split('|');
-      tableRows.push(cells);
-      return;
-    } else if (inTable) {
-      flushTable(index);
-    }
-
+  const renderLine = (line: string, index: number) => {
     // Horizontal rule
     if (line.trim() === '---' || line.trim() === '***') {
       elements.push(<hr key={index} className="my-4 border-zinc-800" />);
@@ -294,11 +273,49 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({ content, className =
         {renderFormattedText(line)}
       </p>
     );
+  };
+
+  lines.forEach((line, index) => {
+    const numbered = !codeFence && /^(\d{1,9})\.\s+(.+)$/.exec(line.trim());
+    if (numbered) {
+      if (inTable) flushTable(index);
+      ordered ??= { start: Number(numbered[1]), items: [] };
+      ordered.items.push(numbered[2]);
+      return;
+    }
+    flushOrdered(index);
+    const fence = /^(~{3,}|`{3,})(.*)$/.exec(line);
+    if (codeFence) {
+      if (fence && fence[1][0] === codeFence[0] && fence[1].length >= codeFence.length && !fence[2].trim()) {
+        codeFence = '';
+        flushCodeBlock(index);
+      } else {
+        codeBlockContent.push(line);
+      }
+      return;
+    }
+    if (fence) {
+      if (inTable) flushTable(index);
+      codeFence = fence[1];
+      codeLang = fence[2].trim();
+      return;
+    }
+
+    // Markdown Table
+    if (line.trim().startsWith('|') && line.trim().endsWith('|')) {
+      inTable = true;
+      tableRows.push(tableCells(line.trim()));
+      return;
+    } else if (inTable) {
+      flushTable(index);
+    }
+
+    renderLine(line,index);
   });
 
   flushOrdered(lines.length);
-  if (codeFence) flushCodeBlock(9999);
-  if (inTable) flushTable(9999);
+  if (codeFence) flushCodeBlock(lines.length);
+  if (inTable) flushTable(lines.length);
 
   return <div className={`safe-markdown select-text ${className}`}>{elements}</div>;
 };
