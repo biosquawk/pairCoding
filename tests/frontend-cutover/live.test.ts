@@ -7,6 +7,7 @@ import { LiveBackend } from '../../src/services/LiveBackend';
 import { project, run, hash } from '../client-v2/fixtures';
 import { validateRunRequestV2, validateUpdateSettingsRequestV2 } from '../../src/shared/validation-v2';
 import { bundle,doc } from './fixtures';
+import { emptyTokenTotals } from '../../src/shared/token-usage';
 export async function fixture(t:any,command?:(path:string,body:any)=>unknown|Promise<unknown>) {
   const b=bundle(),sent:any[]=[],http:any[]=[];let seq=0;
   const socket:any={readyState:1,onopen:null,onmessage:null,onclose:null,onerror:null,send(raw:string){sent.push(JSON.parse(raw));},close(){this.readyState=3;}};
@@ -174,6 +175,25 @@ test('strict reconcile uses exact retained authenticated full request and separa
   assert.equal(await f.live.reconcileRuntimeMutation(),true);assert.equal(f.live.getState().runtime?.reconciliationRequired,false);assert.equal(f.live.getState().runtime?.run?.runId,'run1');
   const request=f.http.filter(v=>v.path==='/api/runtime/mutation/reconcile').at(-1);assert.equal(request.headers.Authorization,'Bearer authenticated');assert.deepEqual(request.body.mutation.request,original);
   assert.equal(f.http.filter(v=>v.path==='/api/run').length,1,'read never resends a mutation');
+});
+test('a live token update during Run readback does not keep Run and Save blocked',async t=>{
+  const usage={measurementId:'measurement',revision:2,startedAt:new Date().toISOString(),storageError:false,
+    session:emptyTokenTotals(),project:emptyTokenTotals(),recent:[]};
+  const f=await fixture(t,(path,body)=>{
+    if(path==='/api/run')throw new Error('lost reply');
+    f.receive('TOKEN_USAGE_UPDATED',usage);
+    return {mutation:body.mutation,state:'COMMITTED',result:run(),current:{project:f.b.project,run:run()}};
+  });
+  await f.live.run(true);
+  assert.equal(f.live.getState().runtime?.reconciliationRequired,true);
+  const settled=await f.live.reconcileRuntimeMutation();
+  assert.equal(f.live.getState().tokenUsage?.revision,2);
+  assert.equal(settled,true);
+  assert.equal(f.live.getState().runtime?.reconciliationRequired,false);
+  assert.equal(f.live.getState().runtime?.run?.runId,'run1');
+  assert.equal(f.http.filter(r=>r.path==='/api/run').length,1);
+  f.receive('TOKEN_USAGE_UPDATED',{...usage,revision:3});
+  assert.equal(f.live.getState().tokenUsage?.revision,3);
 });
 test('SAVE reconcile retains immutable original settings despite caller edits; applies current not retained admission result',async t=>{
   let original:any;const f=await fixture(t,(path,body)=>{

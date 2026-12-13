@@ -175,6 +175,8 @@ export class LiveBackend {
   private storage?: LiveOptions['storage'];
   private clientId: string;
   private lastSeq = 0;
+  // Token accounting consumes a wire sequence but cannot invalidate Run/Save evidence.
+  private lastNonUsageSeq = 0;
   private synced = false;
   private latestPresence: WindowPresence | null = null;
   private connecting = false;
@@ -1018,6 +1020,7 @@ export class LiveBackend {
       this.resync();
       return;
     }
+    if (message.type !== 'TOKEN_USAGE_UPDATED') this.lastNonUsageSeq = message.seq;
     if (message.type === 'SESSION_SNAPSHOT') return this.receiveSnapshot(message.payload, message.seq);
     // Filtered presentation still consumes its wire sequence; the next ACK is not a gap.
     this.lastSeq = message.seq;
@@ -2401,6 +2404,12 @@ export class LiveBackend {
       if(!await this.wiring.runtime.run(isTest?'RUN_TESTS':'RUN_MAIN')) this.fail(new Error(this.wiring.runtime.snapshot().error ?? 'Wymagany serwer i profil wykonania V2. Bez wykonania na hoście.'));
     } catch(error) {this.fail(error);}
   }
+  private runtimeReadbackGuard(project:ProjectSnapshot,session:Wire.Session,signal:AbortSignal) {
+    const generation=this.generation, connection=this.connectionGeneration, seq=this.lastNonUsageSeq;
+    return () => !signal.aborted && this.synced && !this.stopped && this.generation===generation &&
+      this.connectionGeneration===connection && this.lastNonUsageSeq===seq &&
+      this.project===project && this.session===session;
+  }
   async reconcileRuntimeMutation():Promise<boolean> {
     // Select an exact already-retained identity, never rewrite current session authority.
     const [selected]=this.wiring.runtime.retainedMutations();if(!selected)return false;
@@ -2411,10 +2420,9 @@ export class LiveBackend {
       if (!retained || !project || !session || !this.matchesRetained(retained, metadata) ||
           project.projectId !== retained.projectId || this.clientId !== metadata.clientId)
         throw new Error('Brak oryginalnego żądania w bieżącym autoryzowanym zakresie. Blokada zachowana.');
-      const mutation=structuredClone(retained),generation=this.generation,connection=this.connectionGeneration,seq=this.lastSeq;
+      const mutation=structuredClone(retained), current=this.runtimeReadbackGuard(project,session,signal);
       const value=await this.http<unknown>('/api/runtime/mutation/reconcile','POST',{mutation},true,signal);
-      if(signal.aborted||!this.synced||this.stopped||this.generation!==generation||this.connectionGeneration!==connection||this.lastSeq!==seq||
-        this.project!==project||this.session!==session||!validateMutationOutcomeV2(value)||!sameJSON(value.mutation,mutation)||value.state==='UNKNOWN'||
+      if(!current()||!validateMutationOutcomeV2(value)||!sameJSON(value.mutation,mutation)||value.state==='UNKNOWN'||
         value.current.project.projectId!==project.projectId||value.current.project.sessionId!==session.sessionId)
         throw new Error('Odczyt nie rozstrzygnął dokładnego żądania w aktualnej sesji. Blokada zachowana.');
       // A definitive authenticated outcome carries a separate coherent CURRENT snapshot, not the retained result.
