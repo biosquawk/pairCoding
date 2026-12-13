@@ -420,7 +420,7 @@ test('a Maven assertion failure leaves unrelated pre-test build output out of th
   assert.match(projectCoachRunFacts(compiler, redactSecrets).outputTail!, /Main\.java:\[5,9\] cannot find symbol/);
 });
 
-test('a resumed exercise sends edits to previously seen inactive files and keeps omitted files in its checkpoint', () => {
+test('a resumed exercise marks inaccessible source and refreshes it when the same file is readable again', () => {
   const first = exerciseTurn({ ...context, lastRun: failed });
   const testFile = 'tests/test_main.py';
   const changed = exerciseTurn({
@@ -434,8 +434,24 @@ test('a resumed exercise sends edits to previously seen inactive files and keeps
   const documents = context.documents.filter(document => document.path !== testFile);
   const omitted = exerciseTurn({ ...context, documents, omittedPaths: [testFile] }, changed.state);
   assert.ok('changes' in omitted.input);
-  assert.deepEqual(omitted.input.changes, []);
+  assert.deepEqual(omitted.input.changes, [{path:testFile,unavailable:true}]);
   assert.equal(omitted.state.sent.get(testFile)?.version, 2);
+  const stillOmitted = exerciseTurn({ ...context, documents, omittedPaths: [testFile] }, omitted.state);
+  assert.ok('changes' in stillOmitted.input);
+  assert.deepEqual(stillOmitted.input.changes, [{path:testFile,unavailable:true}]);
+
+  const restoredTest = {path:testFile,version:3,content:'assert 4 == 4\n'};
+  const restored = exerciseTurn({ ...context, documents:[...documents,restoredTest] }, stillOmitted.state);
+  assert.ok('changes' in restored.input);
+  assert.deepEqual(restored.input.changes, [
+    {path:testFile,version:3,startLine:1,deleteLines:1,insertLines:['assert 4 == 4']},
+  ]);
+  assert.equal(restored.state.sent.get(testFile)?.content,restoredTest.content);
+
+  const unchanged = exerciseTurn({ ...context, documents:[...documents,
+    {path:testFile,version:4,content:'assert 3 == 3\n'}] }, stillOmitted.state);
+  assert.ok('changes' in unchanged.input);
+  assert.deepEqual(unchanged.input.changes, [{path:testFile,version:4,unavailable:false}]);
   const deleted = exerciseTurn({ ...context, documents }, omitted.state);
   assert.ok('changes' in deleted.input);
   assert.deepEqual(deleted.input.changes, [{ path: testFile, removed: true }]);

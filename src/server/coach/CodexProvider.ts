@@ -44,6 +44,7 @@ const COMPACT_CHAT_INSTRUCTION = '\nAnswer the current request.text using a deci
 const COMPACT_SNAPSHOT_INSTRUCTION = '\nUse the latest snapshots array for zero-based snapshotIndex. Omission retains the previously supplied array and [] clears it. pathCount counts the permitted files. If paths is shorter it shows examples. The app resolves restore paths and asks for user approval.';
 const COMPACT_SELECTION_INSTRUCTION = '\nFor view.selectionFromActiveFile, read view.selection from the current activeFilePath source using one-based UTF-16 columns and an exclusive end.';
 const COMPACT_MEMORY_INSTRUCTION = '\nWhen durableProjectChanges is present, replace only its named fields in the previously supplied durableProject. An empty array clears that field.';
+const SOURCE_AVAILABILITY_INSTRUCTION = '\nA workspace change with unavailable:true marks known source as historical until a new source diff or unavailable:false restores it.';
 export function codexCoachArgs(schemaPath:string,instructionsPath:string,configuration:Readonly<CodexConfig>=loadCodexConfig(), session?: {id?:string}):string[] {
   const config=[
     'mcp_servers={}', 'web_search="disabled"', 'cli_auth_credentials_store="file"', 'project_doc_max_bytes=0',
@@ -248,7 +249,7 @@ export class CodexCoachProvider implements CoachProvider {
       required: ['decision', 'memoryNote'],
     } : baseSchema;
     const instruction = COACH_SYSTEM_PROMPT + COMPACT_EVIDENCE_INSTRUCTION + COMPACT_RUN_INSTRUCTION +
-      APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + COMPACT_MEMORY_INSTRUCTION + OUTPUT_INSTRUCTION +
+      APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + COMPACT_MEMORY_INSTRUCTION + SOURCE_AVAILABILITY_INSTRUCTION + OUTPUT_INSTRUCTION +
       (context.sprint || thread.context?.sprintFingerprint ? SPRINT_COACH_RULES : '') +
       '\nWhen present, workspaceFiles replaces the earlier inventory. workspaceFileCount gives the total when the list is partial. Workspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
     const applicationTurnRules = coachLocaleInstruction(context.locale) + (editor ? '' : COMPACT_CHAT_INSTRUCTION) + coachTurnRules(turnContext, 'lines') +

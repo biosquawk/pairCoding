@@ -197,10 +197,10 @@ function addChangedObservedDocuments(targets: Map<string, Document>, observed: M
   for (const [file, document] of observed) {
     const sent = previous.sent.get(file);
     const prior = previous.observed.get(file);
-    if (!sent || !prior || prior.content === document.content || targets.has(file)) continue;
+    if (!sent || prior?.content === document.content || targets.has(file)) continue;
     // A delta refreshes material already shared with the thread. Keep an
-    // inactive excerpt bounded until a turn explicitly selects that file.
-    targets.set(file, sent.content === prior.content ? document : excerpt(document, Buffer.byteLength(sent.content)));
+    // inactive excerpt bounded when the previous full contents are unknown.
+    targets.set(file, sent.content === prior?.content ? document : excerpt(document, Buffer.byteLength(sent.content)));
   }
 }
 
@@ -273,17 +273,23 @@ function snapshotChoices(context: Readonly<CoachContext>, previous?: string) {
 }
 
 function documentChanges(targets: Map<string, Document>, sent: Map<string, Document>, observed: Map<string, Document>,
-  omittedPaths: string[], representedPath?: string) {
+  previouslyObserved: Map<string, Document>, omittedPaths: string[], representedPath?: string) {
   const changes: object[] = [];
   for (const [file, document] of targets) {
     const prior = sent.get(file);
     if (file !== representedPath && (!prior || prior.content !== document.content)) changes.push({
       path: file, version: document.version, ...documentDiff(prior?.content ?? '', document.content),
     });
+    else if (prior && !previouslyObserved.has(file))
+      changes.push({ path: file, version: document.version, unavailable: false });
     sent.set(file, document);
   }
+  const omitted = new Set(omittedPaths);
   for (const file of sent.keys()) {
-    if (!observed.has(file) && !omittedPaths.includes(file)) {
+    if (observed.has(file)) continue;
+    if (omitted.has(file)) {
+      changes.push({ path: file, unavailable: true });
+    } else {
       changes.push({ path: file, removed: true });
       sent.delete(file);
     }
@@ -408,7 +414,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   if (previous) {
     addChangedObservedDocuments(targets, observed, previous);
     const sent = new Map(previous.sent);
-    const changes = documentChanges(targets, sent, observed, context.omittedPaths, representedPath);
+    const changes = documentChanges(targets, sent, observed, previous.observed, context.omittedPaths, representedPath);
     return { input: { changes, ...turn }, state: { ...state, sent } };
   }
   return {
