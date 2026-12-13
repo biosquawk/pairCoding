@@ -284,3 +284,30 @@ test('a later test, edit, mute or reconnection retires any deferred local hint',
   f.receive(20, 'SESSION_STATE', { ...f.focused, workspaceVersion:f.focused.workspaceVersion + 1 });
   assert.equal(f.client.getState().activeHintBubble, null);
 });
+
+test('a live failure waits for the current chat response and uses no extra coach turn', async t => {
+  const f = await unfocusedResult(t,'BLURRED');
+  const thinking = {...f.focused,aiStatus:'THINKING' as const};
+  f.receive(8,'SESSION_STATE',thinking);
+  f.receive(9,'RUN_STATE',{...f.failed,runId:'during-chat'});
+  assert.equal(f.client.getState().activeHintBubble,null);
+  f.receive(10,'SESSION_STATE',{...thinking,presence:'BLURRED'});
+  f.receive(11,'SESSION_STATE',{...f.snapshot.session,aiStatus:'READY'});
+  assert.equal(f.client.getState().activeHintBubble,null);
+  f.receive(12,'SESSION_STATE',f.focused);
+  assert.equal(f.client.getState().activeHintBubble?.id,'test-during-chat');
+  assert.match(f.client.getState().activeHintBubble?.text ?? '',/remove.*42.*0/);
+  assert.ok(!f.sent.some(frame=>frame.type==='CHAT_MESSAGE'));
+});
+test('a queued local failure never covers the answer to an editor question', async t => {
+  const f = await unfocusedResult(t,'HIDDEN');
+  f.receive(8,'SESSION_STATE',{...f.focused,aiStatus:'THINKING'});
+  f.receive(9,'RUN_STATE',{...f.failed,runId:'during-editor'});
+  f.receive(10,'COACH_HINT_BUBBLE',{id:'direct-reply',text:'My answer',source:'EDITOR_REQUEST',
+    path:'main.txt',range,evidenceIds:[],documentVersion:1,severity:'NEUTRAL',createdAt});
+  f.receive(11,'SESSION_STATE',f.focused);
+  assert.equal(f.client.getState().activeHintBubble?.id,'direct-reply');
+  f.client.dismissHintBubble();
+  f.receive(12,'SESSION_STATE',f.focused);
+  assert.equal(f.client.getState().activeHintBubble,null);
+});

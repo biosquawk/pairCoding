@@ -1119,17 +1119,22 @@ export class LiveBackend {
     this.updateTestHint(latest.run, session);
   }
 
+  private canOfferTestHint() {
+    return this.state.projectSettings.aiConsent && !this.preparing && !this.vetoPending &&
+      !this.saves.size && !this.state.activeHintBubble;
+  }
+
   private updateTestHint(run: RunV2, session: Wire.Session) {
     this.deferredTestHint = undefined;
     if (this.state.activeHintBubble?.id === 'test-' + run.runId && !run.workspaceChangedDuringRun) return;
     if (this.state.activeHintBubble?.id.startsWith('test-')) this.state.activeHintBubble = null;
     if (run.testOutcome === 'PASSED') this.lastTestHint = undefined;
-    if (!this.state.projectSettings.aiConsent || this.preparing || this.vetoPending || this.saves.size || this.state.activeHintBubble) return;
+    if (!this.canOfferTestHint() || !isCurrentLocalFailure(run, session)) return;
     const file = this.documents.get(this.state.activePath);
     if (!file) return;
-    // A build may finish while the learner is looking at a terminal. Remember
-    // only its live editor scope, never replay a historical result on connect.
-    if (session.presence !== 'FOCUSED' && isCurrentLocalFailure(run, session)) {
+    // Let an in-flight reply take priority. Recheck the live editor scope when
+    // the provider becomes ready or the learner returns from the terminal.
+    if (session.presence !== 'FOCUSED' || session.aiStatus === 'THINKING') {
       this.deferredTestHint = {generation: this.generation, path: file.path, version: file.version};
       return;
     }

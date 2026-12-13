@@ -88,13 +88,13 @@ export function isCurrentLocalFailure(run: RunV2, session: Session): boolean {
   if (!run.finishedAt || run.status !== 'FAILED' || run.testOutcome === 'PASSED' ||
       run.workspaceChangedDuringRun || run.workspaceVersionAtStart !== session.workspaceVersion) return false;
   // The learner ran tests explicitly. Pausing the clock does not mute local feedback.
-  return session.coachMode === 'ACTIVE_WATCHING' && session.aiStatus === 'READY' &&
+  return session.coachMode === 'ACTIVE_WATCHING' && (session.aiStatus === 'READY' || session.aiStatus === 'THINKING') &&
     session.writeOwner === 'STUDENT' && session.lifecycle !== 'FINISHED';
 }
 
 /** A local, dismissible cue from a live result. Never append it to the AI conversation. */
 export function testFailureHint(run: RunV2, session: Session, file: Document, locale: string): CoachHintBubble | null {
-  if (session.presence !== 'FOCUSED' || !isCurrentLocalFailure(run, session)) return null;
+  if (session.presence !== 'FOCUSED' || session.aiStatus !== 'READY' || !isCurrentLocalFailure(run, session)) return null;
   const detail = localDetail(run, file, locale === 'en');
   if (!detail) return null;
   return { id: 'test-' + run.runId, severity: 'NEUTRAL', path: file.path, documentVersion: file.version,
