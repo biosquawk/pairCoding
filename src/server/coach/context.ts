@@ -35,6 +35,7 @@ export interface CoachContext {
   taskFilePath: string | null;
   /** Bound by the adapter to this one explicit chat turn. Never taken from a model decision. */
   taskEditPath?: string;
+  chatOnly?: boolean;
   taskExcerpt?: CoachContext['documents'][number];
   reviewNotesPath: string;
   activeFilePath: string | null;

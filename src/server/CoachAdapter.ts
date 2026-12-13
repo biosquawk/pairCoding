@@ -12,7 +12,7 @@ import { buildContext, CoachContextTooLarge, CONTEXT_DOCUMENT_BYTES, contextFing
 import type { CoachContext, EditorRequest } from './coach/context';
 import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, editorRequestMatches, repeatsCommentRequest, requestedCommentText } from './coach/editorRequest';
 import { applyTextEdit } from './coach/edits';
-import { CoachResponseRejected, hasDirectMuteRequest, requestsTaskEdit } from './coach/authorization';
+import { chatTarget, CoachResponseRejected, hasDirectMuteRequest } from './coach/authorization';
 import { parseCoachDecision } from './coach/schema';
 import { defaultCoachProvider } from './coach/provider';
 import type { CoachProvider } from './coach/provider';
@@ -341,8 +341,11 @@ export class CoachAdapter {
   private attachRequest(context: CoachContext, pending: Pending): boolean {
     context.trigger = { reason: pending.reason, messageId: pending.message?.messageId ?? null };
     if (pending.reason === 'CHAT') {
-      if (pending.message?.author === 'STUDENT' && requestsTaskEdit(pending.message.text)) {
-        return this.attachTaskRequest(context, pending);
+      const target = pending.message?.author === 'STUDENT' && chatTarget(pending.message.text);
+      if (target === 'TASK') return this.attachTaskRequest(context, pending);
+      if (target === 'CHAT_ONLY') {
+        context.chatOnly = true;
+        context.allowedProposalKinds = [];
       }
       const document = context.documents.find(doc => doc.path === context.activeFilePath);
       if (document) {
@@ -575,7 +578,7 @@ export class CoachAdapter {
       this.chatAnalysis = null;
       this.activeRequest = null; // A decision in the effect phase must not be replayed after focus loss.
       this.markProviderSuccess(local, comparison, context);
-      if (this.needsChatFallback(pending, decision, () => currentForEffects(context))) this.deliverChatOnly(decision, context, pending);
+      if (context.chatOnly || this.needsChatFallback(pending, decision, () => currentForEffects(context))) this.deliverChatOnly(decision, context, pending);
       else await this.applyDecision(decision, context, pending, generation, controller.signal);
       this.rememberCompletedTurn(context, pending, fingerprint, controller.signal);
     } catch (error) {

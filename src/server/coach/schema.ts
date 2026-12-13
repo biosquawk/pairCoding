@@ -114,7 +114,7 @@ function historyBranches(history: CoachContext['fileHistory'], text: string): Sc
 
 function codexDecisionBranches(context: Readonly<CoachContext>, writable: boolean, message?: CoachContext['messages'][number]): Schema[] {
   const history = context.fileHistory;
-  if (history?.preview) return [COACH_REPLY_SCHEMA];
+  if (context.chatOnly || history?.preview) return [COACH_REPLY_SCHEMA];
   if (context.taskEditPath) return writable ? [compactEdit, COACH_REPLY_SCHEMA] : [COACH_REPLY_SCHEMA];
   const intent = context.editorRequest?.intent;
   if (intent === 'EDIT' && writable) return [compactEdit];
@@ -195,7 +195,7 @@ const chatWithoutHistory = {
 export function coachResponseSchema(context: Readonly<CoachContext>): Schema {
   if (context.editorRequest) return { oneOf: COACH_DECISION_SCHEMA.oneOf!.filter(branch =>
     ['HINT','REPLY',...(context.editorRequest!.intent === 'EDIT' ? ['EDIT'] : [])].includes(String(branch.properties?.kind.const))) };
-  if (context.fileHistory?.preview) return COACH_REPLY_SCHEMA;
+  if (context.chatOnly || context.fileHistory?.preview) return COACH_REPLY_SCHEMA;
   if (context.trigger?.reason === 'CHAT') {
     const history = context.fileHistory;
     if (!history || history.undo === 0 && history.redo === 0) return chatWithoutHistory;

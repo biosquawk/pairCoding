@@ -112,12 +112,18 @@ W trybie implementacji trener może w tej jednej turze zmienić skonfigurowany
 plik Markdown z treścią zadania, nawet gdy masz otwarty kod. Plik musi być
 zapisywalny i objęty kontekstem ćwiczenia. Po zapisie sprawdź zakładkę
 **Zadanie**. Weto i historia zmian działają tak samo jak przy edycji kodu.
+Jeśli najpierw chcesz omówić pomysł, dopisz do prośby „tylko na czacie”
+lub „bez zapisu”. Działa to również po użyciu skrótu **Zmień zadanie**.
+Następnie możesz poprosić o zapis w osobnej wiadomości.
 
 Na pasku obok zegara **Tokeny sesji** obejmują historię wznowionej sesji.
 Wiersz **Od otwarcia** pokazuje przyrost od pierwszego odczytu po otwarciu
 ćwiczenia w tej karcie. Odświeżenie strony zaczyna nowy pomiar przyrostu.
 Ponowne połączenie bez odświeżania zachowuje punkt początkowy. Kliknij licznik,
-aby zobaczyć liczbę nowych wywołań i osobne sumy sesji oraz projektu.
+aby zobaczyć liczbę nowych wywołań, przyrost szacowanych kredytów
+i osobne sumy sesji oraz projektu. Jeżeli przy odświeżaniu trwała już
+odpowiedź, jej pomiar może zwiększyć sumę bez nowego wywołania.
+Kredyty są szacunkiem aplikacji opartym na zapisanych stawkach modelu.
 
 Trener sieciowy uruchamia się po pytaniu na czacie lub po zapisaniu prośby
 w komentarzu w edytorze. Gdy zaczynasz komentarz od `AI:` i jeszcze piszesz,

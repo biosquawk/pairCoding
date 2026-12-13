@@ -14,7 +14,7 @@ import type { CoachProvider } from '../../src/server/CoachAdapter';
 import type { CoachContext } from '../../src/server/coach/context';
 import type { ChatEntry, CoachDecision, Run, TextEdit } from '../../src/shared/protocol';
 import { codexDecisionContract } from '../../src/server/coach/schema';
-import { requestsTaskEdit } from '../../src/server/coach/authorization';
+import { chatTarget } from '../../src/server/coach/authorization';
 import { coachWriteDenial } from '../../src/server/coach/context';
 import { applyTextEdit } from '../../src/server/coach/edits';
 import { exerciseTurn } from '../../src/server/coach/exerciseContext';
@@ -1229,10 +1229,38 @@ test('max1inflight/latest coalescing and unchanged fingerprint is not reanalyzed
 test('only a current instruction selects the exercise description, never an old request or a quoted example', () => {
   for (const text of ['Dopisz do treści bieżącego zadania krok.', 'Stwórz mi nowe ćwiczenie o listach',
     'Zmień zadanie zgodnie z ustaleniem', 'Please update the current exercise', '/task Teach complexity', '/zadanie Dodaj przykład'])
-    assert.ok(requestsTaskEdit(text), text);
+    assert.equal(chatTarget(text),'TASK',text);
   for (const text of ['Nie zmieniaj zadania', 'Jak zmienić zadanie?', '"Zmień zadanie"', 'Zmień kod w zadaniu',
-    'Przygotuj nowe zadanie, ale nie zapisuj go.', 'Update the exercise in chat only', '/task'])
-    assert.equal(requestsTaskEdit(text), false, text);
+    'Przygotuj nowe zadanie, ale nie zapisuj go.', 'Update the exercise in chat only', '/task',
+    '/zadanie Zaproponuj etap tylko na czacie.', '/task Add a test, but do not save it.', '/zadanie Jeszcze nic nie zapisuj.'])
+    assert.notEqual(chatTarget(text),'TASK',text);
+  assert.equal(chatTarget('/zadanie Dodaj przykład „nie zapisuj”'), 'TASK');
+  assert.equal(chatTarget("/task Suggest an example but don't save it"), 'CHAT_ONLY');
+  assert.equal(chatTarget('Zmień kod, dopisz "tylko na czacie"'), 'DEFAULT');
+});
+
+test('a chat-only exercise draft gets a short response schema and cannot change code even on a wrong provider decision', async t => {
+  const turns: Readonly<CoachContext>[] = [];
+  const f = fixture(t, {name:'draft before edit',mode:'CODEX',async decide(ctx) {
+    turns.push(ctx);
+    if (turns.length === 1) return plan(ctx);
+    return {kind:'REPLY',text:'OK'};
+  }});
+  f.session.noteCommittedEditorPath('main.py');
+  f.adapter.trigger('CHAT', chat('draft', '/zadanie Zaproponuj nowy etap, ale jeszcze nic nie zapisuj.'));
+  await until(() => f.events.some(e => e.type === 'CHAT_REPLY' && e.payload.replyTo === 'draft'));
+  const draft = turns[0];
+  assert.equal(draft.taskEditPath,undefined);
+  assert.equal(draft.activeFilePath,'main.py');
+  assert.equal(exerciseTurn(draft).input.activeFileLines,undefined);
+  assert.deepEqual(codexDecisionContract(draft).schema.oneOf.map(branch=>branch.properties?.kind.const),['REPLY']);
+  assert.equal(f.events.some(e => e.type === 'CONTROL_PREPARE'), false);
+  assert.equal(f.workspace.getDocument('main.py').content,'a\n');
+  assert.equal(readFileSync(join(f.root,'challenge.md'),'utf8'),'# challenge');
+  f.adapter.trigger('CHAT', chat('save', '/zadanie Dopisz ten etap do zadania.'));
+  await until(() => turns.length === 2);
+  assert.equal(turns[1].taskEditPath,'challenge.md');
+  assert.ok(codexDecisionContract(turns[1]).schema.oneOf.some(branch=>branch.properties?.kind.const==='EDIT'));
 });
 
 test('a chat request to edit code gets one local confirmation after the final render ACK', async t => {
