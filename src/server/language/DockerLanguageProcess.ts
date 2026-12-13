@@ -169,15 +169,19 @@ export class DockerLanguageProcess {
     void this.attachment.done.then(result => {
       this.rpcTransport?.close(new Error(`Docker attach closed (${result.exitCode}); actual Stop unconfirmed`));
     }, error => { this.rpcTransport?.close(new Error(`Docker attach failed: ${message(error)}; actual Stop unconfirmed`)); });
+    await this.waitForStart(this.rpcTransport);
+    return this.rpcTransport;
+  }
+  private async waitForStart(transport: JsonRpcTransport): Promise<void> {
     // Start -ai may still be in flight. Never call a 'created' observation terminal after a start intent.
     const until = Date.now() + 3000;
     do {
-      actual = await this.options.driver.inspect(this.intent.name);
+      const actual = await this.options.driver.inspect(this.intent.name);
       if (!actual) throw new Error('LSP disappeared after start; ownership retained'); this.assertOwned(actual);
       if (actual.running) {
         if (this.retiring) throw new Error('LSP retired while starting; no request authority');
-        if (this.rpcTransport.closed) throw new Error('LSP transport failed during startup; retire actual process');
-        return this.rpcTransport;
+        if (transport.closed) throw new Error('LSP transport failed during startup; retire actual process');
+        return;
       }
       if (terminal(actual)) throw new Error(`LSP exited during bootstrap (${actual.exitCode}); collect before remove`);
       await delay(25);
@@ -247,19 +251,23 @@ export class DockerLanguageProcess {
         const readback = this.options.journal.readReceipt(this.intent.launchId);
         if (!readback || receiptHash(readback) !== receiptHash(receipt)) throw new Error('LSP terminal receipt readback mismatch');
       }
-      // Durably collected before exact NON-force rm; inspect again in case ownership/engine changed.
-      this.assertReceipt(receipt); await bounded(() => this.engine());
-      actual = await bounded(() => this.options.driver.inspect(this.intent.name));
-      if (actual) {
-        this.assertOwned(actual);
-        if (actual.id !== receipt.containerId || actual.running) throw new Error('LSP changed after receipt; no removal');
-        try { await bounded(() => this.options.driver.command(['rm', actual!.id])); }
-        catch { /* Unknown rm must reconcile by read, not be blindly repeated. */ }
-        actual = await bounded(() => this.options.driver.inspect(this.intent.name));
-        if (actual) { this.assertOwned(actual); throw new Error('LSP removal not confirmed; receipt retained for same-launch retry'); }
-      }
+      await this.removeCollected(receipt, bounded);
       this.finishRemoval(receipt); return { confirmed: true, removed: true, problem: null };
     } catch (error) { this.lastProblem = message(error); return { confirmed, removed: false, problem: this.lastProblem }; }
+  }
+  private async removeCollected(receipt: LanguageProcessReceipt, bounded: <T>(operation: () => Promise<T>) => Promise<T>): Promise<void> {
+    // Durably collected before exact NON-force rm; inspect again in case ownership/engine changed.
+    this.assertReceipt(receipt); await bounded(() => this.engine());
+    let actual = await bounded(() => this.options.driver.inspect(this.intent.name));
+    if (actual) {
+      this.assertOwned(actual);
+      if (actual.id !== receipt.containerId || actual.running) throw new Error('LSP changed after receipt; no removal');
+      const containerId = actual.id;
+      try { await bounded(() => this.options.driver.command(['rm', containerId])); }
+      catch { /* Unknown rm must reconcile by read, not be blindly repeated. */ }
+      actual = await bounded(() => this.options.driver.inspect(this.intent.name));
+      if (actual) { this.assertOwned(actual); throw new Error('LSP removal not confirmed; receipt retained for same-launch retry'); }
+    }
   }
   private assertReceipt(receipt: LanguageProcessReceipt): void {
     if (receipt.schemaVersion !== 1 || receipt.intentSha256 !== this.hash || !/^[a-f0-9]{64}$/.test(receipt.containerId) ||
