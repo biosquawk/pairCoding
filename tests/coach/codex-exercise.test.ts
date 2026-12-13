@@ -330,6 +330,27 @@ test('compact citations identify only facts supplied for this request or retaine
   assert.throws(() => contract.parse({...decision,evidenceIndices:[0]},indices), /COACH_INVALID_EVIDENCE/);
 });
 
+test('a chat insertion uses exactly one line separator even if the model supplied it', () => {
+  const source = '/** opis */\nclass ArrayProcessorTest {\n}\n';
+  const marker = '// Pozycje liczymy od jedynki.';
+  function apply(content: string, startLine: number, insertText: string) {
+    const request = {...context, documents:[{path:'main.py',version:1,content}]};
+    const decision = codexDecisionContract(request).parse({kind:'EDIT', steps:[{startLine,deleteLines:0,insertText}]});
+    assert.equal(decision.kind,'EDIT');
+    return applyTextEdit(content,decision.steps[0]);
+  }
+  for (const suffix of ['', '\n','\r\n']) {
+    const patched = apply(source,2,marker+suffix);
+    assert.equal(patched, '/** opis */\n'+marker+'\nclass ArrayProcessorTest {\n}\n');
+    assert.equal(patched.replace(marker+'\n',''),source);
+  }
+  assert.equal(apply(source,2,marker+'\n\n'), '/** opis */\n'+marker+'\n\nclass ArrayProcessorTest {\n}\n');
+  assert.equal(apply(source,2,'\n'), '/** opis */\n\nclass ArrayProcessorTest {\n}\n');
+  assert.equal(apply('',1,marker+'\n'),marker+'\n');
+  assert.equal(apply('class A {}',2,'\n'+marker),'class A {}\n'+marker);
+  assert.equal(apply('class A {}',2,marker),'class A {}\n'+marker);
+});
+
 test('line patches insert and delete at document boundaries, including a UTF-16 end column', () => {
   const source = 'first\n😀last';
   const ctx = { ...context, documents: [{ path: 'main.py', version: 1, content: source }] };

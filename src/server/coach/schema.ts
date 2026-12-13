@@ -60,6 +60,15 @@ const compactValidators = new Map<string, ReturnType<typeof compactAjv.compile>>
 
 type LinePatch = { startLine: number; deleteLines: number; insertText: string };
 
+function insertWholeLines(text: string, append: boolean, empty: boolean): string {
+  if (!text) throw Error('COACH_INVALID_RANGE');
+  if (empty) return text;
+  // The provider may already include the separator on the side touching
+  // the existing source. Preserve internal and deliberate extra newlines.
+  if (append) return text.startsWith('\n') ? text : '\n' + text;
+  return text.endsWith('\n') ? text : text + '\n';
+}
+
 function linePatch(content: string, patch: LinePatch): TextEdit {
   const lines = content.split('\n');
   const { startLine, deleteLines } = patch;
@@ -67,13 +76,12 @@ function linePatch(content: string, patch: LinePatch): TextEdit {
   const text = patch.insertText.replace(/\r\n?/g, '\n');
   if (endLine > lines.length + 1) throw Error('COACH_RANGE_OUT_OF_BOUNDS');
   if (!deleteLines) {
-    if (!text) throw Error('COACH_INVALID_RANGE');
     const append = startLine > lines.length;
     const line = append ? lines.length : startLine;
     const column = append ? lines.at(-1)!.length + 1 : 1;
     return {
       range: { startLine: line, startColumn: column, endLine: line, endColumn: column },
-      textBlock: !content ? text : append ? '\n' + text : text + '\n',
+      textBlock: insertWholeLines(text, append, !content),
     };
   }
   if (!text && endLine <= lines.length) {
