@@ -83,6 +83,26 @@ for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' never turns a dele
   assert.equal(f.session.state.aiStatus, 'READY');
 });
 
+for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' closing a new string above an old question spends no turn',async t=>{
+  const calls:string[]=[];
+  const f=fixture(t,{name:'old question',mode,async decide(ctx){
+    calls.push(ctx.editorRequest!.text);
+    return {kind:'REPLY',text:'Check the sign.'};
+  }});
+  f.session.noteCommittedEditorPath('main.py');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const before=f.workspace.getDocument('main.py').content+'# AI: Why does it fail?';
+  const open='message = """example\n'+before;
+  f.studentWrite(before);
+  f.adapter.savedEdit(f.studentWrite(open),before,'TYPING');
+  t.mock.timers.tick(5000);
+  const closed='message = """example\n"""\n'+before;
+  f.adapter.savedEdit(f.studentWrite(closed),open,'TYPING');
+  t.mock.timers.tick(5000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[]);
+});
+
 for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' typed labels cannot start a turn or replace a pending question', async t => {
   const calls:string[] = [];
   const f = fixture(t, {name:'label',mode,async decide(ctx) {

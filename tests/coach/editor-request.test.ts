@@ -178,6 +178,28 @@ test('Java text blocks and Python triple-quoted strings do not dispatch embedded
   }
 });
 
+test('closing a multiline literal above unchanged comments cannot replay old hints or edits', () => {
+  for (const [prefix, close, comment, python] of [
+    ['String text = """','""";','// Drzewo Fenwicka. jestes?? daj znac ze jestes AI',false],
+    ['String text = """','""";','// AI: dopisz komentarz z tekstem QG_OLD.',false],
+    ['value = """','"""','# AI: wyjaśnij działanie kodu',true],
+    ['const text = `','`;','// AI: change the function',false],
+  ] as const) {
+    const before=[prefix,'example',comment].join('\n');
+    const after=[prefix,'example',close,comment].join('\n');
+    for (const paste of [false,true]) assert.equal(committedEditorRequest(before,after,undefined,python,paste),undefined);
+    const real=(python?'#':'//')+' AI: Why does it fail?';
+    assert.equal(request(before,[prefix,'example',close,real,comment].join('\n'),undefined,python),'AI: Why does it fail?');
+    assert.equal(request(before,after+'\n',undefined,python),undefined);
+  }
+});
+
+test('changing a request inside an existing block still anchors insertion at the closing line', () => {
+  const before='/*\n * note\n */';
+  const text='AI: dopisz komentarz z tekstem QG_NEW.';
+  assert.deepEqual(committedEditorRequest(before,before.replace('note',text),undefined,false),{text,line:3,intent:'COMMENT'});
+});
+
 test('multiline JavaScript templates do not dispatch when only sample text changes', () => {
   const before = 'const example = `\n// example text\n`;\n';
   const after = before.replace('example text', 'How do I insert an item?');

@@ -96,9 +96,10 @@ function requestSpan(token: string): { text: string; kind: 'LINE' | 'BLOCK' | 'L
 }
 
 type RequestScope = 'TYPING' | 'COMMENT' | 'MARKED_COMMENT';
+type Candidate = { sourceLine: number; request: SourceRequest };
 
-function candidates(source: string, python: boolean, scope: RequestScope = 'TYPING'): SourceRequest[] {
-  const result: SourceRequest[] = [];
+function candidates(source: string, python: boolean, scope: RequestScope = 'TYPING'): Candidate[] {
+  const result: Candidate[] = [];
   let tokenLine = 1;
   let previousOffset = 0;
   for (const { 0: token, index } of source.matchAll(python ? pythonTokens : sourceTokens)) {
@@ -115,32 +116,37 @@ function candidates(source: string, python: boolean, scope: RequestScope = 'TYPI
       const request = classifyRequest(text, span.kind !== 'LITERAL', span.closed);
       if (!request) continue;
       const anchor = request.intent === 'COMMENT' && span.kind === 'BLOCK' ? lines.length - 1 : offset;
-      result.push({ ...request, text, line: tokenLine + anchor });
+      result.push({ sourceLine: tokenLine + offset, request: { ...request, text, line: tokenLine + anchor } });
     }
   }
   return result;
 }
 
-function requestCounts(requests: readonly SourceRequest[]): Map<string, number> {
+function requestCounts(requests: readonly Candidate[]): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const request of requests) {
+  for (const {request} of requests) {
     const key = normalizedComment(request.text);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return counts;
 }
 
-function repeatedRequest(before: string, after: string, old: Map<string, number>, current: SourceRequest[]): SourceRequest | undefined {
+function newRequest(before: string, after: string, old: Map<string, number>, current: Candidate[]): SourceRequest | undefined {
+  // Closing a string or a block above a historical prompt can make it visible
+  // to the scanner again. Require the learner to change the prompt line itself.
+  const {first,beforeEnd,afterEnd,beforeLines,afterLines} = changedLines(before,after);
+  const changed = current.filter(({sourceLine}) => sourceLine > first && sourceLine <= afterEnd);
+  if (!changed.length) return;
+  const priorLines = new Set(beforeLines.slice(first,beforeEnd).map(line => line.trim()));
+  const added = changed.filter(({sourceLine,request}) =>
+    !old.has(normalizedComment(request.text)) && !priorLines.has(afterLines[sourceLine-1].trim())).at(-1);
+  if (added) return added.request;
   const counts = requestCounts(current);
-  const repeated = current.filter(request => {
+  const repeated = changed.filter(({request}) => {
     const key = normalizedComment(request.text);
-    return counts.get(key)! > (old.get(key) ?? 0);
+    return old.has(key) && counts.get(key)! > old.get(key)!;
   });
-  if (!repeated.length) return;
-
-  const {first,afterEnd} = changedLines(before,after);
-  const changed = repeated.filter(request => request.line > first && request.line <= afterEnd);
-  if (changed.length === 1) return changed[0];
+  if (repeated.length === 1) return repeated[0].request;
 }
 
 function changedLines(before: string, after: string) {
@@ -175,8 +181,7 @@ export function committedEditorRequest(before: string, after: string, previous: 
   const current = candidates(after, python, scope);
   if (current.length) {
     const old = requestCounts(candidates(before, python, scope));
-    const added = current.filter(request => !old.has(normalizedComment(request.text))).at(-1);
-    const request = added ?? repeatedRequest(before, after, old, current);
+    const request = newRequest(before, after, old, current);
     if (request) return request;
   }
   return previous ? editorRequestMatches(after, previous, python).at(-1) : undefined;
@@ -184,7 +189,7 @@ export function committedEditorRequest(before: string, after: string, previous: 
 
 export function editorRequestMatches(source: string, text: string, python: boolean): SourceRequest[] {
   const key = normalizedComment(text);
-  return candidates(source, python).filter(request => normalizedComment(request.text) === key);
+  return candidates(source, python).map(item=>item.request).filter(request => normalizedComment(request.text) === key);
 }
 
 const commentQuoteClosers = new Map([
