@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { DurableMutationJournal, type MutationIdentity } from '../../src/server/runtime-coordinator/MutationJournal';
+import { replaceRecord } from '../../src/server/runtime-coordinator/storage';
 
 const identity = (requestId = 'request1'): MutationIdentity => ({ projectId: 'project1', sessionId: 'session1', clientId: 'client1', requestId,
   kind: 'RUN', payload: { mode: 'RUN_MAIN', configurationGeneration: 'config1', expectedWorkspaceVersion: 1 } });
@@ -20,6 +21,34 @@ const fixture = (t: test.TestContext) => {
   return directory;
 };
 const committed = (value: unknown) => ({ state: 'COMMITTED', result: value } as const);
+
+for (const stage of ['write', 'sync', 'rename', 'late-rename', 'replaced-temp'] as const) {
+  test('UNIT failed record replacement at ' + stage + ' keeps the published file and retires only owned staging data', t => {
+    const root = path.dirname(fixture(t)), target = path.join(root, 'state.json');
+    fs.writeFileSync(target, 'previous');
+    const error = Object.assign(Error('no space left'), {code:'ENOSPC'});
+    const rename = fs.renameSync;
+    let foreign: string | undefined;
+    if (stage === 'write') t.mock.method(fs,'writeFileSync', () => { throw error; });
+    else if (stage === 'sync') t.mock.method(fs,'fsyncSync', () => { throw error; });
+    else t.mock.method(fs,'renameSync', (from: string, to: string) => {
+      if (stage === 'late-rename') rename(from, to);
+      if (stage === 'replaced-temp') {
+        rename(from, from+'.moved');
+        fs.writeFileSync(from,'different writer');
+        foreign=from;
+      }
+      throw error;
+    });
+    try { assert.throws(() => replaceRecord(target,Buffer.from('next')), {code:'ENOSPC'}); }
+    finally { t.mock.restoreAll(); }
+    assert.equal(fs.readFileSync(target,'utf8'),stage === 'late-rename' ? 'next' : 'previous');
+    if (foreign) {
+      assert.equal(fs.readFileSync(foreign, 'utf8'),'different writer');
+      assert.equal(fs.readFileSync(foreign+'.moved', 'utf8'),'next');
+    } else assert.deepEqual(fs.readdirSync(root),['state.json']);
+  });
+}
 
 test('UNIT real disk reserve -> commit, replay returns immutable original across reopen', async t => {
   const directory = fixture(t); let journal = openJournal(directory), effects = 0;

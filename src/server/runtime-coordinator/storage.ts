@@ -65,18 +65,39 @@ export function readRecord(file: string, maxBytes: number, missing = false): Buf
   } finally { fs.closeSync(fd); }
 }
 export function createRecord(file: string, bytes: Buffer): void {
+  writeExclusive(file, bytes);
+}
+function writeExclusive(file: string, bytes: Buffer, opened?: (stat: fs.BigIntStats) => void): void {
   canonicalDirectory(path.dirname(file));
   const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
-  try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try {
+    opened?.(fs.fstatSync(fd, {bigint: true}));
+    fs.writeFileSync(fd, bytes);
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
   syncDirectory(path.dirname(file));
   if (!readRecord(file, bytes.length)!.equals(bytes)) throw Error('Durable record readback mismatch');
 }
+function discardStagedRecord(temp: string, owned: fs.BigIntStats | undefined) {
+  if (!owned) return;
+  canonicalDirectory(path.dirname(temp));
+  const current = fs.lstatSync(temp, {bigint: true, throwIfNoEntry: false});
+  if (current?.isFile() && current.nlink === 1n && current.dev === owned.dev && current.ino === owned.ino)
+    fs.unlinkSync(temp);
+}
 export function replaceRecord(file: string, bytes: Buffer): void {
   const temp = path.join(path.dirname(file), '.next-' + randomUUID());
-  createRecord(temp, bytes);
-  // Only caller holding the exclusive journal lease may replace its own fixed record.
-  // A failed rename/flush/readback leaves the caller uncertain; it must not claim abort.
-  fs.renameSync(temp, file);
+  let owned: fs.BigIntStats | undefined;
+  try {
+    writeExclusive(temp, bytes, stat => { owned = stat; });
+    fs.renameSync(temp, file);
+  } catch (error) {
+    // Never delete a published record, even on a lost rename acknowledgement.
+    try { discardStagedRecord(temp, owned); }
+    catch { /* Leave uncertain staging data in place and preserve the original error. */ }
+    throw error;
+  }
+  // A failed flush/readback leaves the caller uncertain; it must not claim abort.
   syncDirectory(path.dirname(file));
   if (!readRecord(file, bytes.length)!.equals(bytes)) throw Error('Durable replacement readback mismatch');
 }
