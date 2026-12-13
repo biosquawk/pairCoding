@@ -112,6 +112,7 @@ export const boundedFiles = [
   'tests/language-adapters/configuration.test.ts',
   'tests/language-adapters/registry.test.ts',
   'tests/language-adapters/registry-factory.test.ts',
+  'tests/language-adapters/disabled-runtime.test.ts',
   'tests/language-adapters/session-wire.test.ts',
   'tests/language-adapters/cli-streams.test.ts',
   'tests/language-adapters/preparation.test.ts',

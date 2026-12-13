@@ -100,19 +100,30 @@ export function createRuntimeLanguageBinding(options: RuntimeLanguageBindingOpti
   }, codec);
   registry = new LanguageFeatureRegistry({ languageFeatures, factory: selected.factory, ackLedger: ledger,
     authority: { capture: () => snapshot(), isCurrent: (_scope, captured) => current(captured) } });
-  const forward = (event: LanguageEvent) => {
-    // disposeProject synchronously clears real published diagnostics BEFORE its first await. Only that
-    // exact invalidation may pass after revocation; late callbacks cannot reopen retired decorations.
-    if (!clearing) { try { guard(); } catch { return; } }
-    if (clearing && event.type !== 'DIAGNOSTICS') return;
+  const scopedStatus = (status: LanguageView) =>
+    validateLanguageView(status) && status.projectId === scope.projectId && status.profileId === scope.profile.id &&
+    status.configurationGeneration === scope.configurationGeneration && status.providerGeneration === scope.providerGeneration;
+  const visibleEvent = (event: LanguageEvent): LanguageEvent | null => {
     const captured = copy(event);
     if (captured.type === 'STATUS') {
-      if (!validateLanguageView(captured.status) || captured.status.projectId !== scope.projectId || captured.status.profileId !== scope.profile.id ||
-        captured.status.configurationGeneration !== scope.configurationGeneration || captured.status.providerGeneration !== scope.providerGeneration) return;
+      if (!scopedStatus(captured.status)) return null;
       latest = publicStatus(captured.status);
-    } else if (!validateDiagnosticsResult(captured.result) || !inScope(captured.result.sourceStamp) || !inScope(captured.result.presentationStamp) ||
-      clearing && captured.result.items.length !== 0) return;
-    try { emit(captured.type === 'STATUS' ? copy({ type: 'STATUS', status: latest! }) : captured); } catch { /* Publication observers confer neither ownership nor save authority. */ }
+      return copy({ type: 'STATUS', status: latest });
+    }
+    const { result } = captured;
+    if (!validateDiagnosticsResult(result) || !inScope(result.sourceStamp) || !inScope(result.presentationStamp)) return null;
+    return clearing && result.items.length ? null : captured;
+  };
+  const forward = (event: LanguageEvent) => {
+    // Only the synchronous diagnostics clear can outlive the owner.
+    if (clearing) {
+      if (event.type !== 'DIAGNOSTICS') return;
+    } else {
+      try { guard(); } catch { return; }
+    }
+    const visible = visibleEvent(event);
+    if (!visible) return;
+    try { emit(visible); } catch { /* Publication observers confer neither ownership nor save authority. */ }
   };
   const requireStarted = () => { guard(); if (!started || !registry.getProjectScope()) throw new Error('Language binding not started'); };
   const revokePreparation = () => { preparation++; prepared = null; };
@@ -127,12 +138,51 @@ export function createRuntimeLanguageBinding(options: RuntimeLanguageBindingOpti
       try { registry.invalidateSource(scope); } finally { clearing = wasClearing; }
     }
   };
-  const preparedCurrent = (value: NonNullable<typeof prepared>): boolean => {
-    try { guard(); sync(value.lease.assertCurrent()); sync(value.lease.assertRetainedCurrent());
-      if (!current(value.snapshot) || value.lease.source.leaseId !== value.snapshot.revision) return false;
-      selected.authority.capture(scope, value.snapshot); guard(); return true;
+  function assertSourceLease({snapshot, lease}: NonNullable<typeof prepared>) {
+    if (!current(snapshot) || lease.source.leaseId !== snapshot.revision) {
+      throw new Error('Language ACK preparation superseded');
+    }
+  }
+  function preparedCurrent(value: NonNullable<typeof prepared>) {
+    try {
+      guard();
+      sync(value.lease.assertCurrent());
+      sync(value.lease.assertRetainedCurrent());
+      assertSourceLease(value);
+      selected.authority.capture(scope, value.snapshot);
+      guard();
+      return true;
     } catch { return false; }
-  };
+  }
+  function captureAcknowledgement(pending: PendingLanguageSave | null, receipt: string) {
+    const held = prepared;
+    if (!pending || !held || !preparedCurrent(held)) return null;
+    const proof = ledger.commitSave(pending, receipt);
+    return proof && { held, proof };
+  }
+  async function admitDocument(peer: string, captured: Extract<LanguageClientMessage, {type:'LANGUAGE_OPEN'|'LANGUAGE_CHANGE'}>,
+    before: RegistrySnapshot, revocation: number) {
+    const document = captured.payload;
+    if (!before.documents.some(d => same(d, document))) throw new Error('Language overlay not admitted by backend authority');
+    // Check capacity before effects. Existing ledger separately enforces byte/transaction limits.
+    if (!documents.has(key(peer, captured.messageId)) && documents.size >= 8192) throw new Error('Language correlation capacity; retire scope');
+    revokePreparation();
+    await (captured.type === 'LANGUAGE_OPEN' ? registry.open(document) : registry.change(document));
+    guard(); sync(assertPeer(peer, captured));
+    if (revocation !== sourceRevocation) throw new Error('Language source admission revoked');
+    if (!current(before)) throw new Error('Language admission superseded');
+    ledger.observeDocument(peer, captured.messageId, document);
+    for (const [k, old] of documents) if (old.peer === peer && old.stamp.path === document.stamp.path) documents.delete(k);
+    documents.set(key(peer, captured.messageId), { peer, message: captured, stamp: copy(document.stamp) }); peers.add(peer);
+  }
+  async function complete(peer: string, captured: Extract<LanguageClientMessage, {type:'LANGUAGE_COMPLETE'}>,
+    before: RegistrySnapshot, revocation: number) {
+    const result = copy(await registry.complete(captured.payload));
+    guard(); sync(assertPeer(peer, captured));
+    if (revocation !== sourceRevocation || !current(before) || !validateCompleteResult(result) || !same(result.stamp, captured.payload.stamp) || result.requestId !== captured.payload.requestId)
+      throw new Error('Stale/unbound language completion');
+    return result;
+  }
   return {
     start() {
       guard();
@@ -155,29 +205,14 @@ export function createRuntimeLanguageBinding(options: RuntimeLanguageBindingOpti
       sync(assertPeer(peer, captured)); guard();
       const before = snapshot();
       if (captured.type === 'LANGUAGE_OPEN' || captured.type === 'LANGUAGE_CHANGE') {
-        const document = captured.payload;
-        if (!before.documents.some(d => same(d, document))) throw new Error('Language overlay not admitted by backend authority');
-        // Check capacity before effects. Existing ledger separately enforces byte/transaction limits.
-        if (!documents.has(key(peer, captured.messageId)) && documents.size >= 8192) throw new Error('Language correlation capacity; retire scope');
-        revokePreparation();
-        await (captured.type === 'LANGUAGE_OPEN' ? registry.open(document) : registry.change(document));
-        guard(); sync(assertPeer(peer, captured));
-        if (revocation !== sourceRevocation) throw new Error('Language source admission revoked');
-        if (!current(before)) throw new Error('Language admission superseded');
-        ledger.observeDocument(peer, captured.messageId, document);
-        for (const [k, old] of documents) if (old.peer === peer && old.stamp.path === document.stamp.path) documents.delete(k);
-        documents.set(key(peer, captured.messageId), { peer, message: captured, stamp: copy(document.stamp) }); peers.add(peer);
+        await admitDocument(peer, captured, before, revocation);
       } else if (captured.type === 'LANGUAGE_CLOSE') {
         if (before.documents.some(d => d.stamp.path === captured.payload.stamp.path)) throw new Error('Language close not admitted by backend authority');
         revokePreparation();
         for (const [k, old] of documents) if (old.stamp.path === captured.payload.stamp.path) documents.delete(k);
         await registry.close(captured.payload.stamp);
       } else if (captured.type === 'LANGUAGE_COMPLETE') {
-        const result = copy(await registry.complete(captured.payload));
-        guard(); sync(assertPeer(peer, captured));
-        if (revocation !== sourceRevocation || !current(before) || !validateCompleteResult(result) || !same(result.stamp, captured.payload.stamp) || result.requestId !== captured.payload.requestId)
-          throw new Error('Stale/unbound language completion');
-        return result;
+        return complete(peer, captured, before, revocation);
       } else registry.cancel(captured.payload);
       guard(); sync(assertPeer(peer, captured));
       if (revocation !== sourceRevocation || !current(before)) throw new Error('Language operation superseded');
@@ -202,17 +237,19 @@ export function createRuntimeLanguageBinding(options: RuntimeLanguageBindingOpti
         sync(lease.assertCurrent()); sync(lease.assertRetainedCurrent()); guard();
         await selected.authority.prepare(scope, captured, lease);
         guard(); sync(lease.assertCurrent()); sync(lease.assertRetainedCurrent());
-        if (request !== preparation || !current(captured)) throw new Error('Language ACK preparation superseded');
+        if (request !== preparation) throw new Error('Language ACK preparation superseded');
+        assertSourceLease({snapshot: captured, lease});
         prepared = { snapshot: captured, lease };
       } catch (error) { if (request === preparation) prepared = null; throw error; }
     },
     publishSaveAck(pending, receipt, publish) {
       guard(); if (typeof publish !== 'function') throw new Error('Missing authentic save publication');
-      const held = prepared;
-      const proof = pending && held && preparedCurrent(held) ? ledger.commitSave(pending, receipt) : null;
+      const captured = captureAcknowledgement(pending, receipt);
       guard(); sync(publish()); // Exactly once; failures propagate, no ACK association or hidden rebroadcast.
       guard();
-      if (!proof || !held || held !== prepared || !preparedCurrent(held) || !ledger.isVerified(proof)) return false;
+      if (!captured) return false;
+      const { held, proof } = captured;
+      if (held !== prepared || !preparedCurrent(held) || !ledger.isVerified(proof)) return false;
       registry.acknowledge(proof); return true; // Valid same-issuer join attempt, NOT a new analysis claim.
     },
     invalidateSource: revokeSource,
