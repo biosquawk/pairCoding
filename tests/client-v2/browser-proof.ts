@@ -21,6 +21,8 @@ export async function verifyRuntimeSettingsBrowser({ output, executablePath, rev
     configFile: false,
     root: process.cwd(),
     cacheDir: path.join(output, 'vite'),
+    // The test serves its own HTML. Prebundle this entry instead of scanning the full IDE.
+    optimizeDeps: { entries: ['tests/client-v2/browser-entry.tsx'] },
     plugins: [react(), tailwind()],
     server: { host: '127.0.0.1', port: 0, watch: null, ws: false, hmr: false },
     logLevel: 'warn',
@@ -41,7 +43,8 @@ export async function verifyRuntimeSettingsBrowser({ output, executablePath, rev
     const html='<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0"/></head><body><div id="root"></div><script type="module" src="/tests/client-v2/browser-entry.tsx"></script></body></html>';
     const transformed=await server.transformIndexHtml('/runtime-client-v2-fixture',html);
     await page.route('**/runtime-client-v2-fixture',route=>route.fulfill({contentType:'text/html',body:transformed}));
-    await page.goto(`http://127.0.0.1:${address.port}/runtime-client-v2-fixture`);
+    // A cold Vite transform under coverage is setup. Keep the 8 s interaction deadline.
+    await page.goto(`http://127.0.0.1:${address.port}/runtime-client-v2-fixture`, { timeout: 25_000 });
     await page.getByRole('button',{name:'Ustawienia wykonania'}).click();
     const dialog=page.getByRole('dialog');await dialog.waitFor();
     // Tests-only task has no fake main. Named descriptors, multiline selectors, one save callback.
