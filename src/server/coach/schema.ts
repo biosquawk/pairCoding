@@ -119,6 +119,10 @@ export function codexDecisionContract(context: Readonly<CoachContext>) {
   const document = context.documents.find(item => item.path === (context.editorRequest?.path ?? context.activeFilePath));
   const writable = !!document && !document.readOnly && isCoachWriteAllowed(document.path, context);
   const schema = { oneOf: codexDecisionBranches(context, writable, message) };
+  const usesFileHistory = !!context.fileHistory?.preview || schema.oneOf.some(branch => {
+    const kind = branch.properties?.kind.const;
+    return kind === 'HISTORY_APPLY' || kind === 'HISTORY_READ';
+  });
   // The variants contain only fixed schema branches. Cache their validator
   // while keeping the evidence, document and action checks scoped to this turn.
   const key = JSON.stringify(schema);
@@ -127,7 +131,7 @@ export function codexDecisionContract(context: Readonly<CoachContext>) {
     validateCompact = compactAjv.compile(schema);
     compactValidators.set(key, validateCompact);
   }
-  return { schema, parse(value: any): CoachDecision {
+  return { schema, usesFileHistory, parse(value: any): CoachDecision {
     if (!validateCompact(value)) throw Error('COACH_INVALID_COMPACT_DECISION');
     if (value.kind === 'HINT') {
       const evidenceIds = (value.evidenceIndices ?? []).map((index: number) => context.allowedEvidenceIds?.[index]);

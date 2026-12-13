@@ -459,9 +459,23 @@ test('Codex receives locale, project memory, history and the current chat or edi
   assert.match(chatInput.applicationTurnRules, /MUTE requires an explicit current request/);
   assert.match(chatInput.applicationTurnRules, /selected ENGLISH/);
   assert.match(chat.instructions, /memoryNote/);
-  assert.match(chatInput.applicationTurnRules, /HISTORY_APPLY/);
+  assert.doesNotMatch(chatInput.applicationTurnRules, /HISTORY_APPLY|HISTORY_READ/);
+  assert.equal(Object.hasOwn(chatInput, 'fileHistory'), false);
   assert.match(chatInput.applicationTurnRules, /jawnie poprosił o pełne rozwiązanie/);
   assert.deepEqual(chatInput.durableProject, project);
+
+  const fileHistory = { path:'main.py', documentVersion:2, undo:1, redo:0 };
+  for (const [text, kind] of [['Undo the last change.', 'HISTORY_APPLY'], ['Compare it with the previous version.', 'HISTORY_READ']]) {
+    await fakeProcess.provider.decide({ ...sameModel, locale:'en', durableProject:project,
+      trigger:{reason:'CHAT',messageId:'student-1'}, fileHistory,
+      messages:[{ ...context.messages[0], text }] }, signal);
+    const history = await fakeProcess.read();
+    assert.ok(history.schema.properties.decision.anyOf.some(
+      (branch: {properties:{kind:{const:string}}}) => branch.properties.kind.const === kind));
+    const input = JSON.parse(history.input);
+    assert.match(input.applicationTurnRules, new RegExp(kind));
+    assert.deepEqual(input.fileHistory, fileHistory);
+  }
 
   await fakeProcess.provider.decide({ ...sameModel, locale:'pl', durableProject:project, editorRequest:{
     path:'main.py', documentVersion:2, line:1, intent:'COMMENT', text:'Dodaj komentarz',

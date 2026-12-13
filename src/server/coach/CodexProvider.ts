@@ -228,6 +228,7 @@ export class CodexCoachProvider implements CoachProvider {
     let generation = this.exerciseGeneration;
     const editor = !!context.editorRequest;
     const contract = codexDecisionContract(context);
+    const turnContext = context.fileHistory && !contract.usesFileHistory ? { ...context, fileHistory: undefined } : context;
     const baseSchema = { ...CODEX_COACH_SCHEMA, properties: { decision: providerSchema(contract.schema) } };
     const schema = native ? {
       ...baseSchema, properties: { ...baseSchema.properties, memoryNote: { type: 'string', maxLength: 2000 } },
@@ -237,14 +238,14 @@ export class CodexCoachProvider implements CoachProvider {
       APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + OUTPUT_INSTRUCTION +
       (context.sprint || thread.context?.sprintFingerprint ? SPRINT_COACH_RULES : '') +
       '\nWorkspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
-    const applicationTurnRules = coachLocaleInstruction(context.locale) + (editor ? '' : COMPACT_CHAT_INSTRUCTION) + coachTurnRules(context, 'lines') +
+    const applicationTurnRules = coachLocaleInstruction(context.locale) + (editor ? '' : COMPACT_CHAT_INSTRUCTION) + coachTurnRules(turnContext, 'lines') +
       (context.allowedProposalKinds?.length ? COMPACT_SNAPSHOT_INSTRUCTION : '');
     this.exerciseBusy = true;
     try {
       let retriedAuth = false, retriedResume = false;
       for (;;) {
         const resuming = !!thread.id;
-        const turn = exerciseTurn(context, thread.context);
+        const turn = exerciseTurn(turnContext, thread.context);
         try {
           return await this.invoke(JSON.stringify({ ...turn.input, applicationTurnRules }), schema, instruction, wrapper => {
             if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper) ||
