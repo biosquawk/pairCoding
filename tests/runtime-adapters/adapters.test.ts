@@ -261,3 +261,31 @@ test('one report accepts an XML declaration but rejects concatenated roots in ei
     assert.equal((await outcome(xml)).testOutcome, 'UNKNOWN');
   }
 });
+
+test('encoded and direct tasks reject identities coerced from JSON and sparse selectors', async () => {
+  const valid = decode(await new NodeAdapter().buildPlan(context(profile()), run()));
+  for (const change of [
+    (s:any) => s.manifestSha256 = [s.manifestSha256],
+    (s:any) => s.runId = [s.runId],
+    (s:any) => s.runId = 123,
+    (s:any) => s.task.tests.paths = new Array(1),
+    (s:any) => s.task.tests.paths = ['a.js', 'a.js'],
+    (s:any) => s.task.tests.names = new Array(101).fill('test'),
+    (s:any) => s.task.entry = {kind:'TESTS', 'extra,field':true},
+  ]) {
+    const invalid = structuredClone(valid);
+    change(invalid);
+    assert.throws(() => validateSpec(invalid));
+    assert.throws(() => decodeSpec(Buffer.from(canonicalJSON(invalid)).toString('base64url')));
+  }
+});
+test('Maven verifies per-execution test settings and the configured compiler', () => {
+  const withTestConfig = (body:string) => pom().replace('<version>3.5.3</version>',
+    '<version>3.5.3</version><executions><execution><configuration>' + body + '</configuration></execution></executions>');
+  assert.equal(inspectEffectivePom(withTestConfig('<reportsDirectory>/artifacts/junit</reportsDirectory>'), 21, false).release, 21);
+  assert.throws(() => inspectEffectivePom(withTestConfig('<reportsDirectory>/old</reportsDirectory>'), 21, false), /report directory/);
+  assert.throws(() => inspectEffectivePom(withTestConfig('<argLine>-Xmx99m</argLine>'), 21, false), /arguments/);
+  assert.throws(() => inspectEffectivePom(pom('21','<fork>TRUE</fork>'), 21, false), /compiler/);
+  assert.throws(() => inspectEffectivePom(pom().replace('</properties>', '<maven.compiler.fork>True</maven.compiler.fork></properties>'), 21, false), /compiler/);
+  assert.throws(() => inspectEffectivePom(pom().replace('</plugins>','<plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version></plugin></plugins>'),21,false), /Surefire/);
+});
