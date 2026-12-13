@@ -27,17 +27,7 @@ const dependencyRoot = '/workspace/' + LANGUAGE_DEPENDENCY_DIRECTORY;
  * distinct bounded real proof. Java compiler release remains original effective POM, NEVER rewritten.
  */
 export function buildLanguageProviderConfiguration(profile: RuntimeProfile, cache: TrustedPreparedLanguageDependencies): Readonly<LanguageProviderConfiguration> {
-  if (!validateRuntimeProfile(profile) || !['jdt', 'pylsp'].includes(profile.language.provider) ||
-    cache.family !== profile.adapterFamily || !hash(cache.dependencySha256) || !hash(cache.toolchainSha256) ||
-    !Array.isArray(cache.files) || cache.files.length > 16000) throw new Error('Invalid trusted language preparation/profile');
-  if (cache.workingDirectory !== '.') assertRelativePath(cache.workingDirectory);
-  const seen = new Set<string>();
-  for (const file of cache.files) {
-    assertRelativePath(file.path);
-    if (seen.has(file.path) || !hash(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes < 0) throw new Error('Invalid language dependency inventory');
-    seen.add(file.path);
-  }
-  for (const path of ['tools.json', 'dependencies-prepared.json']) if (!seen.has(path)) throw new Error('Missing actual prepared dependency metadata');
+  const seen = preparedFiles(profile, cache);
   const cwd = cache.workingDirectory === '.' ? '/workspace' : '/workspace/' + cache.workingDirectory;
   const expectedProjectUri = cache.workingDirectory === '.' ? 'file:///workspace' : toWorkspaceUri(cache.workingDirectory);
   let provider: 'jdt' | 'pylsp', argv: string[], settings: Record<string, unknown>, bootFiles: Record<string, string> = {};
@@ -82,11 +72,30 @@ export function readLanguageProviderConfiguration(config: Readonly<LanguageProvi
     if (scopeUri !== undefined && scopeUri !== null && scopeUri !== 'file:///workspace' && scopeUri !== config.expectedProjectUri) return null;
     if (section === undefined || section === null || section === '') return config.settings;
     if (typeof section !== 'string' || section.length > 128) return null;
-    let current: unknown = config.settings;
-    for (const key of section.split('.')) {
-      if (!key || !current || typeof current !== 'object' || !Object.hasOwn(current, key)) return null;
-      current = (current as Record<string, unknown>)[key];
-    }
-    return current ?? null;
+    return readSection(config.settings, section);
   });
+}
+
+function preparedFiles(profile: RuntimeProfile, cache: TrustedPreparedLanguageDependencies): Set<string> {
+  if (!validateRuntimeProfile(profile) || !['jdt', 'pylsp'].includes(profile.language.provider) ||
+    cache.family !== profile.adapterFamily || !hash(cache.dependencySha256) || !hash(cache.toolchainSha256) ||
+    !Array.isArray(cache.files) || cache.files.length > 16000) throw new Error('Invalid trusted language preparation/profile');
+  if (cache.workingDirectory !== '.') assertRelativePath(cache.workingDirectory);
+  const seen = new Set<string>();
+  for (const file of cache.files) {
+    assertRelativePath(file.path);
+    if (seen.has(file.path) || !hash(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes < 0) throw new Error('Invalid language dependency inventory');
+    seen.add(file.path);
+  }
+  for (const path of ['tools.json', 'dependencies-prepared.json']) if (!seen.has(path)) throw new Error('Missing actual prepared dependency metadata');
+  return seen;
+}
+
+function readSection(settings: LanguageProviderConfiguration['settings'], section: string): unknown {
+  let current: unknown = settings;
+  for (const key of section.split('.')) {
+    if (!key || !current || typeof current !== 'object' || !Object.hasOwn(current, key)) return null;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return current ?? null;
 }

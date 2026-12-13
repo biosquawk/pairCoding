@@ -14,6 +14,17 @@ export interface LanguageBootPublication {
 const manifestName = 'language-launch.json';
 const freeze = <T>(v: T): T => { if (v && typeof v === 'object') { Object.values(v).forEach(freeze); Object.freeze(v); } return v; };
 const stamp = (s: import('node:fs').BigIntStats): string => [s.dev, s.ino, s.size, s.nlink, s.mode, s.mtimeNs, s.ctimeNs].join(':');
+function validBootSettings(config: Readonly<LanguageProviderConfiguration>): boolean {
+  const { settings, bootFiles, expectedProjectUri, dependencyCopyDirectory } = config;
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return false;
+  if (!bootFiles || typeof bootFiles !== 'object' || Array.isArray(bootFiles)) return false;
+  if (typeof expectedProjectUri !== 'string' || dependencyCopyDirectory !== '.paircoach-dependencies') return false;
+  const entries = Object.entries(bootFiles);
+  return entries.length <= 16 && entries.every(([name, content]) =>
+    /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(name) && name !== manifestName && !/[. ]$/.test(name) &&
+    !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) && typeof content === 'string' && Buffer.byteLength(content) <= 64 * 1024);
+}
+
 /** Pre-process publication ONLY. No overwrite, repair, symlink following or inferred prepared readiness.
  * An interrupted/failed publication poisons that launch in this owner; use a fresh unlaunched sibling.
  * Private parent ACL responsibility and Win32 directory durability limits match the shadow/journal.
@@ -37,12 +48,7 @@ export class LanguageBootPublisher {
     const { provider, argv, settings, bootFiles, expectedProjectUri, dependencyCopyDirectory, analysisSettingsSha256 } = captured;
     if (!['jdt', 'pylsp'].includes(provider) || provider !== shadow.manifest.identity.provider || !Array.isArray(argv) ||
       argv.length < 1 || argv.length > 48 || argv.some(a => typeof a !== 'string' || a.includes('\0')) ||
-      !settings || typeof settings !== 'object' || Array.isArray(settings) || !bootFiles || typeof bootFiles !== 'object' || Array.isArray(bootFiles) ||
-      typeof expectedProjectUri !== 'string' || dependencyCopyDirectory !== '.paircoach-dependencies' ||
-      Object.keys(bootFiles).length > 16 || Object.entries(bootFiles).some(([name, content]) =>
-        !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(name) || name === manifestName || /[. ]$/.test(name) ||
-        /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) || typeof content !== 'string' || Buffer.byteLength(content) > 64 * 1024))
-      throw new Error('Invalid boot configuration');
+      !validBootSettings(captured)) throw new Error('Invalid boot configuration');
     const bytes = JSON.stringify({ provider, argv, settings, bootFiles, expectedProjectUri, dependencyCopyDirectory });
     if (Buffer.byteLength(bytes) > 256 * 1024 || sha256(bytes) !== analysisSettingsSha256 ||
       analysisSettingsSha256 !== shadow.manifest.identity.analysisSettingsSha256) throw new Error('Boot configuration hash mismatch');
