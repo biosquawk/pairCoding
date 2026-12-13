@@ -470,6 +470,19 @@ test('a literally specified editor comment uses the same write gate without invo
   await until(() => f.events.some(event => event.type === 'COACH_STEP_EDIT') && f.session.state.writeOwner === 'STUDENT');
   assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'a\n# Sprawdza granicę tablicy\n');
   assert.equal(calls, 0);
+
+  for (const [command, text] of [
+    ['AI: Dopisz komentarz: „Pomija zero.”', 'Pomija zero.'],
+    ['Please add a comment "Keep the order."', 'Keep the order.'],
+    ['Wstaw komentarz o treści: „Sprawdza indeks.”', 'Sprawdza indeks.'],
+  ]) {
+    const before = readFileSync(join(f.root, 'main.py'), 'utf8');
+    const offset = f.events.length;
+    f.adapter.savedEdit(f.studentWrite(before + '# ' + command + '\n'), before);
+    await until(() => f.events.slice(offset).some(event => event.type === 'COACH_STEP_EDIT') && f.session.state.writeOwner === 'STUDENT');
+    assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), before + '# ' + text + '\n');
+  }
+  assert.equal(calls, 0);
 });
 
 test('a local literal comment preserves the diagnostic from a failed model turn', async t => {

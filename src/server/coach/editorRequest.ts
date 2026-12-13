@@ -148,11 +148,13 @@ export function requestedCommentText(request: string): string | undefined {
   const action = commentAction.exec(request);
   if (!action) return;
   const suffix = request.slice(action.index + action[0].length);
-  const literal = /^\s+(?:z tekstem|o treści|with (?:the )?text|that says)\s+(.+)$/iu.exec(suffix)?.[1]?.trim();
-  if (!literal) return;
+  const introduction = /^\s+(?:z tekstem|o treści|with (?:the )?text|that says)(?:\s*:\s*|\s+)/iu.exec(suffix);
+  const prefix = request.slice(0, action.index).trim();
+  if (!introduction && !/^(?:(?:ai|todo)\s*[:!?]\s*)?(?:(?:prosz[ęe]|please)[,!]?\s*)?$/iu.test(prefix)) return;
+  const literal = introduction ? suffix.slice(introduction[0].length).trim() : suffix.trim().replace(/^:\s*/, '');
   const quoted = /^(?:"([^"]+)"|'([^']+)'|„([^”"]+)[”"]|“([^”]+)”|`([^`]+)`)[.!?]?$/u.exec(literal);
   if (quoted) return quoted.slice(1).find(text => text !== undefined);
-  return /^([\p{L}\p{N}_-]+)[.!?]?$/u.exec(literal)?.[1];
+  if (introduction) return /^([\p{L}\p{N}_-]+)[.!?]?$/u.exec(literal)?.[1];
 }
 
 export function repeatsCommentRequest(request: string, reply: string): boolean {

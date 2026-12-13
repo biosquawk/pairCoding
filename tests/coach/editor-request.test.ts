@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {commentInsertion, committedEditorRequest, requestsFullSolution} from '../../src/server/coach/editorRequest';
+import {commentInsertion, committedEditorRequest, requestedCommentText, requestsFullSolution} from '../../src/server/coach/editorRequest';
 import {applyTextEdit} from '../../src/server/coach/edits';
 
 const request = (...args: Parameters<typeof committedEditorRequest>) => committedEditorRequest(...args)?.text;
@@ -70,6 +70,15 @@ test('ordinary code and prose are not requests; delimiter handling and bounded i
   assert.equal(request('', '// How does this work?', undefined, true), undefined);
   assert.equal(request('', '# How does this work?', undefined, true), 'How does this work?');
   assert.equal(request('', 'label = "Proszę o wskazówkę', undefined, true), 'Proszę o wskazówkę');
+});
+
+test('only a quoted value is treated as literal after a bare comment command', () => {
+  for (const request of [
+    'Dodaj komentarz: wyjaśnij działanie tej metody.',
+    'Add a comment: TODO.',
+    'Add a comment: "Validate input", then explain the loop.',
+    'Example: Add a comment: "Validate input".',
+  ]) assert.equal(requestedCommentText(request), undefined, request);
 });
 
 test('comment prose from an explicit request becomes one real comment below the saved line', () => {
