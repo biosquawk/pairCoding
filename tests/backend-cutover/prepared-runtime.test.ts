@@ -149,6 +149,9 @@ test('UNIT malformed RepoDigest strings or incomplete OCI descriptors never conf
   f.inspected.RepoDigests = ['not a repository@' + f.image.digest]; f.write(); await denied(f);
   const inspected: any = f.inspected;
   inspected.RepoDigests = []; inspected.Descriptor = { digest: f.image.digest, mediaType: 'application/vnd.oci.image.manifest.v1+json' }; f.write(); await denied(f);
+  inspected.Descriptor = { digest: f.image.digest, mediaType: ['application/vnd.oci.image.manifest.v1+json'], size: 1024 };
+  f.write();
+  await denied(f);
 });
 
 

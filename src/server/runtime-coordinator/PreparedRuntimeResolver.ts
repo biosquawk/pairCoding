@@ -105,7 +105,7 @@ function image(value: unknown, lock: ImageLockEntry): void {
   const descriptor = i.Descriptor ? object(i.Descriptor) : null;
   const manifestTypes = ['application/vnd.oci.image.manifest.v1+json', 'application/vnd.oci.image.index.v1+json',
     'application/vnd.docker.distribution.manifest.v2+json', 'application/vnd.docker.distribution.manifest.list.v2+json'];
-  const descriptorMatch = descriptor && descriptor.digest === lock.digest && manifestTypes.includes(String(descriptor.mediaType)) && Number.isSafeInteger(descriptor.size) && Number(descriptor.size) > 0;
+  const descriptorMatch = descriptor && descriptor.digest === lock.digest && typeof descriptor.mediaType === 'string' && manifestTypes.includes(descriptor.mediaType) && Number.isSafeInteger(descriptor.size) && Number(descriptor.size) > 0;
   const repoMatch = Array.isArray(i.RepoDigests) && i.RepoDigests.some(v => typeof v === 'string' && /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*@sha256:[a-f0-9]{64}$/.test(v) && v.endsWith('@' + lock.digest));
   requireThat(descriptorMatch || repoMatch); // NEVER image config Id promoted to OCI manifest digest.
 }
@@ -129,6 +129,43 @@ function dispatcher(value: unknown): void {
     paths.add(item.path);
   }
 }
+function validateProducer(runtime: ResolvedRuntime, root: string, r: Obj, request: Obj, project: Obj,
+  dependency: string, currentEngine: ReturnType<typeof engine>): string {
+  // Explicit prepared output is reusable across roots only with the complete current raw
+  // dependency hash + exact pins/tools/cache/engine/image proof below. Keep the historical
+  // producer request untouched; a root-sensitive producer helper must fail, not be remapped.
+  requireThat(text(project.root) && (path.posix.isAbsolute(project.root) || /^[A-Za-z]:[\\/]/.test(project.root) || /^\\\\[^\\]+\\[^\\]+/.test(project.root)));
+  requireThat(r.schemaVersion === 1 && r.status === 'PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION' &&
+    request.outputRoot === root && request.family === runtime.profile.adapterFamily && request.imageTag === runtime.image.image &&
+    request.dependencySha256 === dependency && r.imageId === runtime.image.imageId && canonical(engine(r.engine)) === canonical(currentEngine));
+  tools(request.expectedTools, runtime.profile.expectedTools);
+  return project.root;
+}
+
+function validatePreparationContainer(r: Obj, request: Obj, imageId: string) {
+  const container = object(r.container), state = object(container.State), config = object(container.Config), labels = object(config.Labels);
+  requireThat(hex(container.Id) && state.Running === false && state.ExitCode === 0 && config.Image === imageId &&
+    text(request.installationId) && labels['paircoach.installation'] === request.installationId && labels['paircoach.role'] === 'prepare');
+}
+
+function verifyCache(runtime: ResolvedRuntime, root: string, r: Obj, request: Obj,
+  identity: PreparedToolchainIdentity, dependency: string) {
+  const directory = path.join(root, 'cache', runtime.profile.adapterFamily, identity.toolchainHash, dependency);
+  canonicalDirectory(directory);
+  const toolPath = path.join(directory, 'tools.json'), preparedPath = path.join(directory, 'dependencies-prepared.json');
+  const toolBytes = readRecord(toolPath, 128 * 1024)!, prepared = read(preparedPath, 256 * 1024);
+  const actualTools = decode(toolBytes);
+  const cacheEvidence = object(r.cacheEvidence), toolEvidence = object(cacheEvidence.tools), dependencyEvidence = object(cacheEvidence.dependencies);
+  requireThat(cacheEvidence.root === directory && toolEvidence.path === 'tools.json' && dependencyEvidence.path === 'dependencies-prepared.json' &&
+    toolEvidence.sha256 === sha256(toolBytes) && dependencyEvidence.sha256 === sha256(prepared.bytes) &&
+    canonical(toolEvidence.actual) === canonical(actualTools) && canonical(dependencyEvidence.actual) === canonical(prepared.data));
+  tools(actualTools, runtime.profile.expectedTools, true);
+  const p = prepared.data;
+  requireThat(p.family === request.family && p.workingDirectory === request.workingDirectory && p.dependencySha256 === dependency &&
+    typeof p.preparedAt === 'string' && Number.isFinite(Date.parse(p.preparedAt)) && canonical(p.tools) === canonical(actualTools));
+  return { directory, toolPath, toolBytes, preparedPath, prepared };
+}
+
 function freeze<T>(v: T): T {
   if (v && typeof v === 'object') { for (const value of Object.values(v)) freeze(value); Object.freeze(v); }
   return v;
@@ -224,14 +261,7 @@ export class PreparedRuntimeResolver implements RuntimeModeProbe {
         // still require EVERY actual cache/tool/engine/image proof below; malformed is not skipped.
         requireThat(hex(request.dependencySha256));
         if (request.dependencySha256 !== dependency) continue;
-        // Explicit prepared output is reusable across roots only with the complete current raw
-        // dependency hash + exact pins/tools/cache/engine/image proof below. Keep the historical
-        // producer request untouched; a root-sensitive producer helper must fail, not be remapped.
-        requireThat(text(project.root) && (path.posix.isAbsolute(project.root) || /^[A-Za-z]:[\\/]/.test(project.root) || /^\\\\[^\\]+\\[^\\]+/.test(project.root)));
-        requireThat(r.schemaVersion === 1 && r.status === 'PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION' &&
-          request.outputRoot === root && request.family === runtime.profile.adapterFamily && request.imageTag === runtime.image.image &&
-          request.dependencySha256 === dependency && r.imageId === runtime.image.imageId && canonical(engine(r.engine)) === canonical(currentEngine));
-        tools(request.expectedTools, runtime.profile.expectedTools);
+        const preparationProjectRoot = validateProducer(runtime, root, r, request, project, dependency, currentEngine);
         // Helper validates actual installed production pins/dispatcher, NOT obsolete staged roots.
         const identity = this.dependencies.resolvePreparedToolchainIdentity(structuredClone(request));
         requireThat(hex(identity.toolchainHash) && hex(r.toolchainHash));
@@ -243,22 +273,9 @@ export class PreparedRuntimeResolver implements RuntimeModeProbe {
         const observedImage = object(r.imageInspect);
         requireThat(canonical(r.observedImage) === canonical({ Id: observedImage.Id, RepoDigests: observedImage.RepoDigests ?? [], Descriptor: observedImage.Descriptor ?? null }));
         image(await this.dependencies.inspectImage(runtime.image.imageId), runtime.image);
-        const container = object(r.container), state = object(container.State), config = object(container.Config), labels = object(config.Labels);
-        requireThat(hex(container.Id) && state.Running === false && state.ExitCode === 0 && config.Image === runtime.image.imageId &&
-          text(request.installationId) && labels['paircoach.installation'] === request.installationId && labels['paircoach.role'] === 'prepare');
-        const directory = path.join(root, 'cache', runtime.profile.adapterFamily, identity.toolchainHash, dependency);
-        canonicalDirectory(directory);
-        const toolPath = path.join(directory, 'tools.json'), preparedPath = path.join(directory, 'dependencies-prepared.json');
-        const toolBytes = readRecord(toolPath, 128 * 1024)!, prepared = read(preparedPath, 256 * 1024);
-        const actualTools = decode(toolBytes);
-        const cacheEvidence = object(r.cacheEvidence), toolEvidence = object(cacheEvidence.tools), dependencyEvidence = object(cacheEvidence.dependencies);
-        requireThat(cacheEvidence.root === directory && toolEvidence.path === 'tools.json' && dependencyEvidence.path === 'dependencies-prepared.json' &&
-          toolEvidence.sha256 === sha256(toolBytes) && dependencyEvidence.sha256 === sha256(prepared.bytes) &&
-          canonical(toolEvidence.actual) === canonical(actualTools) && canonical(dependencyEvidence.actual) === canonical(prepared.data));
-        tools(actualTools, runtime.profile.expectedTools, true);
-        const p = prepared.data;
-        requireThat(p.family === request.family && p.workingDirectory === request.workingDirectory && p.dependencySha256 === dependency &&
-          typeof p.preparedAt === 'string' && Number.isFinite(Date.parse(p.preparedAt)) && canonical(p.tools) === canonical(actualTools));
+        validatePreparationContainer(r, request, runtime.image.imageId);
+        const { directory, toolPath, toolBytes, preparedPath, prepared } =
+          verifyCache(runtime, root, r, request, identity, dependency);
         // Fence all awaited observers before publishing trusted identities. Source edits may reuse dependencies.
         requireThat(canonical(engine(await this.dependencies.inspectEngine())) === canonical(currentEngine));
         image(await this.dependencies.inspectImage(runtime.image.imageId), runtime.image);
@@ -269,7 +286,7 @@ export class PreparedRuntimeResolver implements RuntimeModeProbe {
           sha256(readRecord(receiptPath, 4 * 1024 * 1024)!) === sha256(receipt.bytes) &&
           readRecord(toolPath, 128 * 1024)!.equals(toolBytes) && readRecord(preparedPath, 256 * 1024)!.equals(prepared.bytes));
         privateRoot(root); canonicalDirectory(directory);
-        matches.push({ outputRoot: root, preparationProjectRoot: project.root, engineId: currentEngine.ID, image: structuredClone(runtime.image), caches: [{ directory,
+        matches.push({ outputRoot: root, preparationProjectRoot, engineId: currentEngine.ID, image: structuredClone(runtime.image), caches: [{ directory,
           family: runtime.profile.adapterFamily, toolchainHash: identity.toolchainHash, dependencyHash: dependency, readOnly: true }] });
       }
       requireThat(matches.length === 1); // Multiple matching outputs are ambiguous even if their hashes agree.
