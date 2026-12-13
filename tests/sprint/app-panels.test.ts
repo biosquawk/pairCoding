@@ -101,6 +101,11 @@ test('App keeps one current sprint and Next action across repeated task/environm
       }),
       exampleCalls:()=>exampleCalls,
       clearChat:()=>act(async()=>{state={...state,chatEntries:[]};notify();}),
+      addCoachReply:()=>act(async()=>{
+        state={...state,chatEntries:[...state.chatEntries,
+          {id:'new-coach-reply',sender:'COACH',message:'Read this after the earlier answer', timestamp:1}]};
+        notify();
+      }),
       longChat:()=>act(async()=>{state={...state,chatEntries:Array.from({length:40},(_,i)=>({
         id:'scroll-'+i,sender:'COACH',message:'Long chat message '+i+'\\n'+('Current task context. '.repeat(20)),timestamp:0}))};notify();}),
       browserEvents:()=>{globalThis.IS_REACT_ACT_ENVIRONMENT=false;},
@@ -214,6 +219,17 @@ test('App keeps one current sprint and Next action across repeated task/environm
     {timeout:10000}).toBe(true);
   const afterScroll=await geometry();
   assert.ok(afterScroll.scrollCalls.some((call:any)=>call.options?.behavior==='smooth'),'actual chatBottom.scrollIntoView effect ran');
+  const history=page.locator('#pc-chat-history');
+  await history.evaluate(node=>{node.scrollTop=20; node.dispatchEvent(new Event('scroll'));});
+  await page.evaluate(()=>(window as any).__appPanels.addCoachReply());
+  const withReply=await geometry();
+  assert.equal(withReply.scrollCalls.length,afterScroll.scrollCalls.length,'a new reply must not scroll away from an earlier explanation');
+  assert.equal(await history.evaluate(node=>node.scrollTop),20);
+  const unread=page.getByRole('button',{name:'Przejdź do nowej wiadomości'});
+  await expect(unread).toBeVisible();
+  await page.evaluate(()=>(window as any).__appPanels.click('button[aria-controls="pc-chat-history"]'));
+  await expect.poll(()=>history.evaluate(node=>node.scrollHeight-node.clientHeight-node.scrollTop)).toBeLessThan(2);
+  await expect(unread).toBeHidden();
   await page.evaluate(()=>(window as any).__appPanels.click('#sidebar-tab-task'));
   const returnedTask=await geometry();
   console.log(JSON.stringify({stage:'chat-autoscroll-return-task',beforeChat,afterScroll,returnedTask}));

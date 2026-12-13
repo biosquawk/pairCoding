@@ -1,4 +1,4 @@
-import { t, problemText, stateText } from '../i18n';
+import { getUiLocale, t, problemText, stateText, type UiLocale } from '../i18n';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -60,6 +60,127 @@ interface SessionPanelProps {
   onToggleMaximize: () => void;
 }
 
+const ChatMessage = React.memo(function ChatMessage({ entry, locale, onProposalResponse }: {
+  entry: ChatEntry;
+  locale: UiLocale;
+  onProposalResponse?: SessionPanelProps['onProposalResponse'];
+}) {
+  const isUser = entry.sender === 'STUDENT';
+  const isSystem = entry.sender === 'SYSTEM';
+  const sentAt = formatChatTimestamp(entry.timestamp);
+
+  if (isSystem) {
+    return (
+      <div className="text-center my-2">
+        <span className="text-[11px] px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400 inline-block max-w-xl">
+          {entry.message}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`flex items-start gap-2 max-w-2xl ${isUser ? 'ml-auto flex-row-reverse' : 'mr-auto'}`}
+    >
+      <div
+        className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+          isUser ? 'bg-red-950 text-red-300 border border-red-700' : 'bg-blue-950 text-blue-300 border border-blue-700'
+        }`}
+      >
+        {isUser ? <User className="w-3.5 h-3.5" /> : <Bot className="w-3.5 h-3.5" />}
+      </div>
+
+      <div
+        className={`min-w-0 rounded-lg px-3 py-2 text-xs leading-relaxed ${
+          isUser
+            ? 'bg-zinc-800 text-zinc-100 border border-zinc-700'
+            : 'bg-zinc-900 text-zinc-200 border border-zinc-800'
+        }`}
+      >
+        <div className="font-semibold text-[10px] text-zinc-400 mb-0.5">
+          {isUser ? t("Ty", {}, locale) : t("Trener AI", {}, locale)}
+          {sentAt && <> <time dateTime={new Date(entry.timestamp).toISOString()}>({sentAt})</time></>}
+        </div>
+        <div className={`pc-message-content break-words [overflow-wrap:anywhere] ${isUser ? 'whitespace-pre-wrap' : ''}`}>
+          {isUser ? entry.message : <SafeMarkdown content={entry.message} />}
+        </div>
+        {(entry.deliveryError !== undefined || entry.analysisError !== undefined) && (
+          <p role="status" className="mt-1 break-words text-amber-300">
+            {entry.deliveryError !== undefined ? t("Serwer odrzucił pytanie.") : t("Błąd odpowiedzi trenera.")}{' '}
+            {problemText(entry.deliveryError ?? entry.analysisError)}
+          </p>
+        )}
+
+        {/* Proposal in Chat card */}
+        {entry.proposal && onProposalResponse && (
+          <div className="mt-2.5 p-2.5 bg-purple-950/40 border border-purple-700/80 rounded-md">
+            <div className="font-semibold text-purple-300 text-xs mb-1">
+              {t("Wymagana szybka decyzja:")}{' '}</div>
+            <div className="pc-message-content text-xs text-zinc-200 mb-2">{entry.proposal.questionText}</div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => onProposalResponse(entry.proposal!.id, true)}
+                className="px-3 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white font-medium text-xs shadow-sm transition-all"
+              >
+                {entry.proposal.yesLabel}
+              </button>
+              <button
+                onClick={() => onProposalResponse(entry.proposal!.id, false)}
+                className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs transition-all"
+              >
+                {entry.proposal.noLabel}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+function ChatHistory({ chatEntries, activeProposal, onProposalResponse }:
+    Pick<SessionPanelProps, 'chatEntries' | 'activeProposal' | 'onProposalResponse'>) {
+  const bottom = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const [unread, setUnread] = useState(false);
+  const latest = chatEntries.at(-1);
+  const locale = getUiLocale();
+
+  const showLatest = () => {
+    following.current = true;
+    setUnread(false);
+    bottom.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    if (!latest || latest.sender === 'STUDENT' || following.current) showLatest();
+    else setUnread(true);
+  }, [latest?.id, latest?.sender]);
+
+  const trackReadingPosition = (event: React.UIEvent<HTMLDivElement>) => {
+    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+    following.current = scrollHeight - scrollTop - clientHeight <= 32;
+    if (following.current && unread) setUnread(false);
+  };
+
+  return <>
+    <div id="pc-chat-history" className="flex-1 overflow-y-auto p-3 space-y-3" onScroll={trackReadingPosition}>
+      {chatEntries.map(entry => (
+        <ChatMessage key={entry.id} entry={entry} locale={locale}
+          onProposalResponse={activeProposal && activeProposal.id === entry.proposal?.id ? onProposalResponse : undefined} />
+      ))}
+      <div ref={bottom} />
+    </div>
+    {unread && (
+      <button type="button" aria-controls="pc-chat-history" onClick={showLatest}
+        className="shrink-0 py-1.5 text-xs text-blue-200 bg-blue-950 hover:bg-blue-900">
+        {t('Przejdź do nowej wiadomości')} <span aria-hidden="true">↓</span>
+      </button>
+    )}
+  </>;
+}
+
 export const SessionPanel: React.FC<SessionPanelProps> = ({
   sidebar=false,
   activeTab,
@@ -87,22 +208,6 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
   const submissionRef = useRef(new EditorChatSubmissionP2());
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  const chatBottomRef = useRef<HTMLDivElement>(null);
-  const consoleBottomRef = useRef<HTMLDivElement>(null);
-
-  // Auto scroll chat
-  useEffect(() => {
-    if (activeTab === 'chat') {
-      chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [chatEntries, activeTab]);
-
-  // Auto scroll console
-  useEffect(() => {
-    if (activeTab === 'console') {
-      consoleBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [activeRun?.logs, activeTab]);
 
   const handleSend = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -123,58 +228,9 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
       style={{ height: sidebar ? '100%' : isCollapsed ? '38px' : isMaximized ? '100%' : `min(${height}px, 45vh)` }}
       className="flex flex-col min-h-0 shrink-0 bg-zinc-950 border-t border-zinc-800 text-zinc-300 transition-all select-none relative"
     >
-      {/* Panel Tab Bar & Window Controls */}
-      {!sidebar && <div className="flex flex-wrap items-center justify-between gap-1 bg-zinc-950 border-b border-zinc-800 px-3 py-1 select-none">
-        {/* Tabs wrap before window controls can horizontally scroll the hidden panel. */}
-        <div className="flex flex-wrap min-w-0 items-center gap-1">
-          <button
-            onClick={() => onSelectTab('console')}
-            className={`flex items-center gap-1.5 px-3 py-1 text-xs rounded transition-all font-medium ${
-              activeTab === 'console'
-                ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-            }`}
-          >
-            <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-            <span>{t("Konsola")}</span>
-            {activeRun && activeRun.status === 'RUNNING' && (
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-1" />
-            )}
-          </button>
-
-          <button
-            onClick={() => onSelectTab('report')}
-            className={`flex items-center gap-1.5 px-3 py-1 text-xs rounded transition-all font-medium ${
-              activeTab === 'report'
-                ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700'
-                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-            }`}
-          >
-            <span>{t("Raport")}</span>
-            {report && report.status === 'READY' && (
-              <span className="w-2 h-2 rounded-full bg-blue-500 ml-1" />
-            )}
-          </button>
-        </div>
-
-        {/* Window action buttons (Collapse / Maximize) */}
-        <div className="flex shrink-0 items-center gap-1 ml-auto">
-          <button
-            onClick={onToggleMaximize}
-            className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200"
-            title={isMaximized ? t("Przywróć normalną wysokość") : t("Maksymalizuj dolny panel")}
-          >
-            {isMaximized ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-          </button>
-          <button
-            onClick={onToggleCollapse}
-            className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200"
-            title={isCollapsed ? t("Rozwiń panel") : t("Zwiń panel")}
-          >
-            {isCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
-        </div>
-      </div>}
+      {!sidebar && <PanelTabs activeTab={activeTab} activeRun={activeRun} report={report}
+        isMaximized={isMaximized} isCollapsed={isCollapsed} onSelectTab={onSelectTab}
+        onToggleCollapse={onToggleCollapse} onToggleMaximize={onToggleMaximize} />}
 
       {/* Panel Body (hidden if collapsed) */}
       {(sidebar || !isCollapsed) && (
@@ -189,85 +245,7 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
           {/* TAB 2: Czat */}
           {sidebar && activeTab === 'chat' && (
             <div className="h-full flex flex-col">
-              <div className="flex-1 overflow-y-auto p-3 space-y-3">
-                {chatEntries.map((entry) => {
-                  const isCoach = entry.sender === 'COACH';
-                  const isUser = entry.sender === 'STUDENT';
-                  const isSystem = entry.sender === 'SYSTEM';
-                  const sentAt = formatChatTimestamp(entry.timestamp);
-
-                  if (isSystem) {
-                    return (
-                      <div key={entry.id} className="text-center my-2">
-                        <span className="text-[11px] px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400 inline-block max-w-xl">
-                          {entry.message}
-                        </span>
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <div
-                      key={entry.id}
-                      className={`flex items-start gap-2 max-w-2xl ${isUser ? 'ml-auto flex-row-reverse' : 'mr-auto'}`}
-                    >
-                      <div
-                        className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
-                          isUser ? 'bg-red-950 text-red-300 border border-red-700' : 'bg-blue-950 text-blue-300 border border-blue-700'
-                        }`}
-                      >
-                        {isUser ? <User className="w-3.5 h-3.5" /> : <Bot className="w-3.5 h-3.5" />}
-                      </div>
-
-                      <div
-                        className={`min-w-0 rounded-lg px-3 py-2 text-xs leading-relaxed ${
-                          isUser
-                            ? 'bg-zinc-800 text-zinc-100 border border-zinc-700'
-                            : 'bg-zinc-900 text-zinc-200 border border-zinc-800'
-                        }`}
-                      >
-                        <div className="font-semibold text-[10px] text-zinc-400 mb-0.5">
-                          {isUser ? t("Ty") : t("Trener AI")}
-                          {sentAt && <> <time dateTime={new Date(entry.timestamp).toISOString()}>({sentAt})</time></>}
-                        </div>
-                        <div className={`pc-message-content break-words [overflow-wrap:anywhere] ${isUser ? 'whitespace-pre-wrap' : ''}`}>
-                          {isUser ? entry.message : <SafeMarkdown content={entry.message} />}
-                        </div>
-                        {(entry.deliveryError !== undefined || entry.analysisError !== undefined) && (
-                          <p role="status" className="mt-1 break-words text-amber-300">
-                            {entry.deliveryError !== undefined ? t("Serwer odrzucił pytanie.") : t("Błąd odpowiedzi trenera.")}{' '}
-                            {problemText(entry.deliveryError ?? entry.analysisError)}
-                          </p>
-                        )}
-
-                        {/* Proposal in Chat card */}
-                        {entry.proposal && activeProposal && activeProposal.id === entry.proposal.id && (
-                          <div className="mt-2.5 p-2.5 bg-purple-950/40 border border-purple-700/80 rounded-md">
-                            <div className="font-semibold text-purple-300 text-xs mb-1">
-                              {t("Wymagana szybka decyzja:")}{' '}</div>
-                            <div className="pc-message-content text-xs text-zinc-200 mb-2">{entry.proposal.questionText}</div>
-                            <div className="flex items-center gap-2">
-                              <button
-                                onClick={() => onProposalResponse(entry.proposal!.id, true)}
-                                className="px-3 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white font-medium text-xs shadow-sm transition-all"
-                              >
-                                {entry.proposal.yesLabel}
-                              </button>
-                              <button
-                                onClick={() => onProposalResponse(entry.proposal!.id, false)}
-                                className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs transition-all"
-                              >
-                                {entry.proposal.noLabel}
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-                <div ref={chatBottomRef} />
-              </div>
+              <ChatHistory chatEntries={chatEntries} activeProposal={activeProposal} onProposalResponse={onProposalResponse} />
 
               {/* Chat Input form (Native input/textarea supporting Windows+H dictation) */}
               {sendError && <p role="alert" className="px-3 py-2 text-xs text-amber-300">{problemText(sendError)}</p>}
@@ -292,72 +270,7 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
             </div>
           )}
 
-          {/* TAB 3: Konsola (Terminal STDOUT/STDERR) */}
-          {activeTab === 'console' && (
-            <div className="h-full flex flex-col font-mono text-xs bg-zinc-950">
-              {/* Console Status Bar */}
-              <div className="px-3 py-1.5 border-b border-zinc-900 bg-zinc-900/40 flex items-center justify-between text-[11px] text-zinc-400">
-                <div className="flex items-center gap-2">
-                  <span>{t("Profil:")}{' '}<strong className="text-zinc-200">{activeRun?.profileName || t("Brak aktywnego procesu")}</strong></span>
-                  {activeRun && (
-                    <span
-                      className={`px-1.5 py-0.2 rounded font-semibold ${
-                        activeRun.status === 'RUNNING'
-                          ? 'bg-blue-950 text-blue-300 border border-blue-800 animate-pulse'
-                          : activeRun.status === 'SUCCEEDED'
-                          ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                          : activeRun.status === 'FAILED'
-                          ? 'bg-rose-950 text-rose-300 border border-rose-800'
-                          : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {stateText(activeRun.status)}
-                    </span>
-                  )}
-                  {activeRun?.exitCode !== undefined && (
-                    <span>{t("Kod wyjścia:")} {activeRun.exitCode}</span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {activeRun?.testOutcome && (
-                    <span className="text-[10px]">
-                      {t("Testy:")}{' '}<strong className={activeRun.testOutcome === 'PASSED' ? 'text-emerald-400' : activeRun.testOutcome === 'FAILED' ? 'text-rose-400' : 'text-zinc-400'}>
-                        {stateText(activeRun.testOutcome)}
-                      </strong>
-                    </span>
-                  )}
-                  {activeRun?.workspaceChangedDuringRun && (
-                    <span className="text-amber-400 text-[10px]">{t("⚠️ Pliki zmienione w trakcie")}</span>
-                  )}
-                </div>
-              </div>
-
-              {/* Logs Stream */}
-              <div className="pc-message-content flex-1 overflow-y-auto p-3 space-y-1 text-zinc-300">
-                {activeRun?.logs && activeRun.logs.length > 0 ? (
-                  activeRun.logs.map((log) => (
-                    <div
-                      key={log.id}
-                      className={`leading-relaxed whitespace-pre-wrap ${
-                        log.type === 'STDERR'
-                          ? 'text-rose-400'
-                          : log.type === 'SYSTEM'
-                          ? 'text-cyan-400'
-                          : 'text-zinc-300'
-                      }`}
-                    >
-                      {log.text}
-                    </div>
-                  ))
-                ) : (
-                  <div className="text-zinc-600 italic py-4 text-center">
-                    {t("Brak danych wyjściowych konsoli. Kliknij \"Uruchom\" lub \"Uruchom testy\" na górnym pasku, aby uruchomić program.")}{' '}</div>
-                )}
-                <div ref={consoleBottomRef} />
-              </div>
-            </div>
-          )}
+          {activeTab === 'console' && <RunConsole activeRun={activeRun} />}
 
           {/* TAB 4: Raport */}
           {activeTab === 'report' && (
@@ -371,3 +284,133 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
     </div>
   );
 };
+
+function PanelTabs({ activeTab, activeRun, report, isMaximized, isCollapsed, onSelectTab, onToggleCollapse, onToggleMaximize }:
+    Pick<SessionPanelProps, 'activeTab' | 'activeRun' | 'report' | 'isMaximized' | 'isCollapsed' |
+      'onSelectTab' | 'onToggleCollapse' | 'onToggleMaximize'>) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-1 bg-zinc-950 border-b border-zinc-800 px-3 py-1 select-none">
+      {/* Tabs wrap before window controls can horizontally scroll the hidden panel. */}
+      <div className="flex flex-wrap min-w-0 items-center gap-1">
+        <button
+          onClick={() => onSelectTab('console')}
+          className={`flex items-center gap-1.5 px-3 py-1 text-xs rounded transition-all font-medium ${
+            activeTab === 'console'
+              ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700'
+              : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+          }`}
+        >
+          <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+          <span>{t("Konsola")}</span>
+          {activeRun && activeRun.status === 'RUNNING' && (
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-1" />
+          )}
+        </button>
+
+        <button
+          onClick={() => onSelectTab('report')}
+          className={`flex items-center gap-1.5 px-3 py-1 text-xs rounded transition-all font-medium ${
+            activeTab === 'report'
+              ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700'
+              : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
+          }`}
+        >
+          <span>{t("Raport")}</span>
+          {report && report.status === 'READY' && (
+            <span className="w-2 h-2 rounded-full bg-blue-500 ml-1" />
+          )}
+        </button>
+      </div>
+
+      {/* Window action buttons (Collapse / Maximize) */}
+      <div className="flex shrink-0 items-center gap-1 ml-auto">
+        <button
+          onClick={onToggleMaximize}
+          className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200"
+          title={isMaximized ? t("Przywróć normalną wysokość") : t("Maksymalizuj dolny panel")}
+        >
+          {isMaximized ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+        </button>
+        <button
+          onClick={onToggleCollapse}
+          className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200"
+          title={isCollapsed ? t("Rozwiń panel") : t("Zwiń panel")}
+        >
+          {isCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function RunConsole({ activeRun }: Pick<SessionPanelProps, 'activeRun'>) {
+  const consoleBottomRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    consoleBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeRun?.logs]);
+  return (
+    <div className="h-full flex flex-col font-mono text-xs bg-zinc-950">
+      {/* Console Status Bar */}
+      <div className="px-3 py-1.5 border-b border-zinc-900 bg-zinc-900/40 flex items-center justify-between text-[11px] text-zinc-400">
+        <div className="flex items-center gap-2">
+          <span>{t("Profil:")}{' '}<strong className="text-zinc-200">{activeRun?.profileName || t("Brak aktywnego procesu")}</strong></span>
+          {activeRun && (
+            <span
+              className={`px-1.5 py-0.2 rounded font-semibold ${
+                activeRun.status === 'RUNNING'
+                  ? 'bg-blue-950 text-blue-300 border border-blue-800 animate-pulse'
+                  : activeRun.status === 'SUCCEEDED'
+                  ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                  : activeRun.status === 'FAILED'
+                  ? 'bg-rose-950 text-rose-300 border border-rose-800'
+                  : 'bg-zinc-800 text-zinc-400'
+              }`}
+            >
+              {stateText(activeRun.status)}
+            </span>
+          )}
+          {activeRun?.exitCode !== undefined && (
+            <span>{t("Kod wyjścia:")} {activeRun.exitCode}</span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {activeRun?.testOutcome && (
+            <span className="text-[10px]">
+              {t("Testy:")}{' '}<strong className={activeRun.testOutcome === 'PASSED' ? 'text-emerald-400' : activeRun.testOutcome === 'FAILED' ? 'text-rose-400' : 'text-zinc-400'}>
+                {stateText(activeRun.testOutcome)}
+              </strong>
+            </span>
+          )}
+          {activeRun?.workspaceChangedDuringRun && (
+            <span className="text-amber-400 text-[10px]">{t("⚠️ Pliki zmienione w trakcie")}</span>
+          )}
+        </div>
+      </div>
+
+      {/* Logs Stream */}
+      <div className="pc-message-content flex-1 overflow-y-auto p-3 space-y-1 text-zinc-300">
+        {activeRun?.logs && activeRun.logs.length > 0 ? (
+          activeRun.logs.map((log) => (
+            <div
+              key={log.id}
+              className={`leading-relaxed whitespace-pre-wrap ${
+                log.type === 'STDERR'
+                  ? 'text-rose-400'
+                  : log.type === 'SYSTEM'
+                  ? 'text-cyan-400'
+                  : 'text-zinc-300'
+              }`}
+            >
+              {log.text}
+            </div>
+          ))
+        ) : (
+          <div className="text-zinc-600 italic py-4 text-center">
+            {t("Brak danych wyjściowych konsoli. Kliknij \"Uruchom\" lub \"Uruchom testy\" na górnym pasku, aby uruchomić program.")}{' '}</div>
+        )}
+        <div ref={consoleBottomRef} />
+      </div>
+    </div>
+  );
+}

@@ -221,6 +221,7 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "Testy:": "Tests:",
   "Transport (zmiana przeładuje stronę):": "Transport (changing reloads page):",
   "Trener AI": "AI Coach",
+  "Przejdź do nowej wiadomości": "Jump to new message",
   "Trener AI zaktualizował czytany przez Ciebie fragment kodu.": "AI Coach updated the code you are reading.",
   "Trener demonstruje kod — wciśnij dwukrotnie Escape, aby natychmiast przerwać": "Coach is demonstrating code — press Escape twice to interrupt immediately",
   "Trener:": "Coach:",
