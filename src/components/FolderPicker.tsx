@@ -24,6 +24,7 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
   const projectFiles=folder?.projectFiles??[];
   async function browse(path?:string) {
     request.current?.abort();const controller=new AbortController();request.current=controller;
+    dialog.current?.focus();
     setLoading(true);setError('');
     try {
       const next=await list(path,controller.signal);
@@ -41,8 +42,8 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
     finally {if(alive.current&&!controller.signal.aborted)setLoading(false);}
   }
   useEffect(()=>{
-    alive.current=true;void browse();const previous=document.activeElement as HTMLElement|null;
-    dialog.current?.focus();
+    const previous=document.activeElement as HTMLElement|null;
+    alive.current=true;void browse();
     return ()=>{alive.current=false;request.current?.abort();previous?.focus();};
   },[]);
   function close() {if(!openingRef.current)onClose();}
