@@ -26,7 +26,8 @@ async function fixture(t:any, options:ServerOptions={}, consent=false) {
   const tempRoot=path.join(temp,'receipts');fs.mkdirSync(tempRoot);
   fs.mkdirSync(path.join(roots[0],'.paircoach'),{mode:0o700});
   fs.writeFileSync(path.join(roots[0],'.paircoach','settings.json'),JSON.stringify({schemaVersion:2,taskFilePath:'challenge.md',taskMode:'IMPLEMENTATION',reviewNotesPath:'review.md',runProfiles:[],aiConsent:consent,contextPatterns:[]}),{mode:0o600});
-  const app=createPairCoachServer({port:0,token,rootPath:roots[0],...options,
+  const app=createPairCoachServer({port:0,token,rootPath:roots[0],
+    ...(options.enableExecution && {runtimeArguments:['--runtime-config',path.join(temp,'runtime.json')]}),...options,
     ledgerOptions:{tempRoot,...options.ledgerOptions},openLedgerOptions:{tempRoot,...options.openLedgerOptions}});
   const port=await app.listen(),base=`http://127.0.0.1:${port}`;
   const clients:WebSocket[]=[];
@@ -150,6 +151,43 @@ test('P1 real WS: accepted concurrent proposal decisions restore once; changed d
   assert(failed);assert.notEqual(failed.code,'STALE_PROPOSAL');
   const failedAgain=(await client.ack(client.send('PROPOSAL_RESPONSE',reject))).payload.error;
   assert.equal(failedAgain.code,failed.code);assert.equal(failedAgain.message,failed.message);assert.equal(failedAgain.currentVersion,failed.currentVersion);
+});
+
+test('a stale finish suggestion preserves new code and only a fresh acceptance can request one report',async t=>{
+  let context!:ServiceContext;
+  let reports=0;
+  const f=await fixture(t,{
+    enableCoach:true,enableExecution:true, runtimeEnvironment:{},
+    coachFactory:ctx=>{context=ctx;return {trigger(){},controlReady(){},stepRendered(){},abort(){},close(){}};},
+    reportGenerate:async()=>{reports++;return '# Review\nThe learner changed the solution.';},
+  },true);
+  const client=await f.peer();
+  const propose=async()=>{
+    context.onProposal({kind:'PROPOSE',proposalKind:'FINISH_EXERCISE',questionText:'Zakończyć?',snapshotId:null,paths:[],resetTimer:false});
+    const {proposalId,basedOnWorkspaceVersion}=(await client.frames.take(frame=>frame.type==='ACTION_PROPOSAL')).payload;
+    return {proposalId,basedOnWorkspaceVersion,accepted:true};
+  };
+  const accept=(payload:Awaited<ReturnType<typeof propose>>)=>client.ack(client.send('PROPOSAL_RESPONSE',payload));
+  const stale=await propose();
+  const edit=client.send('CODE_CHANGED',{path:'solution.js',baseVersion:f.app.workspace.getDocument('solution.js').version,
+    controlEpoch:f.app.session.state.controlEpoch,content:'const answer = 42;\n',editKind:'TYPING'});
+  assert.equal((await client.ack(edit)).payload.status,'OK');
+  assert.equal((await accept(stale)).payload.error.code,'STALE_PROPOSAL');
+  assert.notEqual(f.app.session.state.lifecycle,'FINISHED');
+  assert.equal(reports,0);
+  const fresh=await propose();
+  assert.ok(fresh.basedOnWorkspaceVersion>stale.basedOnWorkspaceVersion);
+  const approval=await accept(fresh);
+  assert.equal(approval.payload.status,'OK',JSON.stringify(approval.payload.error));
+  const report=await client.frames.take(frame=>frame.type==='SESSION_REPORT');
+  assert.equal(report.payload.reason,'COMPLETED');
+  assert.equal(f.app.session.state.lifecycle,'FINISHED');
+  assert.equal((await accept(fresh)).payload.status,'DUPLICATE');
+  const completed=await client.frames.take(frame=>frame.type==='SESSION_REPORT' && frame.payload.status==='READY');
+  assert.equal(completed.payload.reportId,report.payload.reportId);
+  assert.match(completed.payload.markdown,/learner changed the solution/);
+  assert.equal(f.app.workspace.getDocument('solution.js').content,'const answer = 42;\n');
+  assert.equal(reports,1);
 });
 
 test('P1 real HTTP: closing during deferred project adoption never installs a fresh unretired scope',async t=>{
