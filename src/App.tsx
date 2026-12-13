@@ -12,17 +12,9 @@ import {SprintPanel} from './components/SprintPanel';
 import {TrainingControls} from './components/TrainingControls';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { client } from './services/PairCoachClient';
+import type { ClientState } from './services/liveTypes';
 import { observeWindowPresence } from './services/windowPresence';
-import {
-  ActionProposal,
-  CoachHintBubble,
-  CoachPointer,
-  EndReason,
-  HintBubbleSeverity,
-  ProjectSettings,
-  ProposalType,
-  TrainingScenario,
-} from './types/paircoach';
+import type { EndReason, TrainingScenario } from './types/paircoach';
 import { RuntimeStatusV2 } from './components/RuntimeStatusV2';
 import { RuntimeSettingsV2 } from './components/RuntimeSettingsV2';
 import { HeaderBar } from './components/HeaderBar';
@@ -35,14 +27,92 @@ import { ProjectSettingsModal } from './components/ProjectSettingsModal';
 import { FolderPicker } from './components/FolderPicker';
 import { RecentProjects } from './components/RecentProjects';
 import {RECENT_PROJECTS_KEY, parseRecentProjects, rememberProject} from './services/recentProjects';
-import { MOCK_SCENARIOS } from './data/mockScenarios';
 
 const SIDEBAR_MAX_VIEWPORT_PERCENT = 70;
 
-function canDraftTaskEdit(state: ReturnType<typeof client.getState>) {
+function canDraftTaskEdit(state: ClientState) {
   const { taskMode, taskFilePath } = state.scenario;
   return taskMode === 'IMPLEMENTATION' && /\.md$/i.test(taskFilePath) && state.projectSettings.aiConsent &&
     !state.taskReadError && state.files.some(file => file.path === taskFilePath && !file.readOnly && file.loaded !== false);
+}
+
+// Both panels expose the same retained operation. Switching panels must never
+// start a second request or display an old session's answer in a new one.
+function useRuntimeRecovery(state: ClientState) {
+  const scope = client.getReportHistoryScope();
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<{scope: string | null; confirmed: boolean; message: string} | null>(null);
+  const required = state.runtime?.reconciliationRequired;
+  const message = result?.scope === scope && result.confirmed !== !!required ? result.message : undefined;
+  useEffect(() => {
+    if (required) setResult(null);
+  }, [scope, required]);
+
+  async function check() {
+    setChecking(true);
+    setResult(null);
+    try {
+      const confirmed = await client.reconcileRuntimeMutation();
+      if (scope !== client.getReportHistoryScope()) return;
+      const message = confirmed
+        ? t("Potwierdzono rozstrzygnięcie operacji. Sprawdź bieżący stan w sekcji środowiska.")
+        : client.getState().runtime?.error ?? t("Nie potwierdzono wyniku. Blokada zachowana.");
+      setResult({scope, confirmed, message});
+    } catch {
+      if (scope === client.getReportHistoryScope()) {
+        setResult({scope, confirmed: false, message: t("Nie potwierdzono wyniku. Blokada zachowana.")});
+      }
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  if (!required && !checking && !message) return null;
+  return <div className="flex flex-wrap gap-1">
+    {required && <span role="alert" className="text-amber-300">{t("Wynik Run lub zapisu jest nieznany. Nowy Run i zapis zablokowane do autoryzowanego rozstrzygnięcia dokładnego żądania. Ponowne połączenie nie usuwa blokady; nie odświeżaj strony, zachowaj draft. Ręczna edycja i Stop znanego wykonania pozostają dostępne.")}</span>}
+    {required && <button type="button" disabled={state.isOffline || checking} onClick={check} className="underline px-2 py-1">
+      {checking ? t("Sprawdzanie wyniku…") : t("Sprawdź wynik operacji")}
+    </button>}
+    {(checking || message) && <span role="status" aria-live="polite">
+      {checking ? t("Sprawdzanie autoryzowanego wyniku…") : problemText(message)}
+    </span>}
+  </div>;
+}
+
+function ConnectionStatus({state, hasProject, projectBusy, openExercise, reconnect, recovery}: {
+  state: ClientState; hasProject: boolean; projectBusy: boolean; openExercise(): void; reconnect(): void; recovery: React.ReactNode;
+}) {
+  return (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-relaxed min-w-0 [overflow-wrap:anywhere]" role="status">
+        <strong>{state.transportMode === 'LIVE_BACKEND' ? t("LIVE — lokalny backend") : t("MOCK — jawna symulacja, bez zapisu na dysk")}</strong>
+        {state.transportMode === 'LIVE_BACKEND' && <>
+          <span>{state.isOffline ? t("Synchronizacja / Offline — niepotwierdzone zmiany pozostają lokalne.") : state.pendingPaths.length ? t("Zapis oczekuje na ACK.") : t("Połączono z backendem.")}</span>
+          <button className="underline" disabled={state.isOffline||!hasProject||projectBusy} onClick={openExercise}>{t("Otwórz folder…")}</button>
+          <button className="underline" onClick={reconnect}>{t("Połącz ponownie")}</button>
+        </>}
+        {state.connectionError && <span role="alert" className="text-amber-300 break-words">{problemText(state.connectionError)}</span>}
+        {recovery}
+        {state.storageError && <span role="alert" className="text-rose-300">{problemText(state.storageError)}</span>}
+      </div>
+  );
+}
+
+function EnvironmentDetails({state, runBlocked, openSettings, recovery}: {
+  state: ClientState; runBlocked?: string; openSettings(): void; recovery: React.ReactNode;
+}) {
+  return (
+    <div id="project-environment-panel" className="min-w-0 text-xs [overflow-wrap:anywhere]">
+        {recovery}
+        <RuntimeStatusV2 execution={state.runtime?.execution ?? null} runBlocked={runBlocked} language={state.language ?? null} diagnostics={state.languageDiagnostics}
+          run={state.runtime?.run ?? null} connected={!state.isOffline} canExecute={!state.isOffline}
+          workspaceVersion={state.workspaceVersion}
+          preparation={state.runtime?.maintenance} onPrepare={reconcile=>{void client.prepareRuntimeEnvironment(reconcile);}}
+          pending={!!state.runtime?.pending}
+          error={state.runtime?.error}
+          onRun={mode=>mode==='RUN_TESTS'?client.runTests():client.runMain()} onStop={()=>client.stopExecution()} onSettings={openSettings} />
+        {state.languageProblem && <p role="status">{problemText(state.languageProblem)}</p>}
+    </div>
+  );
 }
 
 export default function App() {
@@ -79,8 +149,6 @@ export default function App() {
   const [isFinishModalOpen, setIsFinishModalOpen] = useState(false);
   const [finishReason, setFinishReason] = useState<EndReason>('COMPLETED');
   const [isRuntimeSettingsOpen,setIsRuntimeSettingsOpen]=useState(false);
-  const [isReconcilingRuntime,setIsReconcilingRuntime]=useState(false);
-  const [runtimeReconcileResult,setRuntimeReconcileResult]=useState<{scope:string|null;message:string}|null>(null);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [lastReadChat,setLastReadChat]=useState(0);
   const [folderPickerMode,setFolderPickerMode]=useState<null|'exercise'|'create'|'project'>(null);
@@ -268,34 +336,13 @@ export default function App() {
   const taskFile = state.files.find((f) => f.path === state.scenario.taskFilePath);
   const taskMarkdownContent = taskFile?.loaded === false && !state.taskReadError ? t('Wczytywanie zadania…') : taskFile?.content ?? t('Treść zadania nie została znaleziona.');
 
-  const connectionStatus = (
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-relaxed min-w-0 [overflow-wrap:anywhere]" role="status">
-        <strong>{state.transportMode === 'LIVE_BACKEND' ? t("LIVE — lokalny backend") : t("MOCK — jawna symulacja, bez zapisu na dysk")}</strong>
-        {state.transportMode === 'LIVE_BACKEND' && <>
-          <span>{state.isOffline ? t("Synchronizacja / Offline — niepotwierdzone zmiany pozostają lokalne.") : state.pendingPaths.length ? t("Zapis oczekuje na ACK.") : t("Połączono z backendem.")}</span>
-          <button className="underline" disabled={state.isOffline||!hasProject||projectBusy} onClick={() => setFolderPickerMode('exercise')}>{t("Otwórz folder…")}</button>
-          <button className="underline" onClick={() => {setProjectActionError('');client.reconnect();}}>{t("Połącz ponownie")}</button>
-        </>}
-        {state.connectionError && <span role="alert" className="text-amber-300 break-words">{problemText(state.connectionError)}</span>}
-        {state.runtime?.reconciliationRequired && <button type="button" disabled={state.isOffline || isReconcilingRuntime} onClick={async()=>{const scope=client.getReportHistoryScope();setIsReconcilingRuntime(true);setRuntimeReconcileResult(null);try {const ok=await client.reconcileRuntimeMutation();if(scope===client.getReportHistoryScope())setRuntimeReconcileResult({scope,message:ok?t("Potwierdzono rozstrzygnięcie operacji. Sprawdź bieżący stan w sekcji środowiska."):client.getState().runtime?.error ?? t("Nie potwierdzono wyniku. Blokada zachowana.")});} finally {setIsReconcilingRuntime(false);}}} className="underline px-2 py-1">{isReconcilingRuntime ? t("Sprawdzanie wyniku…") : t("Sprawdź wynik operacji")}</button>}
-        {(isReconcilingRuntime || (runtimeReconcileResult && runtimeReconcileResult.scope===client.getReportHistoryScope())) && <span role="status" aria-live="polite">{isReconcilingRuntime ? t("Sprawdzanie autoryzowanego wyniku…") : problemText(runtimeReconcileResult?.message)}</span>}
-        {state.runtime?.reconciliationRequired && <span role="alert" className="text-amber-300">{t("Wynik Run lub zapisu jest nieznany. Nowy Run i zapis zablokowane do autoryzowanego rozstrzygnięcia dokładnego żądania. Ponowne połączenie nie usuwa blokady; nie odświeżaj strony, zachowaj draft. Ręczna edycja i Stop znanego wykonania pozostają dostępne.")}</span>}
-        {state.storageError && <span role="alert" className="text-rose-300">{problemText(state.storageError)}</span>}
-      </div>
-  );
   const runBlocked = runBlockReason(state);
-  const environmentDetails = state.transportMode==='LIVE_BACKEND' ? (
-    <div id="project-environment-panel" className="min-w-0 text-xs [overflow-wrap:anywhere]">
-        <RuntimeStatusV2 execution={state.runtime?.execution ?? null} runBlocked={runBlocked} language={state.language ?? null} diagnostics={state.languageDiagnostics}
-          run={state.runtime?.run ?? null} connected={!state.isOffline} canExecute={!state.isOffline}
-          workspaceVersion={state.workspaceVersion}
-          preparation={state.runtime?.maintenance} onPrepare={state.transportMode==='LIVE_BACKEND'?reconcile=>{void client.prepareRuntimeEnvironment(reconcile);}:undefined}
-          pending={!!state.runtime?.pending}
-          error={state.runtime?.reconciliationRequired ? t("Wynik Run lub zapisu nieznany. Wymagany autoryzowany odczyt dokładnego requestId; ponowne połączenie nie usuwa blokady. Ręczna edycja dostępna.") : state.runtime?.error}
-          onRun={mode=>mode==='RUN_TESTS'?client.runTests():client.runMain()} onStop={()=>client.stopExecution()} onSettings={()=>setIsRuntimeSettingsOpen(true)} />
-        {state.languageProblem && <p role="status">{problemText(state.languageProblem)}</p>}
-    </div>
-  ) : undefined;
+  const recovery = useRuntimeRecovery(state);
+  const connectionStatus = <ConnectionStatus state={state} projectBusy={projectBusy} hasProject={hasProject}
+    recovery={recovery} openExercise={() => setFolderPickerMode('exercise')}
+    reconnect={() => {setProjectActionError('');client.reconnect();}} />;
+  const environmentDetails = isLive && <EnvironmentDetails state={state} runBlocked={runBlocked}
+    recovery={recovery} openSettings={() => setIsRuntimeSettingsOpen(true)} />;
   const projectControls=<div className="flex flex-wrap gap-2 text-xs [overflow-wrap:anywhere]">
     {state.durableProject && <strong className="basis-full break-all" title={state.durableProject.projectFile}>{state.durableProject.name}</strong>}
     <button type="button" disabled={projectBusy||state.isOffline} onClick={()=>{setProjectActionError('');setFolderPickerMode('create');}} className="underline">{t('Utwórz projekt')}</button>

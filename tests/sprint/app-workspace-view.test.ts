@@ -93,7 +93,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     function publish(patch){state={...state,...patch};for(const listener of listeners)listener(state);}
     function confirm(project){publish({durableProject:project,locale:project.locale,activePath:project.workspace.activePath,workspaceVersion:0,coachSessionLifecycle:'READY',isOffline:false});}
     let finish=null, holdNext=false, rejectNext=false, closeCalls=0, holdClose=false, finishClose=null, folderUnavailable=false;
-    let releaseFolderRead, releaseOldReport, reportListAttempts=0, vetoCalls=0;
+    let releaseFolderRead, releaseOldReport, reportListAttempts=0, vetoCalls=0, releaseOutcome, checks=0;
     const realDateNow=Date.now;
     globalThis.workspaceClient={transportMode:'LIVE_BACKEND',getState:()=>state,onStateChanged:cb=>{listeners.add(cb);return()=>listeners.delete(cb);},
       openDurableProject:async path=>{if(path.endsWith('/unavailable.paircoding.json'))return false;confirm(ordinary);return true;},
@@ -112,6 +112,12 @@ test('App restores ordinary and sprint views and does not persist stale metadata
         publish({durableProject:null,workspaceVersion:0,coachSessionLifecycle:undefined,activePath:''});return true;
       },
       sendWindowState:()=>{},getEditorLanguageBinding:()=>null,triggerVeto:()=>{vetoCalls++;},
+      reconcileRuntimeMutation:async()=>{
+        checks++;
+        const ok=await new Promise(resolve=>{releaseOutcome=resolve;});
+        publish({runtime:{...base.runtime,reconciliationRequired:!ok,error:ok?null:'Still waiting for the result.'}});
+        return ok;
+      },
       getReportHistoryScope:()=>state.isOffline?null:state.durableProject?.exercisePath??null,
       listReports:async()=>{
         if(++reportListAttempts===1)throw Error('Report list temporarily unavailable.');
@@ -136,6 +142,9 @@ test('App restores ordinary and sprint views and does not persist stale metadata
       setKeyTime:time=>{Date.now=time===undefined?realDateNow:()=>time;},vetoCalls:()=>vetoCalls,
       finishFolderRead:()=>act(async()=>{releaseFolderRead();}),
       finishOldReport:()=>act(async()=>{releaseOldReport();}),
+      uncertain:()=>act(async()=>publish({runtime:{...base.runtime,reconciliationRequired:true}})),
+      checks:()=>checks,
+      resolve:ok=>act(async()=>{releaseOutcome(ok);}),
       hold:()=>{holdNext=true;},reject:()=>{rejectNext=true;},closeCalls:()=>closeCalls,release:()=>act(async()=>{finish(true);}),
       holdClose:()=>{holdClose=true;},releaseClose:()=>act(async()=>{finishClose(false);}),
       offline:()=>act(async()=>publish({isOffline:true,workspaceVersion:0,files:[]})),
@@ -295,6 +304,30 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await reports.selectOption('');
   await expect(history.getByRole('alert')).toHaveCount(0);
   await expect(history.getByRole('heading', { name: 'Current report', exact: true })).toBeVisible();
+  await run('workspaceFixture.uncertain()');
+  await run('workspaceFixture.click("#sidebar-tab-environment")');
+  const environment = page.locator('#project-environment-panel');
+  const check = {name:'Check operation outcome',exact:true};
+  const checkHere = environment.getByRole('button',check);
+  assert.equal(await checkHere.count(),1,'the Run reason directs the student here to resolve an uncertain outcome');
+  await checkHere.click();
+  await run('workspaceFixture.click("#sidebar-tab-files")');
+  await expect(page.getByRole('button',{name:'Checking outcome…'})).toBeDisabled();
+  assert.equal(await run('workspaceFixture.checks()'),1);
+  await run('workspaceFixture.resolve(false)');
+  await run('workspaceFixture.click("#sidebar-tab-environment")');
+  await expect(environment).toContainText('Still waiting for the result.');
+  await checkHere.click();
+  await run('workspaceFixture.resolve(true)');
+  await expect(checkHere).toHaveCount(0);
+  await expect(environment).toContainText('Operation outcome confirmed.');
+  assert.equal(await run('workspaceFixture.checks()'),2);
+  await run('workspaceFixture.uncertain()');
+  await expect(environment).not.toContainText('Operation outcome confirmed.');
+  await expect(checkHere).toBeEnabled();
+  await checkHere.click();
+  await run('workspaceFixture.resolve(true)');
+  await expect(checkHere).toHaveCount(0);
   await run('workspaceFixture.start()');
   await expect(page.locator('#sidebar-tab-task')).toHaveAttribute('aria-selected','true');
   await expect.poll(async () => (await writes()).at(-1)?.exercise).toBe('/fixture/sprint/0');
