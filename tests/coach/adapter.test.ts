@@ -124,8 +124,13 @@ test('saving another tab keeps a pending editor question and its original deadli
 });
 
 test('removing an active editor question keeps a queued question in another tab', async t => {
-  for (const elapsed of [250, 350]) {
-    await t.test(`queued for ${elapsed} ms`, async t => {
+  for (const { elapsed, external } of [
+    { elapsed: 250, external: false },
+    { elapsed: 350, external: false },
+    { elapsed: 250, external: true },
+    { elapsed: 350, external: true },
+  ]) {
+    await t.test(`${external ? 'external' : 'student'} save after ${elapsed} ms`, async t => {
       const calls: { path: string | undefined; signal: AbortSignal }[] = [];
       let finishFirst!: (decision: CoachDecision) => void;
       const f = fixture(t, { name: 'queued editor fixture', mode: 'CODEX', decide(context, signal) {
@@ -151,11 +156,16 @@ test('removing an active editor question keeps a queued question in another tab'
       assert.equal(calls.length, 1, 'keep only one provider turn in flight');
 
       f.session.noteCommittedEditorPath('main.py');
-      f.adapter.savedEdit(f.studentWrite(initial), question);
+      if (external) {
+        writeFileSync(join(f.root, 'main.py'), initial);
+        assert.equal(f.workspace.getDocument('main.py').content, initial);
+      } else {
+        f.adapter.savedEdit(f.studentWrite(initial), question);
+      }
       assert.equal(calls[0].signal.aborted, true);
       finishFirst({ kind: 'REPLY', text: 'Stale answer to the first question.' });
       if (elapsed < 350) {
-        await delay(5);
+        await new Promise<void>(resolve => setImmediate(resolve));
         assert.equal(calls.length, 1, 'keep the original debounce');
         t.mock.timers.tick(350 - elapsed);
       }

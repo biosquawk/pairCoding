@@ -1150,7 +1150,10 @@ export class CoachAdapter {
     // Keep an explicit answer while its question still exists. Write authority
     // stays tied to the original versions even if the answer can reach chat.
     if (this.keepExternalAnalysis(change)) return;
-    this.abort();
+    const queued = this.editorRequest;
+    if (change && this.activeRequest?.editorRequest?.path === change.path && queued && queued.path !== change.path)
+      this.cancelAnalysis({ keepEditorDebounce: true });
+    else this.abort();
   };
   private readonly onChanged = (event: { path: string; actor: string }) => {
     if (this.pointer?.path === event.path) this.clearPointer();
