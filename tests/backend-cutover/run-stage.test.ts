@@ -3,7 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { executionFixture, until } from './execution-composition-fixture';
@@ -96,20 +98,44 @@ test('RUN absent tombstone, changed immutable request and unrelated generic UNKN
   await f.journal.recoverUnstagedRuns(f.core.workspace.projectId);
   assert.deepEqual(await f.mutations.recover(other),unknown);
 });
-for(const boundary of ['RESERVED','ACCEPTED','STARTED'] as const)test('RUN actual SIGKILL '+boundary+' preserves protocol/original plan with zero replay',async t=>{
+async function crashAt(t:test.TestContext, boundary: string, scratch:string) {
+  const started=performance.now();
   const child=spawn(process.execPath,['--import','tsx',fileURLToPath(new URL('./run-stage-crash-child.ts',import.meta.url)),boundary],
-    {env:{...process.env,TSX_DISABLE_CACHE:'1'},stdio:['ignore','pipe','pipe']});
+    {env:{...process.env,TSX_DISABLE_CACHE:'1',TMPDIR:scratch,TEMP:scratch,TMP:scratch},stdio:['ignore','pipe','pipe','ipc']});
+  assert.ok(child.stdout && child.stderr);
   let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);
-  const timer=setTimeout(()=>child.kill('SIGKILL'),10000);let expired=false;
-  const observe=setTimeout(()=>expired=true,9900);
-  const exit=await new Promise<{signal:string|null}>((resolve,reject)=>{child.once('error',reject);child.once('exit',(_code,signal)=>resolve({signal}));});
-  clearTimeout(timer);clearTimeout(observe);assert.equal(expired,false,stderr);assert.equal(exit.signal,'SIGKILL',stderr);
-  const data=JSON.parse(stdout.trim());
+  let imported=0, timedOut:string|undefined;
+  const expire=(stage:string)=>{timedOut=stage;child.kill('SIGKILL');};
+  let timer=setTimeout(()=>expire('import'),15000);
+  child.once('message',message=>{
+    if(message!=='IMPORTED'||timedOut)return;
+    imported=performance.now();
+    clearTimeout(timer);
+    timer=setTimeout(()=>expire(boundary),9900);
+  });
+  const [,signal]=await once(child,'close').finally(()=>clearTimeout(timer));
+  assert.equal(timedOut,undefined,'Timed out waiting for '+timedOut+' '+stderr);
+  assert.ok(imported>0,'Missing child import notification '+stderr);
+  t.diagnostic('Import '+Math.round(imported-started)+' ms, fixture and Run '+boundary+' '+Math.round(performance.now()-imported)+' ms');
+  assert.equal(signal,'SIGKILL',stderr);
+  return JSON.parse(stdout.trim());
+}
+
+for(const boundary of ['RESERVED','ACCEPTED','STARTED'] as const)test('RUN actual SIGKILL '+boundary+' preserves protocol/original plan with zero replay',async t=>{
+  const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'run-stage-'));
+  let close=async()=>{};
+  t.after(async()=>{
+    try {await close();}
+    finally {
+      const unlock=(p:string)=>{if(fs.lstatSync(p).isDirectory()){fs.chmodSync(p,0o700);for(const n of fs.readdirSync(p))unlock(path.join(p,n));}};
+      unlock(scratch);fs.rmSync(scratch,{recursive:true,force:true});
+    }
+  });
+  const data=await crashAt(t,boundary,scratch);
   const core=await createRuntimeWorkspace({rootPath:data.workspace});
+  close=async()=>{core.close();};
   const journal=new DurableMutationJournal(data.directory);
-  t.after(async()=>{await journal.close();core.close();
-    const unlock=(p:string)=>{if(fs.lstatSync(p).isDirectory()){fs.chmodSync(p,0o700);for(const n of fs.readdirSync(p))unlock(path.join(p,n));}};
-    unlock(data.root);fs.rmSync(data.root,{recursive:true,force:true});});
+  close=async()=>{try {await journal.close();} finally {core.close();}};
   const mutations=new RuntimeRunMutation(core,journal,{start:async()=>assert.fail('Restart MUST NOT replay start')});
   assert.deepEqual(await journal.reconcile(data.identity),unknown);
   const reservation=journal.readRunReservation(data.identity);assert.equal(reservation.protocol,true);

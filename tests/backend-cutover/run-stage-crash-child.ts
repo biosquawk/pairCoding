@@ -5,6 +5,8 @@ import { executionFixture } from './execution-composition-fixture';
 import { DurableMutationJournal } from '../../src/server/runtime-coordinator/MutationJournal';
 import { RuntimeRunMutation } from '../../src/server/runtime-coordinator/RuntimeRunMutation';
 const boundary=process.argv[2];
+// Report import time separately. Fixture creation and every actual Run effect remain timed.
+process.send!('IMPORTED');
 const f=await executionFixture({after(){}} as unknown as TestContext);
 const request=f.request(),directory=path.join(f.core.workspace.dataDir,'run-mutations');
 const journal=new DurableMutationJournal(directory);
