@@ -58,6 +58,8 @@ test('actual HTTP absent durable tombstone fences delayed original, including re
   const old=await f.http(newPort,'POST','/api/runtime/mutation/reconcile',mutation(p,r));assert.equal(old.status,200);assert.equal(old.body.state,'DEFINITIVELY_ABORTED');assert.equal(old.body.current.project.sessionId,current.sessionId);
   const invented=await f.http(newPort,'POST','/api/runtime/mutation/reconcile',mutation(p,{...r,sessionId:'never-authenticated'}));assert.equal(invented.status,403);
   const foreign=await f.http(newPort,'POST','/api/runtime/mutation/reconcile',{mutation:{...mutation(p,r).mutation,projectId:'foreign'}});assert.equal(foreign.status,403);
+  assert.equal(foreign.body.requestId,r.requestId,'the failure identifies the original command, even after reconnect');
+  assert.equal(foreign.body.code,'MUTATION_SCOPE_FORBIDDEN');
   const forgedClient=await f.http(newPort,'POST','/api/runtime/mutation/reconcile',mutation(p,{...r,clientId:'other-tab'}));assert.equal(forgedClient.status,403);assert.equal(forgedClient.body.code,'LEASE_REQUIRED');
 });
 test('actual HTTP live admitted SAVE remains UNKNOWN/current:null during SAME gate exclusion; Veto proves abort, never a late write',async t=>{

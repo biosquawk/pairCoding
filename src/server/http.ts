@@ -236,6 +236,17 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(type==='SESSION_SNAPSHOT') (payload as SessionBundleV2).session.lastServerSeq=seq;
     return message;
   }
+  function recordRunState(run: Run) {
+    recordSprintRun(run);
+    if (!run.finishedAt) return;
+    facts.push({ type: 'RUN', run: clone(run) });
+    if (!durable || !validateRunV2(run)) return;
+    const summary = projectCoachRunFacts(run, text => redactSecrets(text, sensitiveValues));
+    const outputTail = summary.outputTail ?? '';
+    lastCoachRun = { ...run, outputTail, outputTruncated: run.outputTruncated || outputTail !== run.outputTail,
+      processProblem: summary.processProblem ?? null, serviceReadiness: null };
+  }
+
   function recordPublishedMessage(message: ReturnType<typeof envelope>) {
     const { type, payload } = message;
     if (type === 'COACH_STEP_EDIT' || type === 'CONTROL_STATE') facts.push(clone(message));
@@ -246,19 +257,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if (durable && (type === 'COACH_STEP_EDIT' || type === 'RUN_STATE')) {
       observeProject(type, (payload as { path?: string }).path ?? null);
     }
-    if (type === 'RUN_STATE') {
-      const run = payload as Run;
-      recordSprintRun(run);
-      if (run.finishedAt) {
-        facts.push({ type: 'RUN', run: clone(run) });
-        if (durable && validateRunV2(run)) {
-          const summary = projectCoachRunFacts(run, text => redactSecrets(text, sensitiveValues));
-          const outputTail = summary.outputTail ?? '';
-          lastCoachRun = { ...run, outputTail, outputTruncated: run.outputTruncated || outputTail !== run.outputTail,
-            processProblem: summary.processProblem ?? null, serviceReadiness: null };
-        }
-      }
-    }
+    if (type === 'RUN_STATE') recordRunState(payload as Run);
     if (type === 'SESSION_REPORT') report = clone(payload as Report);
     recordPublishedConversation(message);
   }
@@ -436,14 +435,19 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     // Do not invent V2 profile identity for a legacy injected executionFactory.
     return execution ? null : runtimeExecution?.runner.list(session.state.sessionId).at(-1) ?? null;
   }
+  function recoverMutation(owner: NonNullable<typeof binding>, mutation: ReconcileMutationRequestV2['mutation']) {
+    if (mutation.kind === 'SAVE') return owner.saves.recover(mutation.request);
+    if (owner.runs) return owner.runs.recover(mutation.request);
+    const { clientId, sessionId, requestId } = mutation.request;
+    return owner.mutations.reconcile({projectId:mutation.projectId,sessionId,clientId,requestId,kind:'RUN',payload:mutation.request});
+  }
+
   async function reconcileMutation(body:ReconcileMutationRequestV2) {
     const mutation=clone(body.mutation), bound=startup, owner=binding!, core=currentCore(), request=mutation.request;
     assertMutationScope(bound,request.clientId);
     if(mutation.projectId!==core.workspace.projectId) fail(403,'MUTATION_SCOPE_FORBIDDEN','Cannot reconcile a mutation from another project.');
     owner.clients.assertBound(request.clientId,request.sessionId);
-    const operation=mutation.kind==='SAVE' ? owner.saves.recover(mutation.request) : owner.runs ? owner.runs.recover(mutation.request) : owner.mutations.reconcile({
-      projectId:mutation.projectId,sessionId:request.sessionId,clientId:request.clientId,requestId:request.requestId,kind:'RUN',payload:request});
-    const outcome=await owner.track(operation);
+    const outcome=await owner.track(recoverMutation(owner,mutation));
     assertMutationScope(bound,request.clientId);
     // UNKNOWN must NOT supply a current snapshot as if it proved the original effect.
     const current=outcome.state==='UNKNOWN' ? null : {project:await getProject(),run:currentRuntimeRun()};
@@ -564,15 +568,18 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     proposals=proposals.filter(p=>Date.parse(p.expiresAt)>Date.now()).slice(-9); proposals.push(proposal); emit('ACTION_PROPOSAL',proposal);
   }
   type Core = ReturnType<typeof currentCore>;
-  // Preparation owns its core, listeners and services. Nothing may publish to the old binding.
-  async function prepareBinding(core:Core, owner:RuntimeStartup, desk:DurableProjectStore|null=durable, restoredMeasurement?: string) {
-    const {workspace:boundWorkspace,session:boundSession}=core;
-    const persistedTier = desk?.view().coachModelTier;
+  function prepareUsage({workspace:boundWorkspace,session:boundSession}:Core,
+    desk:DurableProjectStore|null, restoredMeasurement?: string) {
+    const project = desk?.view();
+    const persistedTier = project?.coachModelTier;
     if (persistedTier) boundSession.setCoachModelTier(persistedTier);
     const usageDirectory = desk?.desk ?? boundWorkspace.dataDir;
-    const usageProjectId = desk?.view().id ?? boundWorkspace.projectId;
+    const usageProjectId = project?.id ?? boundWorkspace.projectId;
     const usageKey = usageDirectory + '\0' + usageProjectId;
     const usageStore = usageStores.get(usageKey)?.deref() ?? new TokenUsageStore(usageDirectory, usageProjectId);
+    // A long-lived desktop server can see many exercises. Do not retain
+    // their directories once the associated stores have gone away.
+    for (const [key, ref] of usageStores) if (!ref.deref()) usageStores.delete(key);
     usageStores.set(usageKey, new WeakRef(usageStore));
     let measurementId = restoredMeasurement ?? (desk ? boundSession.state.sessionId : boundWorkspace.projectId);
     const modelBudget = new ModelBudget((call, scope) => {
@@ -580,6 +587,37 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       usageStore.record(scope, call);
       if (binding?.usageStore === usageStore && !transitioning && !closing) emit('TOKEN_USAGE_UPDATED', binding.usage());
     }, () => measurementId, usageDirectory);
+    return {
+      usageStore, modelBudget, usage: () => usageStore.snapshot(measurementId),
+      get measurementId() { return measurementId; },
+      setMeasurementId(value: string) { measurementId = value; },
+    };
+  }
+
+  function createBoundCoach(boundContext: ServiceContext, desk: DurableProjectStore | null,
+    modelBudget: ModelBudget, restoredMeasurement?: string): CoachService | undefined {
+    if (!options.enableCoach) return undefined;
+    if (options.coachFactory) return options.coachFactory(boundContext);
+    const saved = desk?.snapshot();
+    return new CoachAdapter({
+      ...boundContext,
+      provider: options.coachProvider ?? defaultCoachProvider(desk ? key => desk.nativeSession(key) : undefined, modelBudget),
+      restoredMessages: saved?.chat,
+      restoredRun: restoredMeasurement ? saved?.session?.lastCoachRun : undefined,
+      locale: () => locale,
+      contextExtras: desk ? () => ({
+        durableProject: desk.coachContext(),
+        sprint: sprintContext(learningPack(), desk.snapshot().sprint, boundContext.workspace.workspaceVersion),
+      }) : undefined,
+      sensitiveValues, editorRequestDebounceMs: 1200,
+    });
+  }
+
+  // Preparation owns its core, listeners and services. Nothing may publish to the old binding.
+  async function prepareBinding(core:Core, owner:RuntimeStartup, desk:DurableProjectStore|null=durable, restoredMeasurement?: string) {
+    const {workspace:boundWorkspace,session:boundSession}=core;
+    const meter = prepareUsage(core, desk, restoredMeasurement);
+    const { modelBudget } = meter;
     let active=false, disposed=false;
     let boundCoach:CoachService|undefined, boundExecution:ExecutionServices|undefined;
     let boundReports:ExecutionServices['reports']|undefined;
@@ -667,20 +705,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           if(!persistingFinish)publish(type,payload);
         },generate:reportGenerator(modelBudget),locale:()=>locale});
       }
-      const saved = options.enableCoach && !options.coachFactory ? desk?.snapshot() : undefined;
-      boundCoach=options.enableCoach ? (options.coachFactory?.(boundContext) ??
-        new CoachAdapter({
-          ...boundContext,
-          provider: options.coachProvider ?? defaultCoachProvider(desk ? key => desk.nativeSession(key) : undefined, modelBudget),
-          restoredMessages: saved?.chat,
-          restoredRun: restoredMeasurement ? saved?.session?.lastCoachRun : undefined,
-          locale: () => locale,
-          contextExtras: desk ? () => ({
-            durableProject: desk.coachContext(),
-            sprint: sprintContext(learningPack(), desk.snapshot().sprint, boundWorkspace.workspaceVersion),
-          }) : undefined,
-          sensitiveValues, editorRequestDebounceMs: 1200,
-        })) : undefined;
+      boundCoach = createBoundCoach(boundContext, desk, modelBudget, restoredMeasurement);
       on(boundWorkspace,'external',(payload:unknown)=>{
         // The built-in adapter observes the workspace itself. Custom coaches
         // still need the composition to revoke their outstanding work.
@@ -698,8 +723,9 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       on(boundWorkspace,'watcherError',(error:unknown)=>publish('ERROR',apiError(error)));
       on(boundSession,'control',(payload:unknown)=>publish('CONTROL_STATE',payload));
       on(boundSession,'veto',()=>boundCoach?.abort());
-      return {execution:boundExecution,runtime:boundRuntime,runtimeError,usageStore,usage:()=>usageStore.snapshot(measurementId),
-        get measurementId(){return measurementId;}, setMeasurementId(value:string){measurementId=value;},
+      return {execution:boundExecution,runtime:boundRuntime,runtimeError,
+        usageStore:meter.usageStore, usage:meter.usage,
+        get measurementId(){return meter.measurementId;}, setMeasurementId:meter.setMeasurementId,
         bootstrap:()=>clone(localBootstrap),connectLocal(connectionGeneration:string){
         const resolved=owner.configuration.resolved??owner.configuration.local;
         localBootstrap=resolved && ['builtin','off'].includes(resolved.profile.language.provider) ? {
@@ -1363,8 +1389,57 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     }
   }
 
+  async function handleMutation(req: IncomingMessage, res: ServerResponse, url: URL, context: {requestId: string | null}) {
+    const key=`${req.method} ${url.pathname}`;
+    const stopRunId = req.method === 'POST' ? /^\/api\/run\/([A-Za-z0-9._:-]+)\/stop$/.exec(url.pathname)?.[1] ?? null : null;
+    const route = stopRunId ? httpStopRun : httpMutationRoutes.get(key);
+    if(!route) fail(404,'NOT_FOUND','Nieznana komenda.');
+    const body=await readBody(req); context.requestId=validId(body?.requestId) ? body.requestId : null;
+    if (!route.validate(body)) fail(400,'VALIDATION_ERROR','Komenda niezgodna z kontraktem.');
+    if(url.pathname==='/api/session/veto') {
+      const op=await veto(body.requestId,body.clientId,body.sessionId,{controlEpoch:body.controlEpoch,activeInterventionId:body.activeInterventionId,lastAppliedSeq:body.lastAppliedSeq});
+      respond(res,route.status,await op.result);return;
+    }
+    if(url.pathname!=='/api/project/open') session.assertClient(body.clientId,body.sessionId);
+    if(url.pathname==='/api/project/settings') {
+      // Durable result authority, not an expiring in-memory HTTP receipt.
+      const project=await saveSettings(body as UpdateSettingsRequestV2);
+      respondProject(res, project);
+      return;
+    }
+    if(url.pathname==='/api/run') {
+      // SAME durable journal, not the expiring HTTP command ledger.
+      respond(res,202,await startRun(body as RunRequestV2));return;
+    }
+    const commandLedger=url.pathname==='/api/project/open' ? openLedger : ledger;
+    const operation=commandLedger.run(`HTTP:${body.requestId}`,{route:key,body},()=>applyHttpCommand(url,body,stopRunId));
+    respond(res,route.status,await operation.result);
+
+  }
+
+  async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL, context: {requestId: string | null}) {
+    authorize(req);
+    // UNBOUND keeps auth/static/bootstrap available, but never publishes a fictitious project/session.
+    if(url.pathname.startsWith('/api/durable-project')) {await durableHttp(req,res,url);return;}
+    if(url.pathname!=='/api/project/open' && url.pathname!=='/api/folders') currentCore();
+    if(req.method==='GET') { await readHttpApi(url,res); return; }
+    if(req.method==='POST' && url.pathname==='/api/runtime/service-network/prepare') {
+      const body:unknown=await readBody(req);
+      if(!validateRuntimeNetworkPrepareRequest(body))fail(400,'VALIDATION_ERROR','Maintenance requires only the exact original request/client/session/version/configuration/epoch.');
+      context.requestId=body.requestId;
+      respond(res,200,await prepareServiceNetwork(body));return;
+    }
+    if(req.method==='POST' && url.pathname==='/api/runtime/mutation/reconcile') {
+      const body:unknown=await readBody(req);
+      if(!validateReconcileMutationRequestV2(body)) fail(400,'VALIDATION_ERROR','Reconcile requires the exact original immutable request.');
+      context.requestId=body.mutation.request.requestId;
+      respond(res,200,await reconcileMutation(body));return;
+    }
+    await handleMutation(req, res, url, context);
+  }
+
   async function handleHttp(req:IncomingMessage,res:ServerResponse) {
-    let requestId:string|null=null;
+    const context = { requestId: null };
     try {
       await ready();
       trust(req);
@@ -1379,48 +1454,9 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         respond(res,200,{token}); return;
       }
       if (!url.pathname.startsWith('/api/')) { serveStatic(url,res,req.method);return; }
-      authorize(req);
-      // UNBOUND keeps auth/static/bootstrap available, but never publishes a fictitious project/session.
-      if(url.pathname.startsWith('/api/durable-project')) {await durableHttp(req,res,url);return;}
-      if(url.pathname!=='/api/project/open' && url.pathname!=='/api/folders') currentCore();
-      if(req.method==='GET') { await readHttpApi(url,res); return; }
-      if(req.method==='POST' && url.pathname==='/api/runtime/service-network/prepare') {
-        const body:unknown=await readBody(req);
-        if(!validateRuntimeNetworkPrepareRequest(body))fail(400,'VALIDATION_ERROR','Maintenance requires only the exact original request/client/session/version/configuration/epoch.');
-        requestId=body.requestId;
-        respond(res,200,await prepareServiceNetwork(body));return;
-      }
-      if(req.method==='POST' && url.pathname==='/api/runtime/mutation/reconcile') {
-        const body:unknown=await readBody(req);
-        if(!validateReconcileMutationRequestV2(body)) fail(400,'VALIDATION_ERROR','Reconcile requires the exact original immutable request.');
-        respond(res,200,await reconcileMutation(body as ReconcileMutationRequestV2));return;
-      }
-      const key=`${req.method} ${url.pathname}`;
-      const stopRunId = req.method === 'POST' ? /^\/api\/run\/([A-Za-z0-9._:-]+)\/stop$/.exec(url.pathname)?.[1] ?? null : null;
-      const route = stopRunId ? httpStopRun : httpMutationRoutes.get(key);
-      if(!route) fail(404,'NOT_FOUND','Nieznana komenda.');
-      const body=await readBody(req); requestId=validId(body?.requestId) ? body.requestId : null;
-      if (!route.validate(body)) fail(400,'VALIDATION_ERROR','Komenda niezgodna z kontraktem.');
-      if(url.pathname==='/api/session/veto') {
-        const op=await veto(body.requestId,body.clientId,body.sessionId,{controlEpoch:body.controlEpoch,activeInterventionId:body.activeInterventionId,lastAppliedSeq:body.lastAppliedSeq});
-        respond(res,route.status,await op.result);return;
-      }
-      if(url.pathname!=='/api/project/open') session.assertClient(body.clientId,body.sessionId);
-      if(url.pathname==='/api/project/settings') {
-        // Durable result authority, not an expiring in-memory HTTP receipt.
-        const project=await saveSettings(body as UpdateSettingsRequestV2);
-        respondProject(res, project);
-        return;
-      }
-      if(url.pathname==='/api/run') {
-        // SAME durable journal, not the expiring HTTP command ledger.
-        respond(res,202,await startRun(body as RunRequestV2));return;
-      }
-      const commandLedger=url.pathname==='/api/project/open' ? openLedger : ledger;
-      const operation=commandLedger.run(`HTTP:${body.requestId}`,{route:key,body},()=>applyHttpCommand(url,body,stopRunId));
-      respond(res,route.status,await operation.result);
+      await handleApi(req, res, url, context);
     } catch(error) {
-      if(!res.headersSent) {const problem=apiError(error,requestId);problem.message=localizeDiagnostic(problem.code+': '+problem.message,locale).replace(problem.code+': ','');respond(res,(error as any)?.status || 500,problem);} else res.end();
+      if(!res.headersSent) {const problem=apiError(error,context.requestId);problem.message=localizeDiagnostic(problem.code+': '+problem.message,locale).replace(problem.code+': ','');respond(res,(error as any)?.status || 500,problem);} else res.end();
     }
   }
   function serveStatic(url:URL,res:ServerResponse,method?:string) {
@@ -1587,6 +1623,10 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if (proposal.kind !== 'RESTORE_SNAPSHOT' && proposal.kind !== 'RETRY_FROM_SNAPSHOT')
       fail(503, 'GENERATION_UNAVAILABLE', 'Generowanie testów wymaga aktualnego, zwalidowanego planu AI; istniejące asercje pozostają chronione.');
 
+    await restoreProposal(proposal, command);
+  }
+
+  async function restoreProposal(proposal: Proposal, command: ClientMessage): Promise<void> {
     transitioning = true;
     try {
       coach?.abort();
@@ -1644,6 +1684,94 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     }
   }
 
+  async function dispatchMessage(ws: WebSocket, peer: Peer, message: ClientMessage) {
+    const admitted=startup, admittedGate=gate,admittedOwner=binding!;
+    const transitionControl=['PING','VETO_ESCAPE','WINDOW_STATE','TIMER_ACTION','PROPOSAL_RESPONSE'].includes(message.type);
+    const assertPeerCurrent=()=>{
+      if(startup!==admitted || closing || peers.get(ws)!==peer || !peer.authenticated ||
+        peer.clientId!==message.clientId || ws.readyState!==WebSocket.OPEN) fail(409,'PEER_REVOKED','Connection authority is no longer current.');
+      session.assertClient(message.clientId,message.sessionId);
+      if(transitioning&&!transitionControl) fail(409,'SESSION_TRANSITION','Trwa utrwalanie sesji; zachowaj lokalny draft.');
+    };
+    assertPeerCurrent();
+    if(validateLanguageClientMessage(message))
+      fail(400,'REMOTE_LANGUAGE_DISABLED','Remote language messages are retired. Use local editor features; manual editing remains available.');
+    const p=message.payload;
+    if(message.type==='VETO_ESCAPE') {
+      const op=await veto(message.messageId,message.clientId,message.sessionId,p);await op.result;ack(message,op.duplicate?'DUPLICATE':'OK');return;
+    }
+    // Heartbeat is effect-free. Keep validation/auth/session checks above, but no history.
+    if(message.type==='PING') {ack(message,'OK');return;}
+    const command=message;
+    const commandLedger=ledger;
+    if(command.type==='CODE_CHANGED') {
+      // Only the envelope identity is reserved ahead of commit. A sequence is allocated by
+      // emit at the ORIGINAL broadcast, never before an asynchronous held preparation.
+      // The ledger retains this original payload/identity, not latest workspace state or
+      // a guessed baseVersion+1; replay cannot mint a different language receipt.
+      const operation=commandLedger.run(`WS:${command.messageId}`,command,async()=>{
+        assertPeerCurrent();
+        const receiptId=randomUUID();
+        let receipt: {messageId:string;payload:{replyTo:string;status:'OK';documentVersion:number;
+          workspaceVersion:number;controlEpoch:number;error:null}} | undefined;
+        const input={...authInput(command.clientId,command.sessionId,p.controlEpoch),path:p.path,baseVersion:p.baseVersion,content:p.content,editKind:p.editKind};
+        await admittedGate.writeAsync(input,assertPeerCurrent,(document,previousContent)=>{
+          receipt={messageId:receiptId,payload:{replyTo:command.messageId,status:'OK',documentVersion:document.version,
+            workspaceVersion:workspace.workspaceVersion,controlEpoch:session.state.controlEpoch,error:null}};
+          // ACK and the request observer share the original ledger transaction.
+          // A duplicate or rejected write can never deliver an editor request.
+          if(startup===admitted&&!closing)emit('ACK',receipt.payload,receipt.messageId);
+          if(startup!==admitted||closing||transitioning||!peer.authenticated||
+              peers.get(ws)!==peer||session.state.controlEpoch!==input.controlEpoch)return;
+          observeCommittedEdit(command, document, previousContent);
+        });
+        if(!receipt)throw Error('Missing original committed CODE_CHANGED receipt');
+        return receipt;
+      });
+      const receipt=await admittedOwner.track(operation.result);
+      assertPeerCurrent();
+      if(operation.duplicate)emit('ACK',{...receipt.payload,status:'DUPLICATE'},receipt.messageId);
+      return;
+    }
+    const op=commandLedger.run(`WS:${message.messageId}`,message,async()=>{
+      if(closing) fail(503,'SESSION_CLOSED','Serwer zamyka sesję.');
+      assertPeerCurrent();
+      switch(command.type) {
+        case 'VIEW_CHANGED': {
+          // A view is a guarded document read, not Run admission. Join the SAME
+          // FIFO as immutable capture instead of rejecting a concurrent view
+          // with WORKSPACE_BUSY after the original Run was already reserved.
+          return admitted.core!.workspace._withQueuedRead(()=>{
+            assertPeerCurrent();
+            const viewVersion=admitted.core!.session.setEditorView(command.clientId,command.sessionId,{path:p.path,documentVersion:p.documentVersion,cursor:p.cursor,selection:p.selection});
+            emit('SESSION_STATE',admitted.core!.session.getSession());return viewVersion;
+          });
+        }
+        case 'CONTROL_READY': coach?.controlReady(p);return null;
+        case 'STEP_RENDERED': coach?.stepRendered(p);return null;
+        case 'WINDOW_STATE':
+          session.setPresence(p.presence);
+          if (options.coachFactory && coach) {
+            if (coach.presenceChanged) coach.presenceChanged();
+            else if (p.presence==='HIDDEN') coach.abort();
+          }
+          return null;
+        case 'TIMER_ACTION': session.timerAction(p.action,p.pauseOnHidden);return null;
+        case 'COACH_UNMUTE': session.unmute();return null;
+        case 'CHAT_MESSAGE': return acceptChatMessage(command);
+        case 'PROPOSAL_REQUEST': {
+          const stored=workspace.listSnapshots().find(s=>s.snapshotId===p.snapshotId);
+          if(!stored) fail(404,'SNAPSHOT_NOT_FOUND','Nie znaleziono kopii.');
+          postProposal({kind:'PROPOSE',proposalKind:'RESTORE_SNAPSHOT',questionText:'Przywrócić wskazaną kopię? Bieżące pliki zostaną zabezpieczone.',snapshotId:p.snapshotId,paths:stored.paths,resetTimer:false});return null;
+        }
+        case 'PROPOSAL_RESPONSE': return settleProposalResponse(command);
+        default: return fail(400,'UNKNOWN_MESSAGE','Nieobsługiwany komunikat.');
+      }
+    });
+    const version=await op.result;assertPeerCurrent();ack(message,op.duplicate || (version as {proposalDuplicate?:boolean}|null)?.proposalDuplicate?'DUPLICATE':'OK',typeof version==='number'?version:null);
+
+  }
+
   async function receive(ws:WebSocket,raw:string) {
     const peer=peers.get(ws);if(!peer) return;
     let message:ClientMessage|undefined;
@@ -1658,90 +1786,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         return;
       }
       if(!peer.authenticated || message.clientId!==peer.clientId) {ws.close(1008,'HELLO required');return;}
-      const admitted=startup, admittedGate=gate,admittedOwner=binding!;
-      const transitionControl=['PING','VETO_ESCAPE','WINDOW_STATE','TIMER_ACTION','PROPOSAL_RESPONSE'].includes(message.type);
-      const assertPeerCurrent=()=>{
-        if(startup!==admitted || closing || peers.get(ws)!==peer || !peer.authenticated ||
-          peer.clientId!==message!.clientId || ws.readyState!==WebSocket.OPEN) fail(409,'PEER_REVOKED','Connection authority is no longer current.');
-        session.assertClient(message!.clientId,message!.sessionId);
-        if(transitioning&&!transitionControl) fail(409,'SESSION_TRANSITION','Trwa utrwalanie sesji; zachowaj lokalny draft.');
-      };
-      assertPeerCurrent();
-      if(validateLanguageClientMessage(message))
-        fail(400,'REMOTE_LANGUAGE_DISABLED','Remote language messages are retired. Use local editor features; manual editing remains available.');
-      const p=message.payload;
-      if(message.type==='VETO_ESCAPE') {
-        const op=await veto(message.messageId,message.clientId,message.sessionId,p);await op.result;ack(message,op.duplicate?'DUPLICATE':'OK');return;
-      }
-      // Heartbeat is effect-free. Keep validation/auth/session checks above, but no history.
-      if(message.type==='PING') {ack(message,'OK');return;}
-      const command=message;
-      const commandLedger=ledger;
-      if(command.type==='CODE_CHANGED') {
-        // Only the envelope identity is reserved ahead of commit. A sequence is allocated by
-        // emit at the ORIGINAL broadcast, never before an asynchronous held preparation.
-        // The ledger retains this original payload/identity, not latest workspace state or
-        // a guessed baseVersion+1; replay cannot mint a different language receipt.
-        const operation=commandLedger.run(`WS:${command.messageId}`,command,async()=>{
-          assertPeerCurrent();
-          const receiptId=randomUUID();
-          let receipt: {messageId:string;payload:{replyTo:string;status:'OK';documentVersion:number;
-            workspaceVersion:number;controlEpoch:number;error:null}} | undefined;
-          const input={...authInput(command.clientId,command.sessionId,p.controlEpoch),path:p.path,baseVersion:p.baseVersion,content:p.content,editKind:p.editKind};
-          await admittedGate.writeAsync(input,assertPeerCurrent,(document,previousContent)=>{
-            receipt={messageId:receiptId,payload:{replyTo:command.messageId,status:'OK',documentVersion:document.version,
-              workspaceVersion:workspace.workspaceVersion,controlEpoch:session.state.controlEpoch,error:null}};
-            // ACK and the request observer share the original ledger transaction.
-            // A duplicate or rejected write can never deliver an editor request.
-            if(startup===admitted&&!closing)emit('ACK',receipt.payload,receipt.messageId);
-            if(startup!==admitted||closing||transitioning||!peer.authenticated||
-                peers.get(ws)!==peer||session.state.controlEpoch!==input.controlEpoch)return;
-            observeCommittedEdit(command, document, previousContent);
-          });
-          if(!receipt)throw Error('Missing original committed CODE_CHANGED receipt');
-          return receipt;
-        });
-        const receipt=await admittedOwner.track(operation.result);
-        assertPeerCurrent();
-        if(operation.duplicate)emit('ACK',{...receipt.payload,status:'DUPLICATE'},receipt.messageId);
-        return;
-      }
-      const op=commandLedger.run(`WS:${message.messageId}`,message,async()=>{
-        if(closing) fail(503,'SESSION_CLOSED','Serwer zamyka sesję.');
-        assertPeerCurrent();
-        switch(command.type) {
-          case 'VIEW_CHANGED': {
-            // A view is a guarded document read, not Run admission. Join the SAME
-            // FIFO as immutable capture instead of rejecting a concurrent view
-            // with WORKSPACE_BUSY after the original Run was already reserved.
-            return admitted.core!.workspace._withQueuedRead(()=>{
-              assertPeerCurrent();
-              const viewVersion=admitted.core!.session.setEditorView(command.clientId,command.sessionId,{path:p.path,documentVersion:p.documentVersion,cursor:p.cursor,selection:p.selection});
-              emit('SESSION_STATE',admitted.core!.session.getSession());return viewVersion;
-            });
-          }
-          case 'CONTROL_READY': coach?.controlReady(p);return null;
-          case 'STEP_RENDERED': coach?.stepRendered(p);return null;
-          case 'WINDOW_STATE':
-            session.setPresence(p.presence);
-            if (options.coachFactory && coach) {
-              if (coach.presenceChanged) coach.presenceChanged();
-              else if (p.presence==='HIDDEN') coach.abort();
-            }
-            return null;
-          case 'TIMER_ACTION': session.timerAction(p.action,p.pauseOnHidden);return null;
-          case 'COACH_UNMUTE': session.unmute();return null;
-          case 'CHAT_MESSAGE': return acceptChatMessage(command);
-          case 'PROPOSAL_REQUEST': {
-            const stored=workspace.listSnapshots().find(s=>s.snapshotId===p.snapshotId);
-            if(!stored) fail(404,'SNAPSHOT_NOT_FOUND','Nie znaleziono kopii.');
-            postProposal({kind:'PROPOSE',proposalKind:'RESTORE_SNAPSHOT',questionText:'Przywrócić wskazaną kopię? Bieżące pliki zostaną zabezpieczone.',snapshotId:p.snapshotId,paths:stored.paths,resetTimer:false});return null;
-          }
-          case 'PROPOSAL_RESPONSE': return settleProposalResponse(command);
-          default: return fail(400,'UNKNOWN_MESSAGE','Nieobsługiwany komunikat.');
-        }
-      });
-      const version=await op.result;assertPeerCurrent();ack(message,op.duplicate || (version as {proposalDuplicate?:boolean}|null)?.proposalDuplicate?'DUPLICATE':'OK',typeof version==='number'?version:null);
+      await dispatchMessage(ws, peer, message);
     } catch(error) {
       if(message && peer.authenticated) ack(message,'REJECTED',null,error);
       else { if(ws.readyState===WebSocket.OPEN) ws.close(1008,'Invalid or unauthorized message'); }
