@@ -110,21 +110,30 @@ export class DiskLanguageProcessJournal implements LanguageProcessJournal {
   }
   private put(id: string, name: string, bytes: Buffer): void {
     const dir = this.directory(id), destination = join(dir, name);
+    try { lstatSync(destination); }
+    catch (error) {
+      if (!absent(error)) throw error;
+      return this.createRecord(dir, destination, bytes);
+    }
+    // A flush or readback ENOENT is a failed verification, never permission to recreate an existing record.
+    if (!readRegular(destination, bytes.length).equals(bytes)) throw new Error('Durable record conflict');
+    this.flushExisting(destination, bytes.length);
+    this.durability.directory(dir);
+    if (!readRegular(destination, bytes.length).equals(bytes)) throw new Error('Durable record changed after flush');
+  }
+  private flushExisting(destination: string, size: number): void {
+    const before = lstatSync(destination, { bigint: true });
+    const existing = openSync(destination, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
     try {
-      if (!readRegular(destination, bytes.length).equals(bytes)) throw new Error('Durable record conflict');
-      const before = lstatSync(destination, { bigint: true });
-      const existing = openSync(destination, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
-      try {
-        const opened = fstatSync(existing, { bigint: true });
-        if (!before.isFile() || before.isSymbolicLink() || opened.nlink !== 1n || stamp(opened) !== stamp(before) || opened.size !== BigInt(bytes.length)) throw new Error('Durable record changed while opening writable flush handle');
-        this.durability.file(existing);
-        const after = fstatSync(existing, { bigint: true }), final = lstatSync(destination, { bigint: true });
-        if (!final.isFile() || final.isSymbolicLink() || stamp(after) !== stamp(before) || stamp(final) !== stamp(before)) throw new Error('Durable record changed during flush');
-      } finally { closeSync(existing); }
-      this.durability.directory(dir);
-      if (!readRegular(destination, bytes.length).equals(bytes)) throw new Error('Durable record changed after flush');
-      return;
-    } catch (e) { if (!absent(e)) throw e; }
+      const opened = fstatSync(existing, { bigint: true });
+      if (!before.isFile() || before.isSymbolicLink() || opened.nlink !== 1n || stamp(opened) !== stamp(before) || opened.size !== BigInt(size))
+        throw new Error('Durable record changed while opening writable flush handle');
+      this.durability.file(existing);
+      const after = fstatSync(existing, { bigint: true }), final = lstatSync(destination, { bigint: true });
+      if (!final.isFile() || final.isSymbolicLink() || stamp(after) !== stamp(before) || stamp(final) !== stamp(before)) throw new Error('Durable record changed during flush');
+    } finally { closeSync(existing); }
+  }
+  private createRecord(dir: string, destination: string, bytes: Buffer): void {
     // Single backend owner/phase admission serializes this journal. No shared multiwriter directory.
     const temporary = join(dir, `.${randomUUID()}.tmp`);
     const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
@@ -186,6 +195,21 @@ export class DiskLanguageProcessJournal implements LanguageProcessJournal {
       if (stamp(lstatSync(path, { bigint: true })) !== stamp(before)) throw new Error('Boot artifact changed during collection');
       sources.push({ path, stamp: stamp(before) }); return bytes;
     };
+    const collectFile = (path: string, stat: BigIntStats, dest: string, name: string): void => {
+      const bytes = read(path);
+      if (stamp(lstatSync(path, { bigint: true })) !== stamp(stat)) throw new Error('Boot artifact changed after enumeration');
+      const binary = intent.provider === 'jdt' ? jdtBinary(dest.slice(5)) : null;
+      if (binary) {
+        if (!bytes.subarray(0, 4).equals(binary === 'ZIP' ? Buffer.from([0x50, 0x4b, 3, 4]) : Buffer.from([0x7f, 0x45, 0x4c, 0x46])))
+          throw new Error('Malformed JDT binary cache');
+        policyUsed = true;
+      } else {
+        if (!/\.(log|txt|ini|info|properties)$/.test(name)) policyUsed = true;
+        store(dest, bytes);
+      }
+      accounting.push({ path: dest, type: 'file', bytes: bytes.length, sha256: sha256(bytes),
+        selection: binary ? 'excluded' : 'selected', reason: binary ? 'JDT_EXTRACTED_BINARY_CACHE' : 'BOOT_EVIDENCE' });
+    };
     const walk = (dir: string, prefix: string, depth: number): void => {
       const jdt = intent.provider === 'jdt' && (prefix === 'boot/jdt-config' || prefix.startsWith('boot/jdt-config/'));
       if (jdt) {
@@ -201,21 +225,22 @@ export class DiskLanguageProcessJournal implements LanguageProcessJournal {
         if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) throw new Error('Unsafe boot artifact');
         if (stat.isDirectory()) { accounting.push({ path: dest, type: 'directory' }); walk(path, dest, depth + 1); }
         else {
-          const bytes = read(path);
-          if (stamp(lstatSync(path, { bigint: true })) !== stamp(stat)) throw new Error('Boot artifact changed after enumeration');
-          const binary = intent.provider === 'jdt' ? jdtBinary(dest.slice(5)) : null;
-          if (binary) {
-            if (!bytes.subarray(0, 4).equals(binary === 'ZIP' ? Buffer.from([0x50, 0x4b, 3, 4]) : Buffer.from([0x7f, 0x45, 0x4c, 0x46])))
-              throw new Error('Malformed JDT binary cache');
-            policyUsed = true;
-          } else {
-            if (!/\.(log|txt|ini|info|properties)$/.test(name)) policyUsed = true;
-            store(dest, bytes);
-          }
-          accounting.push({ path: dest, type: 'file', bytes: bytes.length, sha256: sha256(bytes),
-            selection: binary ? 'excluded' : 'selected', reason: binary ? 'JDT_EXTRACTED_BINARY_CACHE' : 'BOOT_EVIDENCE' });
+          collectFile(path, stat, dest, name);
         }
       }
+    };
+    const verifySources = (): void => {
+      // Recheck after ALL immutable output writes/flushes, including excluded files and root names.
+      for (const source of sources) {
+        assertRealDirectory(dirname(source.path));
+        if (stamp(lstatSync(source.path, { bigint: true })) !== source.stamp) throw new Error('Boot source changed after collection');
+      }
+      for (const dir of directories) {
+        assertRealDirectory(dir.path);
+        if (stamp(lstatSync(dir.path, { bigint: true })) !== dir.stamp ||
+          JSON.stringify(boundedNames(dir.path, 256)) !== JSON.stringify(dir.names)) throw new Error('Boot directory changed after collection');
+      }
+      if (missing.length && !stateLogAbsent(intent.stateDirectory)) throw new Error('Missing state log appeared during collection');
     };
     walk(intent.bootDirectory, 'boot', 0);
     assertRealDirectory(intent.stateDirectory);
@@ -243,17 +268,7 @@ export class DiskLanguageProcessJournal implements LanguageProcessJournal {
       // No recursive self-hash. store counts actual serialized policy bytes within the SAME budget.
       store(BOOT_POLICY_PATH, Buffer.from(JSON.stringify(policy)));
     }
-    // Recheck after ALL immutable output writes/flushes, including excluded files and root names.
-    for (const source of sources) {
-      assertRealDirectory(dirname(source.path));
-      if (stamp(lstatSync(source.path, { bigint: true })) !== source.stamp) throw new Error('Boot source changed after collection');
-    }
-    for (const dir of directories) {
-      assertRealDirectory(dir.path);
-      if (stamp(lstatSync(dir.path, { bigint: true })) !== dir.stamp ||
-        JSON.stringify(boundedNames(dir.path, 256)) !== JSON.stringify(dir.names)) throw new Error('Boot directory changed after collection');
-    }
-    if (missing.length && !stateLogAbsent(intent.stateDirectory)) throw new Error('Missing state log appeared during collection');
+    verifySources();
     return { files, missing, logs };
   }
   putReceipt(id: string, receipt: LanguageProcessReceipt): void { this.put(id, 'receipt.json', Buffer.from(JSON.stringify(receipt))); }
@@ -262,13 +277,18 @@ export class DiskLanguageProcessJournal implements LanguageProcessJournal {
     try { receipt = this.json(id, 'receipt.json', 2 * 1024 * 1024); } catch (e) { if (absent(e)) return null; throw e; }
     if (!receipt || receipt.schemaVersion !== 1 || !Array.isArray(receipt.collection?.files) || receipt.collection.files.length > 258)
       throw new Error('Invalid durable receipt');
-    for (const file of receipt.collection.files) {
-      if (!file || typeof file.path !== 'string' || !Number.isSafeInteger(file.bytes) || file.bytes < 0 || file.bytes > 1024 * 1024 || !/^[a-f0-9]{64}$/.test(file.sha256))
-        throw new Error('Invalid receipt artifact');
-      const name = artifactName(file.path);
-      const bytes = readRegular(join(this.root, id, name), file.bytes);
-      if (bytes.length !== file.bytes || sha256(bytes) !== file.sha256) throw new Error('Receipt artifact readback mismatch');
-    }
+    for (const file of receipt.collection.files) this.verifyArtifact(id, file);
+    this.verifyReceiptPolicy(id, receipt);
+    return receipt;
+  }
+  private verifyArtifact(id: string, file: CollectedFile): void {
+    if (!file || typeof file.path !== 'string' || !Number.isSafeInteger(file.bytes) || file.bytes < 0 || file.bytes > 1024 * 1024 || !/^[a-f0-9]{64}$/.test(file.sha256))
+      throw new Error('Invalid receipt artifact');
+    const name = artifactName(file.path);
+    const bytes = readRegular(join(this.root, id, name), file.bytes);
+    if (bytes.length !== file.bytes || sha256(bytes) !== file.sha256) throw new Error('Receipt artifact readback mismatch');
+  }
+  private verifyReceiptPolicy(id: string, receipt: LanguageProcessReceipt): void {
     const policyRefs = receipt.collection.files.filter(file => file.path === BOOT_POLICY_PATH);
     let policyBytes: Buffer | null = null;
     try { policyBytes = readRegular(join(this.root, id, artifactName(BOOT_POLICY_PATH)), BOOT_FILE_LIMIT); }
@@ -281,19 +301,21 @@ export class DiskLanguageProcessJournal implements LanguageProcessJournal {
         throw new Error('Collection policy required record mismatch');
       if (policyRefs.length !== 1) throw new Error('Collection policy missing from receipt');
       if (policyBytes.length !== policyRefs[0].bytes || sha256(policyBytes) !== policyRefs[0].sha256) throw new Error('Collection policy changed during readback');
-      // Apply combined budgets only to new-policy receipts; historical schema1 guards stay exact.
-      if (receipt.collection.files.length + 1 > 258 ||
-        receipt.collection.files.reduce((sum, file) => sum + file.bytes, required.length) > BOOT_TOTAL_LIMIT)
-        throw new Error('Collection policy combined artifact budget limit');
-      const policy = JSON.parse(policyBytes.toString('utf8'));
-      if (policy.requiredRecord?.name !== BOOT_POLICY_REQUIRED || policy.requiredRecord.bytes !== required.length ||
-        policy.requiredRecord.sha256 !== sha256(required) || policy.version !== BOOT_POLICY_VERSION || policy.intentSha256 !== receipt.intentSha256 || policy.launchId !== id ||
-        policy.completeness !== 'COMPLETE_POLICY_SELECTION_NOT_BINARY_CONTENT_ARCHIVE' ||
-        JSON.stringify(policy.selected) !== JSON.stringify(receipt.collection.files.filter(f => f.path !== BOOT_POLICY_PATH)
-          .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) ||
-        JSON.stringify(policy.missing) !== JSON.stringify(receipt.collection.missing)) throw new Error('Collection policy receipt mismatch');
+      this.verifyPolicyContents(id, receipt, required, policyBytes);
     } else if (policyRefs.length) throw new Error('Missing durable collection policy');
-    return receipt;
+  }
+  private verifyPolicyContents(id: string, receipt: LanguageProcessReceipt, required: Buffer, policyBytes: Buffer): void {
+    // Apply combined budgets only to new-policy receipts; historical schema1 guards stay exact.
+    if (receipt.collection.files.length + 1 > 258 ||
+      receipt.collection.files.reduce((sum, file) => sum + file.bytes, required.length) > BOOT_TOTAL_LIMIT)
+      throw new Error('Collection policy combined artifact budget limit');
+    const policy = JSON.parse(policyBytes.toString('utf8'));
+    if (policy.requiredRecord?.name !== BOOT_POLICY_REQUIRED || policy.requiredRecord.bytes !== required.length ||
+      policy.requiredRecord.sha256 !== sha256(required) || policy.version !== BOOT_POLICY_VERSION || policy.intentSha256 !== receipt.intentSha256 || policy.launchId !== id ||
+      policy.completeness !== 'COMPLETE_POLICY_SELECTION_NOT_BINARY_CONTENT_ARCHIVE' ||
+      JSON.stringify(policy.selected) !== JSON.stringify(receipt.collection.files.filter(f => f.path !== BOOT_POLICY_PATH)
+        .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) ||
+      JSON.stringify(policy.missing) !== JSON.stringify(receipt.collection.missing)) throw new Error('Collection policy receipt mismatch');
   }
   markRemoved(id: string, hash: string): void { this.put(id, 'removed.json', Buffer.from(JSON.stringify({ receiptSha256: hash }))); }
   /** Startup reads only this installation-owned journal, not daemon-wide ps/prune. */
