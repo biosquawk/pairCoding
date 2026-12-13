@@ -208,3 +208,70 @@ for (const phase of ['JOURNAL_DURABLE','REPLACED'] as const) {
     assert.equal(await store.recover(), 'ABORTED'); assert.deepEqual(fs.readFileSync(f.settingsPath), Buffer.from(original)); assert.equal(f.authority.calls, 0);
   });
 }
+
+for (const defect of ['null journal','source flag','undocumented outcome']) {
+  test('settings recovery retains the current file and pending journal on '+defect,async t=>{
+    const f=fixture(t,original), store=f.store();
+    f.authority.loseReply=true;
+    f.authority.unknown=true;
+    await assert.rejects(store.save(f.input()),{code:'RECOVERY_REQUIRED'});
+    const file=path.join(store.stateDirectory,'pending.json');
+    const before=fs.readFileSync(f.settingsPath);
+    const journal=JSON.parse(fs.readFileSync(file,'utf8'));
+    f.authority.unknown=false;
+    f.authority.outcomes.clear();
+    if(defect==='null journal')fs.writeFileSync(file,'null');
+    if(defect==='source flag')fs.writeFileSync(file,JSON.stringify({...journal,sourceExists:false}));
+    if(defect==='undocumented outcome') {
+      f.authority.outcomes.set(f.authority.key(journal.identity),{state:'MISSING'} as any);
+    }
+    const evidence=fs.readFileSync(file);
+    await assert.rejects(f.store().recover(),{code:'RECOVERY_REQUIRED'});
+    assert.deepEqual(fs.readFileSync(f.settingsPath),before);
+    assert.deepEqual(fs.readFileSync(file),evidence);
+  });
+}
+
+test('out of space during settings backup removes the partial temporary file and allows retry',async t=>{
+  const f=fixture(t,original),store=f.store();
+  const sync=fs.fsyncSync;
+  const fault=t.mock.method(fs,'fsyncSync',(fd:number)=>{
+    if(fs.fstatSync(fd).isFile())throw Object.assign(Error('no space left on device'),{code:'ENOSPC'});
+    return sync(fd);
+  });
+  try {await assert.rejects(store.save(f.input()),{code:'ENOSPC'});}
+  finally {fault.mock.restore();}
+  assert.deepEqual(fs.readdirSync(store.stateDirectory),[]);
+  assert.equal(fs.readFileSync(f.settingsPath,'utf8'),original);
+  assert.equal((await store.save(f.input('after-space-restored'))).status,'OK');
+});
+
+test('an externally created empty file is not the absent source of an aborted save',async t=>{
+  const f=fixture(t),store=f.store();
+  f.authority.loseReply=true;
+  f.authority.unknown=true;
+  await assert.rejects(store.save(f.input()),{code:'RECOVERY_REQUIRED'});
+  f.authority.unknown=false;
+  f.authority.outcomes.clear();
+  fs.writeFileSync(f.settingsPath,'');
+  await assert.rejects(f.store().recover(),{code:'SETTINGS_SOURCE_CONFLICT'});
+  assert.equal(fs.readFileSync(f.settingsPath,'utf8'),'');
+  assert.equal(fs.existsSync(path.join(store.stateDirectory,'pending.json')),true);
+});
+
+test('cleanup after a failed backup does not remove a replacement in the same directory',async t=>{
+  const f=fixture(t,original),store=f.store();
+  const sync=fs.fsyncSync;
+  let temp='';
+  const fault=t.mock.method(fs,'fsyncSync',(fd:number)=>{
+    if(!fs.fstatSync(fd).isFile())return sync(fd);
+    temp=path.join(store.stateDirectory,fs.readdirSync(store.stateDirectory)[0]);
+    fs.renameSync(temp,temp+'.moved');
+    fs.writeFileSync(temp,'other writer');
+    throw Object.assign(Error('no space left on device'),{code:'ENOSPC'});
+  });
+  try {await assert.rejects(store.save(f.input()),{code:'ENOSPC'});}
+  finally {fault.mock.restore();}
+  assert.equal(fs.readFileSync(temp,'utf8'),'other writer');
+  assert.equal(fs.readFileSync(f.settingsPath,'utf8'),original);
+});

@@ -110,18 +110,37 @@ const syncDirectory = (directory: string) => {
     if (process.platform !== 'win32' || !['EPERM','EACCES','EINVAL','EISDIR','EBADF'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
   } finally { if (fd !== undefined) fs.closeSync(fd); }
 };
-function writeExclusive(file: string, bytes: Buffer): void {
+function ownedTemporary(file: string, owner: fs.BigIntStats): boolean {
+  const current = fs.lstatSync(file, {bigint: true, throwIfNoEntry: false});
+  return current?.dev === owner.dev && current.ino === owner.ino;
+}
+function withTemporary(file: string, bytes: Buffer, publish: () => void): void {
   safeParents(path.dirname(file));
   const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
-  try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  let owner: fs.BigIntStats | undefined;
+  try {
+    try {
+      owner = fs.fstatSync(fd, {bigint: true});
+      fs.writeFileSync(fd, bytes);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    safeParents(path.dirname(file));
+    if (!ownedTemporary(file, owner)) fail('UNSAFE_SETTINGS_FILE','Temporary settings file was replaced.');
+    publish();
+  } catch (error) {
+    try { if (owner && ownedTemporary(file, owner)) fs.unlinkSync(file); }
+    catch { /* Preserve the original storage error. */ }
+    throw error;
+  }
+  if (ownedTemporary(file, owner)) fs.unlinkSync(file);
 }
 /** A crash never publishes partially written bytes at a content-addressed or intent path. */
 function publishExclusive(file: string, bytes: Buffer): void {
   const temp = file + '-tmp-' + randomUUID();
-  writeExclusive(temp, bytes);
-  try { fs.linkSync(temp, file); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-  finally { fs.unlinkSync(temp); }
+  withTemporary(temp, bytes, () => {
+    try { fs.linkSync(temp, file); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+  });
   syncDirectory(path.dirname(file));
   if (!readRegular(file)!.equals(bytes)) fail('PERSISTENCE_CONFLICT','Published settings state does not match durable input.');
 }
@@ -137,6 +156,26 @@ function projectSettings(object: Record<string, unknown> | null): SettingsV2 | n
   // A mixed root with legacy execution fields is not silently accepted as V2.
   if (['executable','args','cwd','runProfileSchemaVersion','runProfile'].some(key => Object.hasOwn(object, key))) return null;
   return validateSettingsV2(projected) ? projected : null;
+}
+
+function mergedSettings(source: Source, settings: SettingsV2): Buffer {
+  if (!source.object) return fail('UNMERGEABLE_SETTINGS','Malformed/non-object settings cannot be safely merged. Retain original bytes and resolve explicitly.');
+  if (source.object.schemaVersion !== undefined && ![1, 2].includes(source.object.schemaVersion as number)) fail('UNSUPPORTED_SETTINGS_VERSION','Unknown settings versions cannot be downgraded; retain original bytes and resolve explicitly.');
+  if (!projectSettings(source.object)) {
+    // A RunProfile migration is NOT a consent/context/task reset. The UI must preserve these
+    // existing values rather than submitting defaults. Later explicit V2 edits may change them.
+    for (const key of KEYS.filter(key => key !== 'schemaVersion' && key !== 'runProfiles')) {
+      if (Object.hasOwn(source.object, key) && JSON.stringify(source.object[key]) !== JSON.stringify(settings[key])) {
+        return fail('UNRELATED_SETTINGS_CONFLICT','Migration must retain existing consent, context and task settings. Preserve modal input and review those fields.');
+      }
+    }
+  }
+  const nextObject: Record<string, unknown> = { ...source.object, ...settings };
+  // Retire only known legacy execution root keys. Original bytes are retained in their hash backup.
+  for (const key of ['executable','args','cwd','runProfileSchemaVersion','runProfile']) delete nextObject[key];
+  const next = Buffer.from(JSON.stringify(nextObject, null, 2) + '\n');
+  if (next.length > MAX_BYTES) fail('SETTINGS_TOO_LARGE','Merged settings exceed persistence bound.');
+  return next;
 }
 
 export class SettingsV2Store {
@@ -172,9 +211,9 @@ export class SettingsV2Store {
     if (!this.stateExists()) return null;
     const bytes = readRegular(this.journalPath, true);
     if (!bytes) return null;
-    let j: Journal;
-    try { j = JSON.parse(bytes.toString('utf8')); } catch { return fail('RECOVERY_REQUIRED','Invalid settings transaction journal; retain evidence.'); }
-    if (j.schemaVersion !== 1 || !hashOK(j.sourceSha256) || !hashOK(j.settingsSha256) || j.nextFile !== 'next-' + j.settingsSha256 + '.json' || typeof j.sourceExists !== 'boolean' ||
+    const j = decodeObject(bytes) as unknown as Journal | null;
+    if (!j || j.schemaVersion !== 1 || !hashOK(j.sourceSha256) || !hashOK(j.settingsSha256) || j.nextFile !== 'next-' + j.settingsSha256 + '.json' ||
+      j.sourceExists !== (j.sourceSha256 !== sha(Buffer.alloc(0))) ||
       !j.identity || !hashOK(j.identity.payloadSha256) || !(['requestId','clientId','sessionId'] as const).every(k => typeof j.identity[k] === 'string' && j.identity[k].length > 0 && j.identity[k].length <= 256) ||
       !Number.isSafeInteger(j.identity.expectedWorkspaceVersion) || j.identity.expectedWorkspaceVersion < 0) return fail('RECOVERY_REQUIRED','Invalid settings journal identity; retain evidence.');
     return j;
@@ -198,9 +237,8 @@ export class SettingsV2Store {
   private replace(bytes: Buffer): void {
     safeParents(path.dirname(this.settingsPath));
     const temp = path.join(path.dirname(this.settingsPath), '.' + path.basename(this.settingsPath) + '-v2-' + randomUUID());
-    writeExclusive(temp, bytes);
-    try { safeParents(path.dirname(this.settingsPath)); fs.renameSync(temp, this.settingsPath); syncDirectory(path.dirname(this.settingsPath)); }
-    finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+    withTemporary(temp, bytes, () => fs.renameSync(temp, this.settingsPath));
+    syncDirectory(path.dirname(this.settingsPath));
   }
   private cleanJournal(j: Journal): void {
     const current = this.pending();
@@ -237,22 +275,7 @@ export class SettingsV2Store {
         if (this.pending()) fail('RECOVERY_REQUIRED','Another settings transaction must be reconciled first.');
         const source = this.source();
         if (source.hash !== expectedSourceSha256) fail('SETTINGS_SOURCE_CONFLICT','Settings source changed; preserve modal input and reload before saving.');
-        if (!source.object) return fail('UNMERGEABLE_SETTINGS','Malformed/non-object settings cannot be safely merged. Retain original bytes and resolve explicitly.');
-        if (source.object.schemaVersion !== undefined && ![1, 2].includes(source.object.schemaVersion as number)) fail('UNSUPPORTED_SETTINGS_VERSION','Unknown settings versions cannot be downgraded; retain original bytes and resolve explicitly.');
-        if (!projectSettings(source.object)) {
-          // A RunProfile migration is NOT a consent/context/task reset. The UI must preserve these
-          // existing values rather than submitting defaults. Later explicit V2 edits may change them.
-          for (const key of KEYS.filter(key => key !== 'schemaVersion' && key !== 'runProfiles')) {
-            if (Object.hasOwn(source.object, key) && JSON.stringify(source.object[key]) !== JSON.stringify(request.settings[key])) {
-              return fail('UNRELATED_SETTINGS_CONFLICT','Migration must retain existing consent, context and task settings. Preserve modal input and review those fields.');
-            }
-          }
-        }
-        const nextObject: Record<string, unknown> = { ...source.object, ...request.settings };
-        // Retire only known legacy execution root keys. Original bytes are retained in their hash backup.
-        for (const key of ['executable','args','cwd','runProfileSchemaVersion','runProfile']) delete nextObject[key];
-        const next = Buffer.from(JSON.stringify(nextObject, null, 2) + '\n');
-        if (next.length > MAX_BYTES) fail('SETTINGS_TOO_LARGE','Merged settings exceed persistence bound.');
+        const next = mergedSettings(source, request.settings);
         this.ensureState(); this.backup(source); this.checkpoint('BACKUP_DURABLE');
         const nextSha = sha(next), nextFile = 'next-' + nextSha + '.json', nextPath = path.join(this.stateDirectory, nextFile);
         const previous = readRegular(nextPath, true);
@@ -300,31 +323,40 @@ export class SettingsV2Store {
       throw error;
     } finally { callbackOpen = false; this.busy = false; }
   }
+  private restoreSettings(j: Journal): void {
+    if (!j.sourceExists) {
+      fs.unlinkSync(this.settingsPath);
+      syncDirectory(path.dirname(this.settingsPath));
+      return;
+    }
+    const backup = readRegular(path.join(this.stateDirectory, 'backup-' + j.sourceSha256 + '.json'));
+    if (!backup || sha(backup) !== j.sourceSha256) return fail('RECOVERY_REQUIRED','Original settings backup is invalid.');
+    this.replace(backup);
+  }
+
+  private applyCommitted(j: Journal, receipt: SettingsSaveReceipt, current: Source): void {
+    if (!this.receiptValid(receipt, j.identity) || receipt.sourceSha256 !== j.sourceSha256 || receipt.settingsSha256 !== j.settingsSha256)
+      fail('RECOVERY_REQUIRED','Committed authority receipt does not match pending settings.');
+    const next = readRegular(path.join(this.stateDirectory, j.nextFile));
+    if (!next || sha(next) !== j.settingsSha256) return fail('RECOVERY_REQUIRED','Durable next settings do not match journal.');
+    if (current.hash !== j.settingsSha256) this.replace(next);
+  }
+
   private async reconcile(): Promise<'NONE' | 'COMMITTED' | 'ABORTED'> {
     const j = this.pending(); if (!j) return 'NONE';
     return this.authority.reconcile(Object.freeze(j.identity), (outcome, lease) => {
-    lease.assertCurrent();
-    const currentJournal = this.pending();
-    if (!currentJournal) return 'NONE';
-    if (JSON.stringify(currentJournal) !== JSON.stringify(j)) return fail('RECOVERY_REQUIRED','The pending transaction changed before serialized recovery.');
-    if (outcome.state === 'UNKNOWN') return fail('RECOVERY_REQUIRED','Actual settings transaction outcome is unknown.');
-    const current = this.source();
-    if (current.hash !== j.sourceSha256 && current.hash !== j.settingsSha256) return fail('SETTINGS_SOURCE_CONFLICT','An external writer changed settings during recovery; preserve all evidence.');
-    if (outcome.state === 'COMMITTED') {
-      if (!this.receiptValid(outcome.receipt, j.identity) || outcome.receipt.sourceSha256 !== j.sourceSha256 || outcome.receipt.settingsSha256 !== j.settingsSha256) fail('RECOVERY_REQUIRED','Committed authority receipt does not match pending settings.');
-      const next = readRegular(path.join(this.stateDirectory, j.nextFile));
-      if (sha(next!) !== j.settingsSha256) fail('RECOVERY_REQUIRED','Durable next settings do not match journal.');
-      if (current.hash !== j.settingsSha256) this.replace(next!);
-    } else {
-      if (current.hash !== j.sourceSha256) {
-        if (j.sourceExists) {
-          const backup = readRegular(path.join(this.stateDirectory, 'backup-' + j.sourceSha256 + '.json'));
-          if (sha(backup!) !== j.sourceSha256) fail('RECOVERY_REQUIRED','Original settings backup is invalid.');
-          this.replace(backup!);
-        } else { fs.unlinkSync(this.settingsPath); syncDirectory(path.dirname(this.settingsPath)); }
-      }
-    }
-    this.cleanJournal(j); return outcome.state;
+      lease.assertCurrent();
+      const currentJournal = this.pending();
+      if (!currentJournal) return 'NONE';
+      if (JSON.stringify(currentJournal) !== JSON.stringify(j)) return fail('RECOVERY_REQUIRED','The pending transaction changed before serialized recovery.');
+      if (outcome?.state !== 'COMMITTED' && outcome?.state !== 'ABORTED') return fail('RECOVERY_REQUIRED','Actual settings transaction outcome is unknown.');
+      const current = this.source();
+      const original = current.exists === j.sourceExists && current.hash === j.sourceSha256;
+      if (!original && current.hash !== j.settingsSha256) return fail('SETTINGS_SOURCE_CONFLICT','An external writer changed settings during recovery; preserve all evidence.');
+      if (outcome.state === 'COMMITTED') this.applyCommitted(j, outcome.receipt, current);
+      else if (!original) this.restoreSettings(j);
+      this.cleanJournal(j);
+      return outcome.state;
     });
   }
   /** Restart path: reconcile by actual authority receipt, never replay transact/advance a version. */
