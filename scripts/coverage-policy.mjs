@@ -131,6 +131,7 @@ export const boundedFiles = [
   'tests/runtime-packaging/test-support-closure.test.mjs',
   'tests/runtime-prepare-cli/c53fc-offline-provider.test.mjs',
   'tests/runtime-prepare-cli/docker-client-metadata.test.mjs',
+  'tests/runtime-prepare-cli/public.test.mjs',
   'tests/runtime-prepare-cli/control.test.mjs',
   'tests/runtime-prepare-cli/remainder.test.mjs',
   'tests/runtime-prepare-cli/staging-mode.test.mjs',
