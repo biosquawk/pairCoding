@@ -6,6 +6,9 @@ import path from 'node:path';
 import {coreFixture} from '../qa/helpers';
 import {buildContext} from '../../src/server/coach/context';
 import {CodexCoachProvider} from '../../src/server/coach/CodexProvider';
+import { usePrivateCodexFixture } from './private-codex-fixture';
+
+usePrivateCodexFixture();
 
 test('Codex stdin explicitly carries every allowed view field, drops nested future metadata, emits null for absence',async t=>{
   const f=await coreFixture(t,{'main.py':'hello 😀 world\n'});

@@ -12,6 +12,9 @@ import {sprintContext} from '../../src/server/sprint/sprintFacts';
 import type {CoachContext} from '../../src/server/coach/context';
 import type {SprintState} from '../../src/shared/sprint';
 import {nativeUsageFixture} from '../coach/native-usage-fixture';
+import { usePrivateCodexFixture } from '../coach/private-codex-fixture';
+
+usePrivateCodexFixture();
 const pack=readLearningPack(),s:SprintState={sprintId:'s',packId:pack.id,packVersion:pack.version,topics:['http'],startLevel:1,budgetMinutes:45,elapsedMs:0,status:'ACTIVE',activeAttemptId:'a',
  attempts:[{attemptId:'a',taskId:'get-item',sessionId:'sess',startedAt:new Date().toISOString(),outcome:'IN_PROGRESS',runs:[],help:false,selfAssessment:null}],requests:[],recommendation:{taskId:null,reason:'START'}};
 const sprint=sprintContext(pack,s,1)!;

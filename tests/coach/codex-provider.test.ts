@@ -14,6 +14,9 @@ import type {CoachContext} from '../../src/server/coach/context';
 import type {ExerciseCheckpoint} from '../../src/server/coach/exerciseContext';
 import {fixtureRuntimeArguments, workspaceFiles} from '../qa/helpers';
 import {nativeUsageFixture} from './native-usage-fixture';
+import { usePrivateCodexFixture } from './private-codex-fixture';
+
+usePrivateCodexFixture();
 
 const context:CoachContext={workspaceVersion:4,controlEpoch:2,taskMode:'IMPLEMENTATION',taskFilePath:'task.md',reviewNotesPath:'review.md',activeFilePath:'main.py',timer:{status:'RUNNING',elapsedMs:100,limitMs:null},documents:[{path:'main.py',version:2,content:'def preview_sum(a,b):\n    return a-b\n'}],omittedPaths:[],messages:[{messageId:'student-1',author:'STUDENT',text:'Dlaczego suma jest błędna?',createdAt:'2026-11-10T00:00:00.000Z'}],lastRun:null,previousInterventions:[]};
 async function fake(t:TestContext,body:string,timeoutMs=5000) {

@@ -13,6 +13,9 @@ import {CodexCoachProvider, CODEX_COACH_SCHEMA, codexCoachArgs} from '../../src/
 import {parseCoachDecision, COACH_DECISION_SCHEMA} from '../../src/server/coach/schema';
 import {COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, coachLocaleInstruction, DURABLE_COACH_RULES} from '../../src/server/coach/prompt';
 import type {ChatEntry, Run} from '../../src/shared/protocol';
+import { usePrivateCodexFixture } from './private-codex-fixture';
+
+usePrivateCodexFixture();
 
 const ALLOWED_PROPOSAL_KINDS = ['RETRY_FROM_SNAPSHOT','RESTORE_SNAPSHOT','FINISH_EXERCISE'];
 const chat = (messageId: string, text: string, author: ChatEntry['author'] = 'STUDENT'): ChatEntry =>

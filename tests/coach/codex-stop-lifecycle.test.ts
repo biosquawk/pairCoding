@@ -8,6 +8,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {CodexCoachProvider} from '../../src/server/coach/CodexProvider';
 import type {CoachContext} from '../../src/server/coach/context';
 import {workspaceFiles} from '../qa/helpers';
+import { usePrivateCodexFixture } from './private-codex-fixture';
+
+usePrivateCodexFixture();
 
 const context:CoachContext={workspaceVersion:1,controlEpoch:1,taskMode:'IMPLEMENTATION',taskFilePath:'task.md',reviewNotesPath:'review.md',activeFilePath:'main.py',timer:{status:'RUNNING',elapsedMs:0,limitMs:null},documents:[],omittedPaths:[],messages:[],lastRun:null,previousInterventions:[]};
 for(const [label,abort,stdio,reply] of [

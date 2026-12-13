@@ -13,6 +13,9 @@ import { JournalLease } from '../../src/server/runtime-coordinator/JournalLease'
 import { LiveBackend } from '../../src/services/LiveBackend';
 import { httpRunFixture } from '../backend-cutover/http-run-report-fixture';
 import { nativeUsageFixture } from './native-usage-fixture';
+import { usePrivateCodexFixture } from './private-codex-fixture';
+
+usePrivateCodexFixture();
 
 async function until(predicate: () => boolean) {
   const deadline=Date.now()+10000;
