@@ -5,6 +5,8 @@ import childProcess from 'node:child_process';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { WorkspaceService } from '../../src/server/WorkspaceService';
+import { SnapshotStorage } from '../../src/server/SnapshotStorage';
+import { SnapshotJournal } from '../../src/server/SnapshotJournal';
 import { WriteGate } from '../../src/server/WriteGate';
 import { buildContext } from '../../src/server/coach/context';
 import { fixture, open, code } from './helpers';
@@ -383,4 +385,112 @@ test('malformed snapshot manifest fails as RECOVERY_REQUIRED, never a raw JSON e
   const f = fixture(t), source = f.workspace.createSnapshot('Source');
   fs.writeFileSync(path.join(f.data, 'snapshots-v1', source.snapshotId, 'manifest.json'), '{');
   assert.throws(() => f.workspace.readSnapshot(source.snapshotId), code('RECOVERY_REQUIRED'));
+});
+
+test('snapshot capture reads sibling names once per pass and still detects a concurrent edit', t => {
+  const f = fixture(t,{});
+  const paths = Array.from({length:80}, (_,i) => 'siblings/file' + i + '.ts');
+  const folder = path.dirname(f.file(paths[0]));
+  fs.mkdirSync(folder);
+  for (const p of paths) fs.writeFileSync(f.file(p),'original');
+  f.workspace.scanExternal();
+  const original = fs.readdirSync;
+  let listings = 0;
+  t.mock.method(fs,'readdirSync',(dir:string,...args:[])=>{
+    if (dir===folder) listings++;
+    return original(dir,...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(f.workspace.createSnapshot('Batch',paths).paths.length,paths.length);
+    assert.ok(listings<=12, 'directory listings for 80 files: '+listings);
+    f.workspace.once('snapshotCheckpoint',()=>fs.writeFileSync(f.file(paths[0]),'changed'));
+    assert.throws(()=>f.workspace.createSnapshot('Race',paths),code('DISK_CONFLICT'));
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+});
+
+test('a valid signature cannot turn a missing manifest, version or invalid file mode into a usable snapshot', t => {
+  const f=fixture(t);
+  const snapshot=f.workspace.createSnapshot('Validation');
+  const store=new SnapshotStorage(f.root,f.data,(p,m)=>f.workspace._safePath(p,m));
+  const file=path.join(f.data,'snapshots-v1',snapshot.snapshotId,'manifest.json');
+  const original=store.readSigned<{snapshot:object;entries:object[]}>(file);
+  for (const invalid of [null,{...original,snapshot:null},
+    ...[{workspaceVersion:-1},{workspaceVersion:'5'},{label:'  '},{createdAt:'not a date'}].map(change=>({
+      ...original,snapshot:{...original.snapshot,...change},
+    })),
+    ...[{mode:-1},{mode:0o1000},{hash:['0'.repeat(64)]},{size:-1}].map(change=>({
+      ...original,entries:[{...original.entries[0],...change},...original.entries.slice(1)],
+    })),
+  ]) {
+    fs.unlinkSync(file);
+    store.writeSigned(file,invalid);
+    assert.throws(()=>f.workspace.readSnapshot(snapshot.snapshotId),code('RECOVERY_REQUIRED'));
+  }
+});
+
+test('recovery cannot delete a newly restored file on contradictory evidence of a prior file',async t=>{
+  const f=fixture(t,{'a.ts':'lesson'});
+  const lesson=f.workspace.createSnapshot('Lesson',['a.ts']);
+  fs.unlinkSync(f.file('a.ts'));f.workspace.scanExternal();
+  await f.restore(lesson.snapshotId,['a.ts']);
+  const safe=(p:string,m?:boolean)=>f.workspace._safePath(p,m);
+  const store=new SnapshotStorage(f.root,f.data,safe);
+  const journal=new SnapshotJournal(store,safe,()=>{});
+  const dir=path.join(journal.base,fs.readdirSync(journal.base).find(n=>n.startsWith('transaction-'))!);
+  const file=path.join(dir,'intent.json');
+  const intent=store.readSigned<{entries:{originalMtime:string|null}[]}>(file);
+  assert.equal(intent.entries[0].originalMtime,null);
+  fs.unlinkSync(path.join(dir,'COMMITTED')); // simulate interruption just before the terminal marker
+  fs.unlinkSync(file);
+  store.writeSigned(file,{...intent,entries:[{...intent.entries[0],originalMtime:'123'}]});
+  assert.throws(()=>journal.recover(),code('RECOVERY_REQUIRED'));
+  assert.equal(f.bytes('a.ts').toString(),'lesson');
+  fs.unlinkSync(file);store.writeSigned(file,intent);
+  journal.recover();
+  assert.equal(fs.existsSync(f.file('a.ts')),false);
+});
+
+test('unjoined capture permits recovery only after its in-process owner is gone',async t=>{
+  const f=fixture(t,{'a.ts':'lesson'});
+  const lesson=f.workspace.createSnapshot('Lesson',['a.ts']);
+  await f.write('a.ts','student');
+  await f.restore(lesson.snapshotId,['a.ts']);
+  const safe=(p:string,m?:boolean)=>f.workspace._safePath(p,m);
+  const store=new SnapshotStorage(f.root,f.data,safe);
+  const journal=new SnapshotJournal(store,safe,()=>{});
+  const dir=path.join(journal.base,fs.readdirSync(journal.base).find(n=>n.startsWith('transaction-'))!);
+  const file=path.join(dir,fs.readdirSync(dir).find(n=>n.endsWith('.move-pending'))!);
+  const record=store.readSigned<{backend:string;ownerPid:number}>(file);
+  fs.unlinkSync(path.join(dir,'COMMITTED'));
+  fs.unlinkSync(file+'.joined');
+  for(const pending of [record,{...record,backend:'legacy'},{...record,ownerPid:0}]) {
+    fs.unlinkSync(file);
+    store.writeSigned(file,pending);
+    assert.throws(()=>journal.recover(),code('RECOVERY_REQUIRED'));
+    assert.equal(f.bytes('a.ts').toString(),'lesson');
+    assert.equal(fs.existsSync(file+'.joined'),false);
+  }
+  const gone=childProcess.spawnSync(process.execPath,['-e','']);
+  assert.equal(gone.status,0);
+  fs.unlinkSync(file);
+  store.writeSigned(file,{...record,ownerPid:gone.pid});
+  journal.recover();
+  assert.equal(fs.existsSync(file+'.joined'),true);
+  assert.equal(f.bytes('a.ts').toString(),'student');
+});
+
+test('first durable open rejects malformed or unrelated legacy evidence without publishing a key',t=>{
+  const f=fixture(t);
+  const safe=(p:string,m?:boolean)=>f.workspace._safePath(p,m);
+  const lazy=new SnapshotStorage(f.root,f.data,safe);
+  const file=f.file('.paircoach/workspace-v1.json');
+  const scope={root:f.root,projectId:lazy.projectId,files:[{path:'a.ts',version:1,stamp:'7:8:9:10:11:12'}]};
+  for(const invalid of [{...scope,projectId:'unknown'},{...scope,files:[...scope.files,{path:'b.ts',version:1,stamp:'bad'}]}]){
+    assert.throws(()=>new SnapshotStorage(f.root,f.data,safe,invalid),code('RECOVERY_REQUIRED'));
+    assert.equal(fs.existsSync(file),false);
+  }
+  const saved=new SnapshotStorage(f.root,f.data,safe,scope);
+  assert.equal(saved.projectId,lazy.projectId);
+  assert.equal(new SnapshotStorage(f.root,f.data,safe,scope).projectId,saved.projectId);
 });

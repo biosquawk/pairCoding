@@ -1,3 +1,4 @@
+import { ScanNames } from './ScanNames';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -27,29 +28,6 @@ const hash = (value: string | Buffer) => createHash('sha256').update(value).dige
 const lf = (value: string) => value.replace(/\r\n?/g, '\n');
 const textSignature = (value: string) => hash(value.replace(/\s/g, ''));
 const isMissing = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
-
-// Scoped to a single read traversal. Authorization, mutation, and recovery
-// always use fresh directory listings. Never reuse file metadata or bytes.
-class ScanNames {
-  private readonly folders = new Map<string, {stamp: string; first: Map<string, string>}>();
-
-  lookup(directory: string, lower: string) {
-    const stat = fs.lstatSync(directory, {bigint: true});
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {
-      throw new AppError(403, 'UNSAFE_PATH', 'Directory changed during traversal.');
-    }
-    const stamp = [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size, stat.mode].join(':');
-    const previous = this.folders.get(directory);
-    if (previous?.stamp === stamp) return previous.first.get(lower);
-    const first = new Map<string, string>();
-    for (const name of fs.readdirSync(directory)) {
-      const key = name.toLowerCase();
-      if (!first.has(key)) first.set(key, name);
-    }
-    this.folders.set(directory, {stamp, first});
-    return first.get(lower);
-  }
-}
 
 function assertComponentName(directory: string, component: string, missing: boolean, names?: ScanNames) {
   const lower = component.toLowerCase();
@@ -187,11 +165,11 @@ export class WorkspaceService extends EventEmitter {
       // source scan/reconciliation. No provisional UUID or mutable state escapes the resolver.
       let resolved: SnapshotStorage | undefined;
       this.versionStore = new DurableWorkspaceVersions(path.join(this.dataDir, 'workspace-v2'), scope => {
-        resolved = new SnapshotStorage(this.rootPath, this.dataDir, (p, missing) => this._safePath(p, missing), scope);
+        resolved = new SnapshotStorage(this.rootPath, this.dataDir, (p, missing, names) => this.checkedPath(p, !!missing, names), scope);
         return resolved.projectId;
       }, this.rootPath, { workspaceVersion: 0, files: [] }, { deferDiskReconcile: true });
       this.snapshotStore = resolved!;
-    } else this.snapshotStore = new SnapshotStorage(this.rootPath, this.dataDir, (p, missing) => this._safePath(p, missing));
+    } else this.snapshotStore = new SnapshotStorage(this.rootPath, this.dataDir, (p, missing, names) => this.checkedPath(p, !!missing, names));
     this.projectId = this.snapshotStore.projectId;
     this.snapshotJournal = new SnapshotJournal(this.snapshotStore, (p, missing) => this._safePath(p, missing),
       (phase, index) => this.emit('snapshotCheckpoint', { phase, index }));
@@ -1069,8 +1047,9 @@ export class WorkspaceService extends EventEmitter {
     const selected = paths === undefined ? [...baseline.keys()].filter(snapshotAllowed).sort() : paths;
     yield* this.snapshotStore.pathSteps(selected);
     const files: RestoreBefore[] = [];
+    const captureNames = new ScanNames();
     for (const [index, relative] of selected.entries()) {
-      const disk = this.disk(relative, 'raw');
+      const disk = this.disk(relative, 'raw', captureNames);
       let file: RestoreBefore;
       if (!disk) file = { path: relative, rawBase64: null, mode: null, identity: null, mtimeNs: null };
       else {
@@ -1088,9 +1067,10 @@ export class WorkspaceService extends EventEmitter {
     const self = this;
     function* validate(): Generator<void, void, void> {
       let changed = version !== self.workspaceVersion;
-      const collected = (yield* self.collectSteps()).files;
+      const validationNames = new ScanNames();
+      const collected = (yield* self.collectSteps(validationNames)).files;
       if (collected.length !== baseline.size || collected.some(p => !baseline.has(p))) changed = true;
-      for (const [p, stamp] of baseline) { if (self.disk(p, 'raw')?.stamp !== stamp) changed = true; yield; }
+      for (const [p, stamp] of baseline) { if (self.disk(p, 'raw', validationNames)?.stamp !== stamp) changed = true; yield; }
       // Missing explicit paths (tombstones) must still be missing after every other capture.
       for (const f of files) { if (f.rawBase64 === null && self.disk(f.path, 'raw') !== null) changed = true; yield; }
       if (changed) {

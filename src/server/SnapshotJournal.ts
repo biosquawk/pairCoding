@@ -95,7 +95,7 @@ export class SnapshotJournal {
     let terminal = false;
     for (const state of ['COMMITTED', 'ROLLED_BACK']) if (this.exists(path.join(directory, state))) {
       const marker = this.store.readSigned<{ id: string; state: string; binding: unknown }>(path.join(directory, state), 8192);
-      this.store.assertBinding(marker.binding);
+      this.store.assertBinding(marker?.binding);
       if (marker.id !== intent.id || marker.state !== state || terminal) throw snapshotFailure('Inconsistent journal terminal markers.');
       terminal = true;
     }
@@ -133,8 +133,10 @@ export class SnapshotJournal {
       checkOwnership(entry.original, hasBeforeImage);
       checkOwnership(entry.rollback, hasBeforeImage);
       checkOwnership(entry.forward, entry.after !== null);
-      if (hasBeforeImage && (typeof entry.originalMtime !== 'string' || !/^\d+$/.test(entry.originalMtime)))
-        throw snapshotFailure('Invalid journal ownership metadata.');
+      const validTime = hasBeforeImage
+        ? typeof entry.originalMtime === 'string' && /^\d+$/.test(entry.originalMtime)
+        : entry.originalMtime === null;
+      if (!validTime) throw snapshotFailure('Invalid journal ownership metadata.');
       this.checkImages(directory, index, entry);
       checkBackupEntry(entry, backup.files[index]);
       yield;
@@ -188,6 +190,14 @@ export class SnapshotJournal {
     return { directory, intent, bytes };
   }
 
+  private requireStoppedOwner(pending: {backend?: string; ownerPid?: number}) {
+    if (pending.backend !== 'inprocess-v1' || !Number.isSafeInteger(pending.ownerPid) || pending.ownerPid! <= 0) throw snapshotFailure('Legacy/unknown native worker may be in flight; preserve all material.');
+    let live = false;
+    try { process.kill(pending.ownerPid!, 0); live = true; }
+    catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') live = true; }
+    if (live) throw snapshotFailure('Another process may still own this in-process move; never race a live writer.');
+  }
+
   private *activeMoveSteps(directory: string, reconcile: boolean): Generator<void, void, void> {
     privateDirectory(directory);
     // New in-process calls cannot outlive their backend. Legacy child-helper records
@@ -195,16 +205,12 @@ export class SnapshotJournal {
     for (const name of fs.readdirSync(directory).filter(name => name.endsWith('.move-pending'))) {
       const file = path.join(directory, name);
       const pending = this.store.readSigned<{binding: unknown; backend?: string; ownerPid?: number}>(file, 8192);
-      this.store.assertBinding(pending.binding);
+      this.store.assertBinding(pending?.binding);
       let joined: unknown;
       try { joined = this.store.readSigned(file + '.joined', 8192); }
       catch (error) {
         if (!missing(error)) throw error;
-        if (pending.backend !== 'inprocess-v1' || !Number.isSafeInteger(pending.ownerPid) || pending.ownerPid! <= 0) throw snapshotFailure('Legacy/unknown native worker may be in flight; preserve all material.');
-        let live = false;
-        try { process.kill(pending.ownerPid!, 0); live = true; }
-        catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') live = true; }
-        if (live) throw snapshotFailure('Another process may still own this in-process move; never race a live writer.');
+        this.requireStoppedOwner(pending);
         if (reconcile) this.store.writeSigned(file + '.joined', pending, 8192);
         joined = pending;
       }
@@ -280,6 +286,16 @@ export class SnapshotJournal {
     this.cleanAlias(stage, e, id, image);
   }
 
+  private *verifyPublicPaths(directory: string, intent: Intent, published: boolean): Generator<void, void, void> {
+    for (const [i, entry] of intent.entries.entries()) {
+      if (entry.before) this.assertFile(path.join(directory, i + '.captured'), entry.original, entry.before, 1, entry.originalMtime!);
+      const file = this.file(entry.path);
+      if (published && entry.after) this.assertFile(file, entry.forward, entry.after);
+      else if (fs.existsSync(file)) throw snapshotFailure(published ? 'Deleted path reappeared.' : 'Public path appeared after capture.');
+      yield;
+    }
+  }
+
   *runSteps(before: RestoreBefore[], after: FrozenFile[], backupId: string, authorize: () => void, preflight: () => Generator<void, void, void>): Generator<void, void, void> {
     authorize();
     prepareAtomicNoReplace(); // before any journal/public effect; addon/library/symbol failure is fail-closed
@@ -310,11 +326,7 @@ export class SnapshotJournal {
         yield;
       }
       // Recheck every captured original and every public vacancy, not just the last file.
-      for (const [i, e] of intent.entries.entries()) {
-        if (e.before) this.assertFile(path.join(directory, `${i}.captured`), e.original, e.before, 1, e.originalMtime!);
-        if (fs.existsSync(this.file(e.path))) throw snapshotFailure('Public path appeared after capture.');
-        yield;
-      }
+      yield* this.verifyPublicPaths(directory, intent, false);
       authorize();
       this.checkpoint('BEFORE_PUBLICATION', -1);
       this.assertUnchangedIntent(directory, bytes);
@@ -324,12 +336,7 @@ export class SnapshotJournal {
         this.checkpoint('PUBLISHED', i);
         yield;
       }
-      for (const [i, e] of intent.entries.entries()) {
-        if (e.before) this.assertFile(path.join(directory, `${i}.captured`), e.original, e.before, 1, e.originalMtime!);
-        if (e.after) this.assertFile(this.file(e.path), e.forward, e.after);
-        else if (fs.existsSync(this.file(e.path))) throw snapshotFailure('Deleted path reappeared.');
-        yield;
-      }
+      yield* this.verifyPublicPaths(directory, intent, true);
       this.assertUnchangedIntent(directory, bytes);
       authorize();
       this.marker(directory, intent, 'COMMITTED');

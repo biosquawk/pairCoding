@@ -1,3 +1,4 @@
+import { ScanNames } from './ScanNames';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -118,7 +119,7 @@ export class SnapshotStorage {
   readonly rootIdentity: Identity;
   private key: string;
   private identityPublished = false;
-  constructor(readonly root: string, readonly dataDir: string, private readonly safePath: (p: string, missing?: boolean) => string,
+  constructor(readonly root: string, readonly dataDir: string, private readonly safePath: (p: string, missing?: boolean, names?: ScanNames) => string,
       scope?: ValidatedWorkspaceScope | null) {
     this.privateRoot = path.join(root, '.paircoach');
     privateDirectory(root);
@@ -128,24 +129,7 @@ export class SnapshotStorage {
     this.assertNoPartialIdentity();
     let saved: ReturnType<SnapshotStorage['readIdentity']> | undefined;
     try { saved = this.readIdentity(file); } catch (e) { if (!missing(e)) throw e; }
-    let historical = this.rootIdentity;
-    if (saved) {
-      historical = { dev: saved.dev, ino: saved.ino };
-    } else if (scope) {
-      // Genuine lazy-v1 authority: all candidate stamps are inspected, never a first-stamp
-      // guess. Only the old device that exactly re-derives the validated UUID is authority.
-      // Exact current root/dev/inode may prove an UNCHANGED lazy empty/tombstoned
-      // workspace too. A changed device still needs a historical stamp witness.
-      const devices = new Set<string>([this.rootIdentity.dev]);
-      for (const f of scope.files) if (f.stamp !== null) {
-        const match = /^(\d+):\d+:\d+:\d+:\d+:\d+(?::[a-f0-9]{64}|:hardlink:\d+)?$/.exec(f.stamp);
-        if (!match) throw snapshotFailure('Ambiguous lazy workspace identity; retain its authority.');
-        devices.add(match[1]);
-      }
-      const candidates = [...devices].filter(dev => this.derivedId({ dev, ino: this.rootIdentity.ino }) === scope.projectId);
-      if (candidates.length !== 1) throw snapshotFailure('Unproven lazy workspace binding; retain its authority.');
-      historical = { dev: candidates[0], ino: this.rootIdentity.ino };
-    }
+    const historical = saved ? {dev:saved.dev, ino:saved.ino} : scope ? this.historicalIdentity(scope) : this.rootIdentity;
     this.projectId = this.derivedId(historical);
     this.binding = Object.freeze({ root, ...historical, projectId: this.projectId });
     if (scope && scope.projectId !== this.projectId) throw snapshotFailure('Workspace identity/project scope mismatch.');
@@ -157,6 +141,23 @@ export class SnapshotStorage {
       if (!saved) this.assertNoSignedMaterial();
       this.ensureIdentity();
     }
+  }
+
+
+  private historicalIdentity(scope: ValidatedWorkspaceScope): Identity {
+    // Genuine lazy-v1 authority: all candidate stamps are inspected, never a first-stamp
+    // guess. Only the old device that exactly re-derives the validated UUID is authority.
+    // Exact current root/dev/inode may prove an UNCHANGED lazy empty/tombstoned
+    // workspace too. A changed device still needs a historical stamp witness.
+    const devices = new Set<string>([this.rootIdentity.dev]);
+    for (const f of scope.files) if (f.stamp !== null) {
+      const match = /^(\d+):\d+:\d+:\d+:\d+:\d+(?::[a-f0-9]{64}|:hardlink:\d+)?$/.exec(f.stamp);
+      if (!match) throw snapshotFailure('Ambiguous lazy workspace identity; retain its authority.');
+      devices.add(match[1]);
+    }
+    const candidates = [...devices].filter(dev => this.derivedId({ dev, ino: this.rootIdentity.ino }) === scope.projectId);
+    if (candidates.length !== 1) throw snapshotFailure('Unproven lazy workspace binding; retain its authority.');
+    return { dev: candidates[0], ino: this.rootIdentity.ino };
   }
 
   private derivedId(id: Identity): string {
@@ -277,6 +278,7 @@ export class SnapshotStorage {
   *pathSteps(paths: string[], allowEmpty = true, inspectDisk = true): Generator<void, void, void> {
     const invalidPaths = () => new AppError(400, 'INVALID_SNAPSHOT_PATHS', 'Use unique explicit snapshot paths, at most 1000.');
     if (!Array.isArray(paths) || paths.length > SNAPSHOT_MAX_FILES || (!allowEmpty && !paths.length)) throw invalidPaths();
+    const names = inspectDisk ? new ScanNames() : undefined;
     const foldedPaths = new Set(paths.map(p => typeof p === 'string' ? p.toLowerCase() : p));
     if (foldedPaths.size !== paths.length) throw invalidPaths();
     for (const p of paths) {
@@ -286,7 +288,7 @@ export class SnapshotStorage {
             /^(\.git|node_modules|target|__pycache__|\.venv|dist|\.paircoach|\.paircoding)$/i.test(c) || c.toLowerCase().startsWith('.paircoach-write-'))) {
         throw snapshotFailure('Invalid relative snapshot path.');
       }
-      if (inspectDisk) this.safePath(p, true);
+      if (inspectDisk) this.safePath(p, true, names);
       if (!snapshotAllowed(p)) throw new AppError(403, 'SNAPSHOT_PATH_FORBIDDEN', 'Secrets are excluded from snapshots.');
       yield;
     }
@@ -341,17 +343,25 @@ export class SnapshotStorage {
 
   readSteps(id: string): Generator<void, FrozenSnapshot, void> { return this.snapshotSteps(id, true); }
 
+  private checkSnapshot(snapshot: Snapshot, id: string) {
+    if (!snapshot || snapshot.snapshotId !== id || snapshot.projectId !== this.projectId ||
+        typeof snapshot.label !== 'string' || !snapshot.label.trim() || snapshot.label.length > 200 ||
+        !Number.isSafeInteger(snapshot.workspaceVersion) || snapshot.workspaceVersion < 0 ||
+        typeof snapshot.createdAt !== 'string' || !Number.isFinite(Date.parse(snapshot.createdAt))) {
+      throw snapshotFailure('Invalid snapshot manifest.');
+    }
+  }
+
   private *manifestSteps(id: string): Generator<void, { directory: string; snapshot: Snapshot; entries: SnapshotEntry[] }, void> {
     if (typeof id !== 'string' || !uuid.test(id)) throw new AppError(400, 'INVALID_SNAPSHOT_ID', 'Invalid snapshot ID.');
     const directory = path.join(this.dataDir, 'snapshots-v1', id);
     try { privateDirectory(directory); }
     catch (e) { if (missing(e)) throw new AppError(404, 'SNAPSHOT_NOT_FOUND', 'Snapshot does not exist.'); throw e; }
     const value = this.readSigned<{ format: number; binding: unknown; snapshot: Snapshot; entries: SnapshotEntry[] }>(path.join(directory, 'manifest.json'));
+    if (value?.format !== 1 || !Array.isArray(value.entries)) throw snapshotFailure('Invalid snapshot manifest.');
     this.assertBinding(value.binding);
     const s = value.snapshot;
-    if (value.format !== 1 || !s || s.snapshotId !== id || s.projectId !== this.projectId ||
-        typeof s.label !== 'string' || !s.label.trim() || s.label.length > 200 || !Number.isSafeInteger(s.workspaceVersion) || s.workspaceVersion < 0 ||
-        typeof s.createdAt !== 'string' || !Number.isFinite(Date.parse(s.createdAt)) || !Array.isArray(value.entries)) throw snapshotFailure('Invalid snapshot manifest.');
+    this.checkSnapshot(s, id);
     yield* this.pathSteps(s.paths, true, false);
     if (value.entries.length !== s.paths.length) throw snapshotFailure('Snapshot entry count mismatch.');
     return { directory, snapshot: s, entries: value.entries };
