@@ -55,7 +55,14 @@ function sinceOpening(usage?: TokenUsageView, atOpen?: SessionReading) {
   const cached = (now.cached ?? 0) - (before.cached ?? 0);
   const calls = usage.session.calls - atOpen.session.calls;
   if (fresh < 0 || cached < 0 || calls < 0) return;
-  return { fresh, cached, calls, incomplete: before.lowerBound || now.lowerBound };
+  // A historical missing receipt belongs to both readings. Only new gaps
+  // should make this tab's measured increase look incomplete.
+  const first = atOpen.session;
+  const latest = usage.session;
+  const incomplete = usage.storageError || atOpen.storageError || latest.pending > 0 ||
+    latest.unmeasured > first.unmeasured || (latest.missingCacheCalls ?? 0) > (first.missingCacheCalls ?? 0) ||
+    (now.lowerBound && (!latest.observedSubtotal || latest.freshInputTokens === undefined));
+  return { fresh, cached, calls, incomplete };
 }
 
 export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, locale, projectName, exerciseOpen, offline, receivedAt }: {

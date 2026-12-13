@@ -49,7 +49,7 @@ function blockingStatus(context: CoachStatusContext, ai: AiStatus) {
 const activeModeMessages: Partial<Record<CoachMode, string>> = {
   COOLDOWN_AFTER_VETO: 'Trener respektuje weto. Zadaj nowe pytanie, jeśli chcesz ponownie poprosić o pomoc.',
   INTERVENING: 'Trener pokazuje zmianę w edytorze. Poczekaj lub przerwij trenerowi, aby przejąć pisanie.',
-  ACTIVE_WATCHING: 'Trener obserwuje aktywną sesję. Możesz zadać mu pytanie w czacie.',
+  ACTIVE_WATCHING: 'Trener obserwuje wyniki testów lokalnie. Pytanie na czacie lub prośba w komentarzu uruchamia analizę modelu.',
 };
 
 function activeCoachStatus(context: CoachStatusContext, mode: CoachMode, timer: SessionStatus) {

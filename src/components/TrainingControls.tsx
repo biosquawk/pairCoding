@@ -22,10 +22,10 @@ function trainingCoachStatus(state: ClientState, text: (pl: string, en: string) 
   if (state.coachMode === 'INTERVENING')
     return t('Trener pokazuje zmianę w edytorze. Poczekaj lub przerwij trenerowi, aby przejąć pisanie.', {}, state.locale);
   if (state.aiStatus === 'THINKING') return text('Trener analizuje… (THINKING)','Coach is analyzing… (THINKING)');
-  if (state.sessionStatus === 'PAUSED') return text('Zegar wstrzymany. Trener odpowiada na jawne prośby.','Timer paused. The coach still answers explicit requests.');
+  if (state.sessionStatus === 'PAUSED') return text('Zegar wstrzymany. Trener odpowiada na jawne prośby. Lokalna wskazówka po błędzie testu działa bez tokenów.','Timer paused. The coach still answers explicit requests. Local test hints use no tokens.');
   if (state.sessionStatus === 'STOPPED') return t('Zegar stoi. Trener odpowiada na jawne prośby w czacie i edytorze.', {}, state.locale);
   if (state.coachMode === 'ACTIVE_WATCHING')
-    return text('Trener aktywny — reaguje zgodnie z polityką; nie analizuje każdego znaku.','Coach active — reacts according to policy, not on every keystroke.');
+    return text('Trener aktywny. Zadaj pytanie na czacie lub w komentarzu „AI:”. Zapis i lokalna wskazówka po błędzie testu nie zużywają tokenów.','Coach active. Ask in chat or in an “AI:” comment. Ordinary saves and local test hints use no tokens.');
   return text('Trener oczekuje na rozpoczęcie treningu.','Coach is waiting for training to start.');
 }
 

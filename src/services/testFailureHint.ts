@@ -25,8 +25,9 @@ function failureDetail(run: RunV2, file: Document, en: boolean) {
 export function testFailureHint(run: RunV2, session: Session, file: Document, locale: string): CoachHintBubble | null {
   if (!run.finishedAt || run.mode !== 'RUN_TESTS' || run.testOutcome !== 'FAILED' || run.status !== 'FAILED' ||
       run.workspaceChangedDuringRun || run.workspaceVersionAtStart !== session.workspaceVersion) return null;
+  // The learner ran tests explicitly. Pausing the clock does not mute local feedback.
   if (session.coachMode !== 'ACTIVE_WATCHING' || session.aiStatus !== 'READY' || session.writeOwner !== 'STUDENT' ||
-      session.presence !== 'FOCUSED' || session.lifecycle !== 'RUNNING' || session.timer.manualPaused) return null;
+      session.presence !== 'FOCUSED' || session.lifecycle === 'FINISHED') return null;
   const en = locale === 'en';
   const { line, text } = failureDetail(run, file, en);
   return { id: 'test-' + run.runId, severity: 'NEUTRAL', path: file.path, documentVersion: file.version, line,

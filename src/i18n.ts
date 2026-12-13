@@ -314,7 +314,7 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "Trener jest ręcznie wyciszony. Poczekaj na koniec wyciszenia.": "The coach is manually muted. Wait for the mute to end.",
   "Trener respektuje weto. Zadaj nowe pytanie, jeśli chcesz ponownie poprosić o pomoc.": "The coach is respecting a veto. Ask a new question if you want help again.",
   "Trener pokazuje zmianę w edytorze. Poczekaj lub przerwij trenerowi, aby przejąć pisanie.": "The coach is demonstrating a change in the editor. Wait or interrupt the coach to take over.",
-  "Trener obserwuje aktywną sesję. Możesz zadać mu pytanie w czacie.": "The coach is watching the active session. You can ask it a question in chat.",
+  "Trener obserwuje wyniki testów lokalnie. Pytanie na czacie lub prośba w komentarzu uruchamia analizę modelu.": "The coach is watching test results locally. A chat question or an editor request starts model analysis.",
   "Sesja jeszcze się nie rozpoczęła. Uruchom czas albo zadaj pytanie w czacie.": "The session has not started. Start the timer or ask a question in chat.",
   "Trener nie ma aktywnej sesji w tej karcie. Wróć do aktywnej karty albo połącz ponownie.": "The coach has no active session in this tab. Return to the active tab or reconnect.",
   "Włączenie pozwala wysyłać do dostawcy AI wiadomości i dozwolony kontekst ćwiczenia. Zmiana działa dopiero po wybraniu „Zapisz Ustawienia”. Odznacz i zapisz, aby cofnąć zgodę.": "Enabling this lets the app send messages and allowed exercise context to the AI provider. The change takes effect only after choosing “Save settings”. Uncheck and save to withdraw consent.",

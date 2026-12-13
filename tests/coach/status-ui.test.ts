@@ -20,6 +20,8 @@ test('local failure hint connects the current JUnit assertion to the open file w
   const hint = testFailureHint(run,session,file,'pl')!;
   assert.equal(hint.line,2);
   assert.equal(hint.documentVersion,7);
+  assert.ok(testFailureHint(run,{...session,timer:{...session.timer,manualPaused:true,status:'PAUSED'}},file,'pl'));
+  assert.ok(testFailureHint(run,{...session,lifecycle:'READY',timer:{...session.timer,status:'STOPPED'}},file,'pl'));
   assert.match(hint.text,/remove.*\[-1, -2\].*\[-1, -3\]/);
   assert.doesNotMatch(hint.text,/private/);
   assert.equal(testFailureHint(run,session,{...file,path:'src/Main.java'},'en')?.line,1);
@@ -32,7 +34,7 @@ test('local failure hint connects the current JUnit assertion to the open file w
       {workspaceChangedDuringRun:true},{workspaceVersionAtStart:9}] as Partial<RunV2>[])
     assert.equal(testFailureHint({...run,...change},session,file,'pl'),null);
   for (const change of [{coachMode:'MUTED_MANUAL'}, {aiStatus:'THINKING'}, {presence:'BLURRED'}, {lifecycle:'FINISHED'},
-      {writeOwner:'COACH'}, {timer:{manualPaused:true}}] as Partial<Session>[])
+      {writeOwner:'COACH'}, {presence:'HIDDEN'}, {coachMode:'COOLDOWN_AFTER_VETO'}, {aiStatus:'OFF'}] as Partial<Session>[])
     assert.equal(testFailureHint(run,{...session,...change},file,'pl'),null);
 });
 
@@ -155,6 +157,12 @@ test('opening an archive distinguishes new usage from previous calls and cache, 
   assert.match(render(session),/Since opening · 0 fresh \+ output · 0 cached/);
   assert.doesNotMatch(render(initial,'other'),/Since opening/);
   assert.doesNotMatch(render({...session,calls:99}),/Since opening/);
+  const historical = {...session,unmeasured:1,missingCacheCalls:1,cachedInputTokens:null,
+    observedSubtotal:{inputTokens:1300,cachedInputTokens:500,outputTokens:100,reasoningTokens:0},freshInputTokens:800};
+  const restored = renderToStaticMarkup(createElement(TokenUsageMeter, {
+    locale:'en',exerciseOpen:true,offline:false,usage:{...usage,session:historical},atOpen:{...usage,session:historical} }));
+  assert.match(restored,/Since opening · 0 fresh \+ output · 0 cached/);
+  assert.match(restored,/≥ 900 fresh \+ output/);
 });
 
 test('the meter preserves partial subtotals and labels recent reasoning and credits', () => {
