@@ -6,20 +6,20 @@ import { serialize, deserialize } from 'node:v8';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import schema from '../shared/ws.schema.json';
+import { definitionRegistry } from '../shared/schema-v2';
 import type { ApiError } from '../shared/protocol';
 
 // The schema builders are from HUMAN file2; payload names match authoritative file1.
 const ajv = new Ajv2020({ allErrors: false, strict: false });
 addFormats(ajv);
-ajv.addSchema(schema, 'paircoach');
-const clientValidator = ajv.compile({ $ref: 'paircoach#/$defs/ClientMessage' });
+ajv.addSchema(definitionRegistry(schema), 'paircoach');
 const requestValidators = new Map<string, ReturnType<typeof ajv.compile>>();
 export interface ClientMessage {
   protocolVersion: '3.0'; messageId: string; sessionId: string; clientId: string;
   type: string; payload: Record<string, any>;
 }
 export function validateMessage(value: unknown): value is ClientMessage {
-  return Boolean(clientValidator(value));
+  return validateRequest('ClientMessage', value);
 }
 export function validateRequest(name: string, value: unknown): boolean {
   let validate = requestValidators.get(name);

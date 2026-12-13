@@ -8,12 +8,27 @@ import * as L from './language-v2.schema';
 import type { MutationIdentity, MutationOutcomeV2, ReconcileMutationRequestV2 } from './runtime-mutation-v2';
 import type { ProjectV2 } from './runtime-v2';
 import { ProtocolV2Schema } from './protocol-v2.schema';
+import { definitionRegistry } from './schema-v2';
 import { TokenUsageCallSchema, type TokenUsageCall } from './token-usage';
 import type { ExecutionView, ImageLock, RunProfileV2, RunRequestV2, RuntimeCatalog, RuntimeConfigV1, RuntimeProfile, RunV2, SettingsV2, TaskField, TaskRunConfig, UpdateSettingsRequestV2 } from './runtime-v2';
 import type { AnalysisSource, CancelRequest, CompleteRequest, CompleteResult, CompletionItem, DiagnosticsResult, DocumentStamp, LanguageClientMessage, LanguageFileOperation, LanguageServerMessage, LanguageView, OpenOrChange } from './language-v2';
 import { LANGUAGE_LIMITS as B } from './language-v2';
 const ajv = new Ajv2020({ strict: true, allErrors: false, coerceTypes: false, removeAdditional: false, useDefaults: false, ownProperties: true });
 addFormats(ajv);
+function plainContainer(value: object, visit: (child: unknown) => boolean): boolean {
+  const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
+  if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false;
+  if (Object.getOwnPropertySymbols(value).length) return false;
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  if (array && Object.keys(descriptors).length !== value.length + 1) return false;
+  for (const [key, descriptor] of Object.entries(descriptors)) {
+    if (array && key === 'length') continue;
+    if (array && (!/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= value.length)) return false;
+    if (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value') || ['__proto__','constructor','prototype'].includes(key)) return false;
+    if (!visit(descriptor.value)) return false;
+  }
+  return true;
+}
 /** Reject prototypes, accessors, symbols, sparse arrays, cycles and oversized pre-parsed input before AJV. */
 function plainJSON(value: unknown, budget = 50000, depth = 32): boolean {
   const seen = new Set<object>();
@@ -22,27 +37,18 @@ function plainJSON(value: unknown, budget = 50000, depth = 32): boolean {
     if (v === null || typeof v === 'boolean' || typeof v === 'string') return true;
     if (typeof v === 'number') return Number.isFinite(v);
     if (typeof v !== 'object' || seen.has(v)) return false;
-    const a = Array.isArray(v), proto = Object.getPrototypeOf(v);
-    if (a ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) return false;
     seen.add(v);
-    if (Object.getOwnPropertySymbols(v).length) return false;
-    const descriptors = Object.getOwnPropertyDescriptors(v);
-    if (a && Object.keys(descriptors).length !== (v as unknown[]).length + 1) return false;
-    for (const [key, descriptor] of Object.entries(descriptors)) {
-      if (a && key === 'length') continue;
-      if (a && (!/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= (v as unknown[]).length)) return false;
-      if (!descriptor.enumerable || !Object.hasOwn(descriptor,'value') || ['__proto__','constructor','prototype'].includes(key)) return false;
-      if (!visit(descriptor.value,d-1)) return false;
-    }
+    const valid = plainContainer(v, child => visit(child, d - 1));
     seen.delete(v);
-    return true;
+    return valid;
   };
   try { return visit(value,depth); } catch { return false; }
 }
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 function guard<T>(schema: object, semantic: (v: T) => boolean = () => true, maxBytes = 4*1024*1024): (value: unknown) => value is T {
-  const validate = ajv.compile(schema);
+  let validate: ValidateFunction | undefined;
   return (value: unknown): value is T => {
+    validate ??= ajv.compile(schema);
     try { return plainJSON(value) && bytes(value) <= maxBytes && Boolean(validate(value)) && semantic(value as T); }
     catch { return false; }
   };
@@ -209,8 +215,8 @@ function validEditRanges(item: CompletionItem, offset: (line: number, column: nu
   // Adjacent nonempty edits allowed. Ambiguous insertions on another edit boundary are rejected atomically.
   return ranges.every((r,i)=>i===0 || (ranges[i-1].end! < r.start! || ranges[i-1].end === r.start && ranges[i-1].start! < ranges[i-1].end! && r.start! < r.end!));
 }
-const protocol = new Ajv2020({ strict: false, coerceTypes: false, removeAdditional: false, ownProperties: true });
-addFormats(protocol); protocol.addSchema(ProtocolV2Schema,'v2');
+const protocol = new Ajv2020({ strict: false, coerceTypes: false, removeAdditional: false, ownProperties: true, inlineRefs: false });
+addFormats(protocol); protocol.addSchema(definitionRegistry(ProtocolV2Schema),'v2');
 const requests = new Map<string,ValidateFunction>();
 export type V2RequestName = 'RunRequest' | 'UpdateSettingsRequest' | 'ReconcileMutationRequest';
 export function validateV2Request(name: V2RequestName, value: unknown): boolean {
@@ -243,6 +249,11 @@ const mutationProjectValid = (project: ProjectV2): boolean => validateSettingsV2
   project.capabilities.language.projectId === project.projectId &&
   project.capabilities.language.configurationGeneration === project.capabilities.execution.runtime.configurationGeneration &&
   (project.capabilities.execution.runtime.profileId === null || project.capabilities.language.profileId === project.capabilities.execution.runtime.profileId);
+function currentRunValid(run: RunV2 | null, project: ProjectV2): boolean {
+  const { runtime } = project.capabilities.execution;
+  return run === null || (validateRunV2(run) && run.configurationGeneration === runtime.configurationGeneration &&
+    run.profileId === runtime.profileId && run.workspaceVersionAtStart <= project.workspaceVersion);
+}
 export function validateMutationOutcomeV2(value: unknown): value is MutationOutcomeV2 {
   if (!validateV2WireShape('MutationOutcome',value)) return false;
   const v = value as MutationOutcomeV2, m = v.mutation;
@@ -250,10 +261,7 @@ export function validateMutationOutcomeV2(value: unknown): value is MutationOutc
   if (v.state === 'UNKNOWN') return true;
   const current = v.current;
   if (current.project.projectId !== m.projectId || !mutationProjectValid(current.project)) return false;
-  if (current.run !== null && (!validateRunV2(current.run) ||
-      current.run.configurationGeneration !== current.project.capabilities.execution.runtime.configurationGeneration ||
-      current.run.profileId !== current.project.capabilities.execution.runtime.profileId ||
-      current.run.workspaceVersionAtStart > current.project.workspaceVersion)) return false;
+  if (!currentRunValid(current.run, current.project)) return false;
   if (v.state === 'DEFINITIVELY_ABORTED') return true;
   if (v.mutation.kind === 'RUN') {
     const run = v.result as RunV2, request = v.mutation.request;

@@ -5,6 +5,33 @@ import * as v from '../../src/shared/validation-v2';
 import { SettingsV2Schema } from '../../src/shared/runtime-v2.schema';
 import { hash, profile, settings, testsOnly } from './fixtures';
 
+test('named client validators preserve HELLO constraints across cold and cached calls', () => {
+  const hello = {protocolVersion: '3.0', messageId: 'first', sessionId: 'training', clientId: 'tab', type: 'HELLO',
+    payload: {token: 'unit-test-token-123', lastServerSeq: 0}};
+  const valid = (value: unknown) => v.validateV2WireShape('ClientMessage', value);
+  assert.equal(valid(hello), true);
+  assert.equal(v.validateV2WireShape('ServerMessage', hello), false);
+  for (const payload of [{...hello.payload, lastServerSeq: '0'}, {...hello.payload, extra: true},
+    {...hello.payload, token: 'short'}, {token: hello.payload.token}]) assert.equal(valid({...hello, payload}), false);
+  assert.equal(valid({...hello, type: 'UNKNOWN'}), false);
+  assert.equal(valid(hello), true);
+});
+
+test('wire validation rejects cyclic, concealed and non-indexed properties without invoking getters', () => {
+  const data = settings();
+  const checks = (value: unknown) => assert.equal(v.validateSettingsV2(value), false);
+  checks(Object.defineProperty(settings(), 'hidden', { value: true }));
+  checks({...data, contextPatterns: Object.assign(['*.java'], { '01': 'not an index' })});
+  checks({...data, contextPatterns: Object.setPrototypeOf(['*.java'], null)});
+  checks({...data, contextPatterns: Array.from({length: 2}, () => data)});
+  const cyclic: unknown[] = [];
+  cyclic.push(cyclic);
+  checks({...data, contextPatterns: cyclic});
+  let invoked = false;
+  checks(Object.defineProperty(data, 'aiConsent', {enumerable: true, get() { invoked = true; return true; }}));
+  assert.equal(invoked, false);
+});
+
 test('strict settings: tests-only and explicit [] disabled; MAIN rejects TESTS; no legacy/mixed coercion',()=>{
   assert.equal(v.validateSettingsV2(settings()),true);
   assert.equal(v.validateSettingsV2({...settings(),runProfiles:[]}),true);

@@ -1,4 +1,9 @@
 /** Small draft2020 schema builders, all objects closed and all collections bounded. */
+/** Validators referencing a named definition need its registry and local refs.
+ * Registering the root union also compiles every unrelated message on first use. */
+export function definitionRegistry({ $schema, $id, $defs }: { $schema: string; $id: string; $defs: object }) {
+  return { $schema, $id, $defs };
+}
 export const string = (maxLength: number, minLength = 1) => ({ type: 'string', minLength, maxLength });
 export const integer = (minimum = 0, maximum = Number.MAX_SAFE_INTEGER) => ({ type: 'integer', minimum, maximum });
 export const enumeration = (...values: (string | number)[]) => ({ enum: values });
