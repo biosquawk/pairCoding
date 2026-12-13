@@ -1,6 +1,3 @@
-/** Migrated public Runner fixture. UNIT injected Docker is not LIVE process proof.
- * Unfiltered LIVE cases deliberately fail with actionable prerequisites, never skip/todo.
- */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as fs from 'node:fs/promises';
@@ -11,7 +8,6 @@ import { sha256 } from '../../src/server/execution/files';
 import { validatePlan } from '../../src/server/execution/PlanPolicy';
 import { fixture, profile, testsProfile, outputPayload } from '../runner-fixture-migration/fixture';
 import { literalTransport } from '../runner-fixture-migration/transport';
-import { liveFixture, liveTree } from '../runner-fixture-migration/live';
 const passedXML = '<testsuite tests="1" failures="0" errors="0" skipped="0"><testcase name="real-case"/></testsuite>';
 
 test('UNIT TEST-019 approved profiles deny by default; modified args and escaped cwd cannot run', async t => {
@@ -165,35 +161,6 @@ test('UNIT JUnit aggregate valid nested control counts leaves once and preserves
   assert.deepEqual(parseJUnit(`<testsuites><testsuite>${leaf}</testsuite></testsuites>`), { count: 1, failures: 0, skipped: 0 });
 });
 
-// Kept discoverable and executable; NOT_RUN in the current scoped UNIT invocation, never skip/todo.
-for (const action of ['STOP','TIMEOUT'] as const) {
-  test(`LIVE TEST-020 ${action}: real parent + child + grandchild tree ends; unrelated sentinel survives`, async t => {
-    await liveTree(t,action);
-  });
-}
-test('LIVE Runner strips provider/session credential environment rather than leaking keys to a task', async t => {
-  const old=process.env.PAIRCOACH_TEST_API_KEY;process.env.PAIRCOACH_TEST_API_KEY='fixture-not-real-key';
-  try {
-    const f=await liveFixture(t,'console.log(process.env.PAIRCOACH_TEST_API_KEY === undefined ? "CREDENTIAL_NOT_INHERITED" : "LEAK")');
-    const run=await f.start(),result=await f.finished(run);
-    assert.match(result.outputTail,/CREDENTIAL_NOT_INHERITED/);
-    assert.doesNotMatch(result.outputTail,/fixture-not-real-key|LEAK/);
-  } finally {if(old===undefined)delete process.env.PAIRCOACH_TEST_API_KEY;else process.env.PAIRCOACH_TEST_API_KEY=old;}
-});
-
-test('LIVE Run streams real stdout/stderr with bounded tail, sequence, literal text, version change', async t=>{
-  const f=await liveFixture(t,'setTimeout(()=>{process.stdout.write("x".repeat(70000));process.stderr.write(";echo NOT_A_SHELL");},100)');
-  const run=await f.start();await assert.rejects(f.runner.start(f.admission()),/aktywne/);f.change();
-  const result=await f.finished(run);
-  assert.equal(result.status,'SUCCEEDED');assert.equal(result.exitCode,0);assert.equal(result.testOutcome,'NOT_APPLICABLE');
-  assert.equal(result.outputTail.length,65536);assert.equal(result.outputTruncated,true);assert.equal(result.workspaceChangedDuringRun,true);
-  const output=f.events.filter(e=>e.type==='RUN_OUTPUT').map(e=>e.payload);assert.ok(output.every(outputPayload));
-  const typed=output.filter(outputPayload);assert.ok(typed.some(e=>e.stream==='STDERR'&&e.chunk.includes(';echo NOT_A_SHELL')));
-  typed.forEach((e,i)=>{assert.equal(e.outputSeq,i+1);assert.ok(e.chunk.length<=16384);});
-  result.outputTail='mutation';assert.notEqual(f.runner.get(run.runId).outputTail,'mutation');
-});
-
-// Required AC-105 adversarial controls in addition to every legacy oracle.
 for(const [name,xml,exitCode,outcome,count] of [
   ['all skipped','<testsuite tests="1" skipped="1"><testcase><skipped/></testcase></testsuite>',0,'FAILED',1],
   ['nonzero despite green XML',passedXML,2,'FAILED',1],

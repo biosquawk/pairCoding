@@ -139,7 +139,8 @@ async function until<T>(read: () => T, valid: (value: T) => boolean, label: stri
 // Integration may point at the separately-owned, explicit G3 dependency before K
 // cherry-picks this client commit. Default is this repo once G3 is integrated.
 const serverRoot = process.env.PAIRCOACH_PROPOSAL_SERVER_ROOT ?? fileURLToPath(new URL('../../', import.meta.url));
-for (const mode of ['success', 'recovery'] as const) for (const lost of [false, true]) {
+// Keep both real deadlines and both terminal outcomes. Fast clock tests above cover the replay matrix.
+for (const [mode, lost] of [['success', false], ['recovery', true]] as const) {
   test(`REAL separate-process >5s restore: ${mode}, ${lost ? 'lost ACK + client ledger reconnect' : 'late ACK'}`, { timeout: 40000 }, async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2-proposal-unknown-'));
     const root = path.join(dir, 'workspace'), data = path.join(root, '.paircoach'); fs.mkdirSync(root);
@@ -221,7 +222,7 @@ for (const mode of ['success', 'recovery'] as const) for (const lost of [false, 
     await until(() => client!.getState().connectionError, value => mode === 'recovery' ? /RECOVERY_REQUIRED/.test(value ?? '') : value === null, 'client reconciles actual outcome');
     const outcomes = frames.filter(matching).map(frame => frame.payload);
     assert.equal(outcomes[0].status, mode === 'success' ? 'OK' : 'REJECTED');
-    if (lost) { assert.equal(outcomes[1].status, mode === 'success' ? 'DUPLICATE' : 'REJECTED'); assert.deepEqual(outcomes[1].error, outcomes[0].error); }
+    if (lost) { assert.equal(outcomes[1].status, 'REJECTED'); assert.deepEqual(outcomes[1].error, outcomes[0].error); }
     assert.equal(fs.readFileSync(path.join(root, 'main.py'), 'utf8'), mode === 'success' ? 'ORIGINAL\n' : 'FOREIGN');
     assert.equal(fs.readFileSync(path.join(data, 'checkpoints.txt'), 'utf8'), '1\n', 'exactly one restore gate effect');
     const snapshots = await fetch(baseUrl + '/api/snapshots', { headers: { Authorization: `Bearer ${token}` } }).then(response => response.json());

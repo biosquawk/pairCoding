@@ -14,12 +14,7 @@ test('standard discovery runs each current test exactly once, with both module f
   const groups=testArguments(selection),mixed=groups.find(g=>g.args.includes('tests/runtime-prepare-cli/public.test.mjs'));
   const scheduled=groups.flatMap(g=>g.args.filter(arg=>arg.startsWith('tests/')));
   assert.deepEqual(scheduled.sort(),[...selection.active].sort(),'all active files scheduled exactly once');
-  for(const file of ['tests/execution/runner.test.ts','tests/integration/g3-public.test.ts']) {
-    const group=groups.find(g=>g.args.includes(file));
-    assert.deepEqual(group.args.filter(arg=>arg.startsWith('tests/')),[file],'physical Docker file has an exclusive lane');
-    assert.equal(group.args.includes('--test-skip-pattern'),false);
-  }
-  for(const file of ['tests/backend-cutover/http-run-recovery.test.ts','tests/backend-cutover/http-run-report.test.ts',
+  for(const file of ['tests/backend-cutover/execution-composition.test.ts','tests/backend-cutover/http-run-recovery.test.ts','tests/backend-cutover/http-run-report.test.ts',
     'tests/executor-short-process-output/output.test.ts']) {
     const group=groups.find(g=>g.args.includes(file));
     assert.equal(group.args.filter(arg=>arg.startsWith('tests/')).length,1,`${file} must run in its own Node test process`);

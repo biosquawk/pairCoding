@@ -343,6 +343,10 @@ Smoke wymaga Chromium z Playwright (`npx playwright install chromium`).
 Odpowiedzi trenera są kontrolowane i nie zużywają tokenów usługi.
 Na WSL operator uruchamia standard przez `~/.local/bin/paircoach-test-full "$PWD"`,
 który przygotowuje prywatny katalog tymczasowy i buduje interfejs.
+Test migracji wymaga ścieżki `PAIRCOACH_IDENTITY_BASELINE` do wersji
+`e9828e34a06222300a5c38ff751e6321bc9e2823` z zainstalowanymi zależnościami.
+Standard sprawdza Run, Stop i raporty z kontrolowanym transportem Dockera.
+Rzeczywiste uruchomienie kodu i testów wymaga sprawdzenia w otwartym projekcie.
 Lista plików jest dostępna przez `npm run test:smoke -- --list` i `npm test -- --list`.
 Sam wybór plików nie uruchamia testów. Przekroczenie celu czasowego
 nie wyłącza testów ani asercji.

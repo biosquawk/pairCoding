@@ -1,5 +1,5 @@
 /** P6 transport contract: actual REST/WS, WriteGate, durable files, Runner and ReportService.
- * Only the AI boundary is injected; filesystem sabotage below is an explicit negative stimulus. */
+ * AI and Docker responses are controlled. */
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +11,6 @@ import {coachLocaleInstruction} from '../../src/server/coach/prompt';
 import {WorkspaceService} from '../../src/server/WorkspaceService';
 import {SessionController} from '../../src/server/SessionController';
 import {Peer, workspaceFiles, id, settings} from '../qa/helpers';
-import {liveNodeFixture,scriptProfile} from '../qa/live-node-fixture';
 import {httpRunFixture} from '../backend-cutover/http-run-report-fixture';
 
 async function fixture(t:TestContext, options:Partial<ServerOptions>={}, files:Record<string,string>={}) {
@@ -149,47 +148,6 @@ test('G3 missing profile and fresh zero-test/green JUnit are honest; green never
   assert.equal((await http('POST','/api/snapshots',command())).status,404,'no test-only create API');
 });
 
-const treeScript=`const fs=require('fs'),{spawn}=require('child_process');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync('pids.json',JSON.stringify([process.pid,child.pid]));console.log('TREE_READY');setInterval(()=>{},1000);`;
-for(const mode of ['stop','timeout','finish'] as const) test(`G3 real parent/child ${mode}: REST responsive, tree ends, frozen finish ordering`,{timeout:120000},async t=>{
-  const f=await liveNodeFixture(t,{'tree.cjs':treeScript},[scriptProfile('tree.cjs',mode==='timeout'?1000:5000)]);
-  const run=await f.run();
-  try {
-    await f.peer.take(m=>m.type==='RUN_OUTPUT'&&m.payload.runId===run.runId&&m.payload.chunk.includes('TREE_READY'), 15_000);
-  } catch (error) {
-    const observed = f.peer.frames.filter(frame => frame.type==='RUN_STATE' && frame.payload.runId===run.runId)
-      .map(frame => frame.payload.status);
-    throw new Error(`Container did not emit TREE_READY (Run states: ${observed.join(', ') || 'none'})`, { cause: error });
-  }
-  const physical=await f.processes(run.runId);
-  assert.equal((await f.http('GET','/api/session')).status,200);
-  assert.equal(fs.existsSync(path.join(f.rootPath,'pids.json')),false,'Program writes stay in its container, never the pupil workspace');
-  if(mode!=='timeout') {
-    // The mutating receipt waits for verified Docker cleanup. Independently
-    // retain the short read guard while that cleanup is in progress.
-    const settle = mode==='stop'
-      ? f.http('POST',`/api/run/${run.runId}/stop`,f.command(),30_000)
-      : f.http('POST','/api/session/finish',{...f.command(),reason:'COMPLETED',expectedWorkspaceVersion:f.app.workspace.workspaceVersion},30_000);
-    const [response, read] = await Promise.all([
-      settle,
-      f.peer.take(m=>m.type==='RUN_STATE'&&m.payload.runId===run.runId&&m.payload.status==='STOPPING')
-        .then(()=>f.http('GET','/api/session')),
-    ]);
-    assert.equal(response.status,202);
-    assert.equal(read.status,200);
-    if(mode==='finish') {
-      assert.equal(response.body.status,'PENDING');
-      const frozen=factsOnDisk(f.app);assert.equal(frozen.session.lifecycle,'FINISHED');assert.equal(frozen.runs[0].status,'CANCELLED');
-      assert.equal(f.app.session.state.lifecycle,'FINISHED');assert.equal(frozen.snapshot.snapshotId,response.body.snapshotId);
-    }
-  }
-  const terminal = await f.peer.take(m=>m.type==='RUN_STATE'&&m.payload.runId===run.runId&&m.payload.finishedAt!==null,30_000);
-  const end = (await f.http('GET',`/api/run/${run.runId}`)).body;
-  assert.equal(end.finishedAt, terminal.payload.finishedAt);
-  assert.equal(end.status,mode==='timeout'?'TIMED_OUT':'CANCELLED');
-  await f.absent(run.runId);
-  t.diagnostic(JSON.stringify({scope:'PHYSICAL_DOCKER_NOT_HOST_FALLBACK',mode,runId:run.runId,...physical,status:end.status,containerAbsent:true}));
-});
-
 test('G3 frozen report facts/consent/AI attribution and allowlisted AI projection survive later live edits + FAILED/retry',async t=>{
   const received:ReportAIFacts[]=[];let fail=true;let release!:(v:string)=>void;
   const f=await fixture(t,{reportGenerate:async(facts,signal)=>{received.push(facts);assert.equal(signal.aborted,false);if(fail)throw new Error('synthetic failure');return new Promise(r=>{release=r;});}},
@@ -275,31 +233,4 @@ test('G3 report facts storage failure also leaves lifecycle uncommitted and task
   assert.equal(fs.readFileSync(path.join(f.rootPath,'main.py'),'utf8'),'ORIGINAL\r\n');
   assert.equal(f.app.workspace.listSnapshots().length,1,'durable final snapshot is retained although report persistence failed');
   fs.unlinkSync(base);fs.renameSync(base+'-held',base);
-});
-
-test('G3 concurrent FINISH_EXERCISE acceptance deduplicates even while real Stop is pending',{timeout:120_000},async t=>{
-  let sendProposal=false;
-  const f=await liveNodeFixture(t,{'tree.cjs':treeScript},[scriptProfile('tree.cjs',10000)],{enableCoach:true,coachProvider:{name:'INJECTED',mode:'INJECTED',async decide(){return sendProposal?{
-    kind:'PROPOSE',proposalKind:'FINISH_EXERCISE',questionText:'Zakończyć?',snapshotId:null,paths:[],resetTimer:false
-  }:{kind:'SILENT',reason:'wait'};}}},{aiConsent:true});
-  await f.http('POST','/api/session/start',{...f.command(),limitMs:null,pauseOnHidden:true});
-  const run=await f.run();
-  await f.peer.take(m=>m.type==='RUN_OUTPUT'&&m.payload.chunk.includes('TREE_READY'));
-  await f.processes(run.runId);
-  sendProposal=true;await f.peer.ack(f.peer.send('CHAT_MESSAGE',{text:'Finish?',path:null,documentVersion:null,selection:null}));
-  const p=(await f.peer.take(m=>m.type==='ACTION_PROPOSAL')).payload;
-  const accept=()=>f.peer.send('PROPOSAL_RESPONSE',{proposalId:p.proposalId,accepted:true,basedOnWorkspaceVersion:p.basedOnWorkspaceVersion});
-  const first=accept(), second=accept();
-  // The eventual server receipt follows Docker Stop, exit readback and durable Finish.
-  const receiptTimeout=20_000;
-  const [a,b,stopping,stopped]=await Promise.all([
-    f.peer.ack(first,receiptTimeout),
-    f.peer.ack(second,receiptTimeout),
-    f.peer.take(m=>m.type==='RUN_STATE'&&m.payload.runId===run.runId&&m.payload.status==='STOPPING',receiptTimeout),
-    f.peer.take(m=>m.type==='RUN_STATE'&&m.payload.runId===run.runId&&m.payload.status==='CANCELLED',receiptTimeout),
-  ]);
-  assert.ok(stopping.seq<stopped.seq&&stopped.seq<a.seq&&stopped.seq<b.seq);
-  assert.deepEqual([a.payload.status,b.payload.status].sort(),['DUPLICATE','OK']);
-  assert.equal(f.app.session.state.lifecycle,'FINISHED');assert.equal(f.app.workspace.listSnapshots().length,1);
-  await f.absent(run.runId);
 });

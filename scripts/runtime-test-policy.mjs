@@ -15,7 +15,5 @@ export const isolatedFiles = new Set([
   'tests/backend-cutover/execution-composition.test.ts',
   'tests/backend-cutover/http-run-recovery.test.ts',
   'tests/backend-cutover/http-run-report.test.ts',
-  'tests/execution/runner.test.ts',
   'tests/executor-short-process-output/output.test.ts',
-  'tests/integration/g3-public.test.ts',
 ]);
