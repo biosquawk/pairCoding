@@ -178,3 +178,40 @@ test('case-aliased ancestor is still PATH_CASE_CONFLICT, never inferred deletion
   assert.throws(() => w.getDocument('nested/child.ts'), code('PATH_CASE_CONFLICT'));
   assert.equal(f.bytes('Nested/child.ts').toString(), 'OLD CHILD');
 });
+
+test('stable siblings share directory listings only for the current scan, without skipping byte changes', async t=>{
+  const files = Object.fromEntries(Array.from({length:120},(_,i)=>['src/example-'+i+'.ts','original']));
+  const f = fixture(t, files), w = f.workspace;
+  quiet(w);
+  const read = fs.readdirSync;
+  const src = f.file('src');
+  let listings=0;
+  t.mock.method(fs,'readdirSync',(...args:Parameters<typeof read>)=>{
+    if (args[0]===src) listings++;
+    return read(...args);
+  });
+  syncBuiltinESMExports();
+  await scan(w);
+  assert.ok(listings > 0 && listings <= 4, 'one stable folder was enumerated '+listings+' times');
+  const previous = listings;
+  const obs = observe(w);
+  fs.writeFileSync(f.file('src/example-119.ts'), 'external');
+  await scan(w);
+  assert.ok(listings > previous && listings-previous <= 4);
+  assert.equal(w.getDocument('src/example-119.ts').content,'external');
+  assert.deepEqual(obs.external.map(e=>e.path),['src/example-119.ts']);
+  assert.deepEqual(obs.errors,[]);
+});
+
+test('a case-only rename between inventory and file reads must not become a deletion',async t=>{
+  const f = fixture(t, {'src/file.ts':'original'}), w=f.workspace;
+  quiet(w);
+  const obs=observe(w);
+  const scanSteps=(w as unknown as {backgroundScanSteps(): Generator<void,void,void>}).backgroundScanSteps();
+  assert.equal(scanSteps.next().done,false);
+  fs.renameSync(f.file('src/file.ts'),f.file('src/intermediate'));
+  fs.renameSync(f.file('src/intermediate'),f.file('src/File.ts'));
+  assert.throws(()=>{for (const _ of scanSteps) { /* finish the same traversal */ }},code('PATH_CASE_CONFLICT'));
+  assert.deepEqual(obs.external,[]);
+  assert.equal(f.bytes('src/File.ts').toString(),'original');
+});

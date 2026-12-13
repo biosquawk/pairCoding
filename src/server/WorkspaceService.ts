@@ -28,6 +28,42 @@ const lf = (value: string) => value.replace(/\r\n?/g, '\n');
 const textSignature = (value: string) => hash(value.replace(/\s/g, ''));
 const isMissing = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
 
+// Scoped to a single read traversal. Authorization, mutation, and recovery
+// always use fresh directory listings. Never reuse file metadata or bytes.
+class ScanNames {
+  private readonly folders = new Map<string, {stamp: string; first: Map<string, string>}>();
+
+  lookup(directory: string, lower: string) {
+    const stat = fs.lstatSync(directory, {bigint: true});
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new AppError(403, 'UNSAFE_PATH', 'Directory changed during traversal.');
+    }
+    const stamp = [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size, stat.mode].join(':');
+    const previous = this.folders.get(directory);
+    if (previous?.stamp === stamp) return previous.first.get(lower);
+    const first = new Map<string, string>();
+    for (const name of fs.readdirSync(directory)) {
+      const key = name.toLowerCase();
+      if (!first.has(key)) first.set(key, name);
+    }
+    this.folders.set(directory, {stamp, first});
+    return first.get(lower);
+  }
+}
+
+function assertComponentName(directory: string, component: string, missing: boolean, names?: ScanNames) {
+  const lower = component.toLowerCase();
+  if (!validPathComponent(component, lower)) {
+    throw new AppError(403, 'UNSAFE_PATH', 'Path is excluded, ambiguous, or a Windows device name.');
+  }
+  if (missing) return;
+  // Windows aliases must not produce independent version records, even in Linux tests.
+  const alias = names ? names.lookup(directory, lower) : fs.readdirSync(directory).find(name => name.toLowerCase() === lower);
+  if (alias !== undefined && alias !== component) {
+    throw new AppError(403, 'PATH_CASE_CONFLICT', 'Use the exact path casing listed by the workspace.');
+  }
+}
+
 function readPinnedBytes(fd: number, expectedSize: number): Buffer {
   // Read one extra byte so the caller can detect growth past the inspected size.
   const buffer = Buffer.alloc(expectedSize + 1);
@@ -180,6 +216,10 @@ export class WorkspaceService extends EventEmitter {
 
   /** All API paths are relative POSIX; use this before *every* filesystem effect. */
   _safePath(relative: string, allowMissing = false): string {
+    return this.checkedPath(relative, allowMissing);
+  }
+
+  private checkedPath(relative: string, allowMissing: boolean, names?: ScanNames): string {
     if (this.closed) throw new AppError(503, 'WORKSPACE_CLOSED', 'Workspace is closed.');
     if (typeof relative !== 'string' || !relative || relative.length > 1024 ||
         /[\\:\x00-\x1f<>"|?*]/.test(relative) || relative.startsWith('/')) {
@@ -190,17 +230,7 @@ export class WorkspaceService extends EventEmitter {
     this.assertWorkspacePathRoot();
     let missing = false;
     for (const [index, component] of parts.entries()) {
-      const lower = component.toLowerCase();
-      if (!validPathComponent(component, lower)) {
-        throw new AppError(403, 'UNSAFE_PATH', 'Path is excluded, ambiguous, or a Windows device name.');
-      }
-      if (!missing) {
-        // Windows aliases must not produce independent version records, even in Linux tests.
-        const alias = fs.readdirSync(current).find(name => name.toLowerCase() === lower);
-        if (alias !== undefined && alias !== component) {
-          throw new AppError(403, 'PATH_CASE_CONFLICT', 'Use the exact path casing listed by the workspace.');
-        }
-      }
+      assertComponentName(current, component, missing, names);
       current = path.join(current, component);
       if (current === this.dataDir || current.startsWith(this.dataDir + path.sep)) {
         throw new AppError(403, 'UNSAFE_PATH', 'Session data is not part of the editable workspace.');
@@ -210,6 +240,9 @@ export class WorkspaceService extends EventEmitter {
         this.assertExistingPathComponent(current, index < parts.length - 1);
       } catch (error) {
         if (!isMissing(error)) throw error;
+        // A rapid case-only rename may share a directory timestamp. Always
+        // confirm absence with a fresh listing before reporting a deletion.
+        if (names) return this._safePath(relative, allowMissing);
         if (!allowMissing) throw new AppError(404, 'FILE_NOT_FOUND', 'Path does not exist.');
         missing = true;
       }
@@ -236,8 +269,8 @@ export class WorkspaceService extends EventEmitter {
       throw new AppError(403, 'UNSAFE_PATH', 'Path escapes or aliases the workspace.');
   }
 
-  private disk(relative: string, format: 'text' | 'raw' = 'text'): DiskFile | null {
-    const absolute = this._safePath(relative, true);
+  private disk(relative: string, format: 'text' | 'raw' = 'text', names?: ScanNames): DiskFile | null {
+    const absolute = this.checkedPath(relative, true, names);
     let stat: fs.BigIntStats;
     try { stat = fs.lstatSync(absolute, { bigint: true }); }
     catch (error) { if (isMissing(error)) return null; throw error; }
@@ -266,6 +299,10 @@ export class WorkspaceService extends EventEmitter {
     const rawHash = hash(raw);
     const fingerprint = stamp + ':' + rawHash;
     if (format === 'raw') return { stamp: fingerprint, raw, rawHash, document: null, error: null };
+    return this.decodeDocument(relative, absolute, raw, rawHash, fingerprint);
+  }
+
+  private decodeDocument(relative: string, absolute: string, raw: Buffer, rawHash: string, fingerprint: string): DiskFile {
     const utf8Bom = raw.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
     let content: string;
     try {
@@ -319,14 +356,14 @@ export class WorkspaceService extends EventEmitter {
 
   private collect(): { files: string[]; dirs: string[] } { return drainSteps(this.collectSteps()); }
 
-  private *collectSteps(): Generator<void, { files: string[]; dirs: string[] }, void> {
+  private *collectSteps(names = new ScanNames()): Generator<void, { files: string[]; dirs: string[] }, void> {
     const files: string[] = [], dirs: string[] = [];
     const self = this;
     function* walk(relative: string): Generator<void, void, void> {
-      const directory = relative ? self._safePath(relative) : self.rootPath;
+      const directory = relative ? self.checkedPath(relative, false, names) : self.rootPath;
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
         const candidate = relative ? `${relative}/${entry.name}` : entry.name;
-        try { self._safePath(candidate); }
+        try { self.checkedPath(candidate, false, names); }
         catch (error) { if (error instanceof AppError && error.status === 403) continue; throw error; }
         if (entry.isSymbolicLink()) continue;
         if (entry.isDirectory()) { dirs.push(candidate); yield* walk(candidate); }
@@ -344,10 +381,11 @@ export class WorkspaceService extends EventEmitter {
   private scan(initial = false): void { drainSteps(this.scanSteps(initial)); }
 
   private *scanSteps(initial = false): Generator<void, void, void> {
-    const { files, dirs } = yield* this.collectSteps();
+    const names = new ScanNames();
+    const { files, dirs } = yield* this.collectSteps(names);
     // Gather first, so a failed scan cannot publish a partially missing tree.
     const found = new Map<string, DiskFile>();
-    for (const file of files) { const disk = this.disk(file); if (disk) found.set(file, disk); yield; }
+    for (const file of files) { const disk = this.disk(file, 'text', names); if (disk) found.set(file, disk); yield; }
     this.directories = dirs;
     for (const [file, disk] of found) this.external(file, disk, initial);
     for (const file of [...this.records.keys()]) if (!found.has(file)) this.external(file, null, initial);
@@ -370,9 +408,10 @@ export class WorkspaceService extends EventEmitter {
    * No root/mutation lock is held across yields, so autosave remains available. */
   private *backgroundScanSteps(): Generator<void, void, void> {
     const previousDirectories = this.directories;
-    const { files, dirs } = yield* this.collectSteps();
+    const names = new ScanNames();
+    const { files, dirs } = yield* this.collectSteps(names);
     for (const file of new Set([...files, ...this.records.keys()])) {
-      this.external(file, this.backgroundDisk(file));
+      this.external(file, this.backgroundDisk(file, names));
       yield;
     }
     // A normal WRITE may refresh directories without changing structure. Keep that
@@ -384,8 +423,8 @@ export class WorkspaceService extends EventEmitter {
   /** A tracked file can disappear through a safe external change of entry type.
    * Only fresh, validated topology proves absence; an unsafe path is NOT a deletion.
    * Keep this observation-only exception out of disk(), API reads and mutations. */
-  private backgroundDisk(relative: string): DiskFile | null {
-    try { return this.disk(relative); }
+  private backgroundDisk(relative: string, names: ScanNames): DiskFile | null {
+    try { return this.disk(relative, 'text', names); }
     catch (error) {
       if (!(error instanceof AppError)) throw error;
       if (error.code === 'NOT_A_FILE') {
