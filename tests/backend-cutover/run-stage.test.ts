@@ -44,6 +44,16 @@ test('RUN durable original QUEUED exists before actual executor create; terminal
   assert.equal(inspected,true);assert.equal(result.result.status,'QUEUED');
   assert.equal(f.execution.runner.get(result.result.runId).status,'RUNNING');
   const staged=f.journal.runAdmissions()[0].stage;
+  for (const change of [
+    (s:typeof staged)=>{s.result.outputTail='late log';},
+    (s:typeof staged)=>{s.result.workspaceChangedDuringRun=true;},
+    (s:typeof staged)=>{Object.assign(s.plan.input.identity,{workspaceVersion:request.expectedWorkspaceVersion+1});},
+    (s:typeof staged)=>{Object.assign(s.plan.input,{sessionId:'foreign'});},
+  ]) {
+    const changed=structuredClone(staged);
+    change(changed);
+    assert.throws(()=>f.mutations.validate(request,changed), /Original RUN admission/);
+  }
   assert.deepEqual(staged.plan,(await f.execution.journal.read(result.result.runId)).plan);
   assert.equal(staged.policy.managedCacheRoot,f.preparedRoot);assert.equal(staged.policy.serviceNetwork,null);
   f.fake.finish();await until(()=>f.execution.runner.get(result.result.runId).status==='SUCCEEDED');

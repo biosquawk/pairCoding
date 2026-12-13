@@ -25,6 +25,12 @@ export class RuntimeStartupArgumentError extends Error {
 const invalid = (): never => { throw new RuntimeStartupArgumentError(); };
 const validPath = (value: unknown): value is string => typeof value === 'string' && value.length > 0 &&
   value.length <= 1024 && !/[\x00-\x1f\x7f]/.test(value);
+function assertDistinctRoots(preparedRuntimeRoots: readonly string[]): void {
+  const key = (root: string) => process.platform === 'win32' ? root.toLowerCase() : root;
+  if (new Set(preparedRuntimeRoots.map(key)).size !== preparedRuntimeRoots.length) invalid();
+  for (const a of preparedRuntimeRoots) for (const b of preparedRuntimeRoots)
+    if (a !== b && key(b).startsWith(key(a).replace(/[\\/]$/, '') + path.sep)) invalid();
+}
 /** Pure argument validation. No path existence/realpath lookup or new environment/config surface. */
 export function parseRuntimeStartupArguments(argv: readonly string[]): RuntimeStartupArguments {
   if (!Array.isArray(argv) || argv.length > 36) invalid();
@@ -44,10 +50,7 @@ export function parseRuntimeStartupArguments(argv: readonly string[]): RuntimeSt
       preparedRuntimeRoots.push(value);
     } else invalid();
   }
-  const key = (root: string) => process.platform === 'win32' ? root.toLowerCase() : root;
-  if (new Set(preparedRuntimeRoots.map(key)).size !== preparedRuntimeRoots.length) invalid();
-  for (const a of preparedRuntimeRoots) for (const b of preparedRuntimeRoots)
-    if (a !== b && key(b).startsWith(key(a).replace(/[\\/]$/, '') + path.sep)) invalid();
+  assertDistinctRoots(preparedRuntimeRoots);
   return Object.freeze({ runtimeConfigPath, preparedRuntimeRoots: Object.freeze(preparedRuntimeRoots),
     ...(languageReceiptPath === undefined ? {} : { languageReceiptPath }) });
 }

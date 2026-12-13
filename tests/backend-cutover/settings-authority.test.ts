@@ -12,8 +12,43 @@ import { SessionController } from '../../src/server/SessionController';
 import { WriteGate } from '../../src/server/WriteGate';
 import { SettingsV2Store, type SettingsTransactionIdentity, type SettingsCheckpoint } from '../../src/server/settings-v2';
 import { GateSettingsAuthority } from '../../src/server/runtime-coordinator/GateSettingsAuthority';
+import { DurableWorkspaceVersions } from '../../src/server/runtime-coordinator/WorkspaceVersions';
+import { canonical } from '../../src/server/runtime-coordinator/storage';
 const sha = (v: string | Buffer) => createHash('sha256').update(v).digest('hex');
 const clientId = 'd6d23782-812d-46b6-83bb-2f2fa3f9ecf1';
+test('durable settings reject ambiguous digest types and conflicting receipt history before publishing a project', t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'workspace-versions-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const stateDir=path.join(root,'versions');
+  const open = () => new DurableWorkspaceVersions(stateDir, 'project', root,
+    {workspaceVersion:1,files:[{path:'app.py',version:1,stamp:'original'}]});
+  const id={sessionId:'session',clientId,requestId:'save',expectedWorkspaceVersion:1,payloadSha256:sha('payload')};
+  const owner=open();
+  try {
+    owner.beginSettings(id);
+    owner.finishSettings(id,{sourceSha256:sha('source'),settingsSha256:sha('settings')});
+  } finally { owner.close(); }
+  const file=path.join(stateDir,'versions.json');
+  const record=fs.readFileSync(file);
+  for (const corrupt of [
+    (s:any)=>s.files.push(s.files[0]),
+    (s:any)=>s.outcomes.push(s.outcomes[0]),
+    (s:any)=>s.pending=id,
+    (s:any)=>s.outcomes[0].outcome.receipt.workspaceVersion++,
+    (s:any)=>s.outcomes[0].outcome.receipt.sourceSha256=[sha('source')],
+    (s:any)=>{s.outcomes[0].identity.payloadSha256=[sha('payload')];s.outcomes[0].outcome={state:'ABORTED'};},
+  ]) {
+    const {body}=JSON.parse(record.toString());
+    corrupt(body);
+    const invalid=canonical({body,sha256:sha(canonical(body))});
+    fs.writeFileSync(file,invalid);
+    assert.throws(()=>open().close(), /Invalid|still pending/);
+    assert.equal(fs.readFileSync(file,'utf8'),invalid);
+  }
+  fs.writeFileSync(file,record);
+  const restored=open();
+  try { assert.equal(restored.outcome(id)?.state,'COMMITTED'); } finally { restored.close(); }
+});
 const settings = { schemaVersion: 2 as const, taskFilePath: 'challenge.md', taskMode: 'IMPLEMENTATION' as const, reviewNotesPath: 'review.md', runProfiles: [], aiConsent: false, contextPatterns: ['**/*.py'] };
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-gate-'));

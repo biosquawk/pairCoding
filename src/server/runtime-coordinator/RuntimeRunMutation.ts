@@ -20,13 +20,16 @@ export class RuntimeRunMutation {
     return { projectId: this.core.workspace.projectId, sessionId: request.sessionId, clientId: request.clientId,
       requestId: request.requestId, kind: 'RUN', payload: structuredClone(request) };
   }
+  private pristineRun(request: RunRequestV2, run: RunV2): boolean {
+    return run.status === 'QUEUED' && run.mode === request.mode && run.configurationGeneration === request.configurationGeneration &&
+      run.workspaceVersionAtStart === request.expectedWorkspaceVersion && run.startedAt === null && run.finishedAt === null &&
+      run.exitCode === null && run.outputTail === '' && !run.outputTruncated && !run.workspaceChangedDuringRun &&
+      run.processProblem === null && run.serviceReadiness === null &&
+      run.testOutcome === (request.mode === 'RUN_TESTS' ? 'UNKNOWN' : 'NOT_APPLICABLE') && run.testCount === null;
+  }
   validate(request: RunRequestV2, stage: RunAdmissionStage): void {
     const { result: run, plan } = stage;
-    if (!validateV2Request('RunRequest',request) || !validateRunV2(run) || run.status !== 'QUEUED' || run.mode !== request.mode ||
-        run.configurationGeneration !== request.configurationGeneration || run.workspaceVersionAtStart !== request.expectedWorkspaceVersion ||
-        run.startedAt !== null || run.finishedAt !== null || run.exitCode !== null || run.outputTail !== '' || run.outputTruncated ||
-        run.workspaceChangedDuringRun || run.processProblem !== null || run.serviceReadiness !== null ||
-        run.testOutcome !== (request.mode === 'RUN_TESTS' ? 'UNKNOWN' : 'NOT_APPLICABLE') || run.testCount !== null ||
+    if (!validateV2Request('RunRequest',request) || !validateRunV2(run) || !this.pristineRun(request,run) ||
         plan.ownership.runId !== run.runId || plan.profile.id !== run.profileId || plan.mode !== request.mode ||
         plan.input.projectId !== this.core.workspace.projectId || plan.input.sessionId !== request.sessionId ||
         plan.input.identity.runId !== run.runId || plan.input.identity.profileId !== run.profileId ||

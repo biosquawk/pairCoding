@@ -31,6 +31,8 @@ export const boundedFiles = [
   'tests/backend-cutover/prepared-runtime.test.ts',
   'tests/backend-cutover/run-stage.test.ts',
   'tests/backend-cutover/runner.test.ts',
+  'tests/backend-cutover/settings-authority.test.ts',
+  'tests/backend-cutover/startup-options.test.ts',
   'tests/backend-cutover/startup-cleanup-errors.test.ts',
   'tests/backend-cutover/workspace-startup.test.ts',
   'tests/coach/adapter.test.ts',

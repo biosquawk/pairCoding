@@ -16,9 +16,10 @@ const MAX_BYTES = 16 * 1024 * 1024, MAX_PATHS = 10000, MAX_OUTCOMES = 10000;
 const copy = <T>(v: T): T => structuredClone(v);
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
 const nonnegative = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0;
+const validDigest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const validIdentity = (i: SettingsTransactionIdentity): boolean => !!i &&
   ['requestId','sessionId','clientId'].every(k => typeof i[k as keyof typeof i] === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(String(i[k as keyof typeof i]))) &&
-  nonnegative(i.expectedWorkspaceVersion) && /^[a-f0-9]{64}$/.test(i.payloadSha256);
+  nonnegative(i.expectedWorkspaceVersion) && validDigest(i.payloadSha256);
 const key = (i: SettingsTransactionIdentity) => canonical([i.sessionId, i.clientId, i.requestId]);
 const fail = (code: string, message: string): never => { throw new AppError(409, code, message); };
 export class DurableWorkspaceVersions {
@@ -35,18 +36,7 @@ export class DurableWorkspaceVersions {
     const priorOwnership = fs.existsSync(leasePath);
     this.lease = new JournalLease(leasePath);
     try {
-      // Unknown/partial publications are retained. No record absence in a nonempty journal is
-      // authority to forget prior versions or settings outcomes.
-      const names = fs.readdirSync(directory);
-      if (names.some(n => n !== 'lease.lock' && n !== 'versions.json')) throw Error('Workspace version recovery required');
-      const bytes = readRecord(this.file, MAX_BYTES, true);
-      // readRecord pins regular/single-link bytes; authority additionally requires private ownership.
-      if (bytes && process.platform !== 'win32') {
-        const stat = fs.lstatSync(this.file);
-        const parent = fs.lstatSync(directory);
-        if ((stat.mode & 0o077) || stat.uid !== process.getuid!() || parent.uid !== process.getuid!())
-          throw Error('Workspace version authority is not privately owned');
-      }
+      const bytes = this.readPrivateState(directory);
       if (bytes) {
         const envelope = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(bytes));
         this.state = envelope.body;
@@ -72,6 +62,21 @@ export class DurableWorkspaceVersions {
         this.freshDeferredBaseline = options.deferDiskReconcile === true;
       }
     } catch (e) { this.lease.close(); throw e; }
+  }
+  private readPrivateState(directory: string): Buffer | null {
+    // Unknown/partial publications are retained. No record absence in a nonempty journal is
+    // authority to forget prior versions or settings outcomes.
+    const names = fs.readdirSync(directory);
+    if (names.some(n => n !== 'lease.lock' && n !== 'versions.json')) throw Error('Workspace version recovery required');
+    const bytes = readRecord(this.file, MAX_BYTES, true);
+    // readRecord pins regular/single-link bytes; authority additionally requires private ownership.
+    if (bytes && process.platform !== 'win32') {
+      const stat = fs.lstatSync(this.file);
+      const parent = fs.lstatSync(directory);
+      if ((stat.mode & 0o077) || stat.uid !== process.getuid!() || parent.uid !== process.getuid!())
+        throw Error('Workspace version authority is not privately owned');
+    }
+    return bytes;
   }
   /** Startup-only actual disk reconciliation AFTER snapshot recovery, under the SAME kernel owner.
    * Pending settings outcomes are preserved; source observation is not a settings outcome proof.
@@ -101,23 +106,30 @@ export class DurableWorkspaceVersions {
     if (!s || s.schemaVersion !== 1 || typeof s.projectId !== 'string' || typeof s.root !== 'string' || !path.isAbsolute(s.root) ||
         !nonnegative(s.workspaceVersion) || !Array.isArray(s.files) || s.files.length > MAX_PATHS || !Array.isArray(s.outcomes) || s.outcomes.length > MAX_OUTCOMES ||
         (s.pending !== null && !validIdentity(s.pending))) throw Error('Invalid durable workspace versions');
-    const paths = new Set<string>(), requests = new Set<string>();
-    for (const f of s.files) {
+    this.validateDocuments(s.files);
+    this.validateSettingsHistory(s);
+  }
+  private validateDocuments(files: VersionSnapshot['files']): void {
+    const paths = new Set<string>();
+    for (const f of files) {
       if (!f || typeof f.path !== 'string' || !f.path || f.path.length > 1024 || paths.has(f.path) || !positive(f.version) ||
           !(f.stamp === null || typeof f.stamp === 'string' && f.stamp.length > 0 && f.stamp.length <= 1024)) throw Error('Invalid durable document version');
       paths.add(f.path);
     }
+  }
+  private validateSettingsHistory(s: State): void {
+    const requests = new Set<string>();
     for (const r of s.outcomes) {
       if (!r || !validIdentity(r.identity) || requests.has(key(r.identity)) || !r.outcome || !['COMMITTED','ABORTED'].includes(r.outcome.state)) throw Error('Invalid settings outcome');
       requests.add(key(r.identity));
-      if (r.outcome.state === 'COMMITTED') {
-        const receipt = r.outcome.receipt;
-        if (!receipt || receipt.status !== 'OK' || !/^[a-f0-9]{64}$/.test(receipt.sourceSha256) || !/^[a-f0-9]{64}$/.test(receipt.settingsSha256) ||
-            receipt.workspaceVersion !== r.identity.expectedWorkspaceVersion + 1 || receipt.workspaceVersion > s.workspaceVersion ||
-            Object.entries(r.identity).some(([k,v]) => receipt[k as keyof typeof receipt] !== v)) throw Error('Invalid committed settings receipt');
-      }
+      if (r.outcome.state === 'COMMITTED') this.validateReceipt(r.outcome.receipt, r.identity, s.workspaceVersion);
     }
     if (s.pending && requests.has(key(s.pending))) throw Error('Final settings operation still pending');
+  }
+  private validateReceipt(receipt: SettingsSaveReceipt, identity: SettingsTransactionIdentity, workspaceVersion: number): void {
+    if (!receipt || receipt.status !== 'OK' || !validDigest(receipt.sourceSha256) || !validDigest(receipt.settingsSha256) ||
+        receipt.workspaceVersion !== identity.expectedWorkspaceVersion + 1 || receipt.workspaceVersion > workspaceVersion ||
+        Object.entries(identity).some(([k,v]) => receipt[k as keyof typeof receipt] !== v)) throw Error('Invalid committed settings receipt');
   }
   private encoded(s: State): Buffer {
     const bytes = Buffer.from(canonical({ body: s, sha256: sha256(canonical(s)) }));
