@@ -55,15 +55,16 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
     entries.every(doc => doc && typeof doc.path === 'string' && doc.path.length <= 1024 &&
       validNumber(doc.version) && typeof doc.content === 'string') &&
     entries.reduce((bytes, doc) => bytes + Buffer.byteLength(doc.content), 0) <= 262144;
+  const fingerprints = [c.projectFingerprint, c.sprintFingerprint, c.snapshotFingerprint,
+    c.inventoryFingerprint, c.numberedSourceFingerprint, c.contextScopeFingerprint];
+  const optionalCounters = [c.lastUsedAtMs, c.freshTurnsRemaining];
   return typeof c.id === 'string' && /^[a-f0-9-]{36}$/i.test(c.id) && validNumber(c.turns) &&
     validNumber(c.inputTokens) && (c.runId === null || typeof c.runId === 'string') &&
     (c.runSummaryOnly === undefined || c.runSummaryOnly === true && c.runId !== null) && documents(c.sent) && documents(c.observed) &&
     (c.model === undefined || isModelId(c.model)) &&
-    (c.lastUsedAtMs === undefined || validNumber(c.lastUsedAtMs)) &&
-    (c.freshTurnsRemaining === undefined || validNumber(c.freshTurnsRemaining) && c.freshTurnsRemaining <= freshTurnsAfterCacheMiss) &&
-    validFingerprint(c.projectFingerprint) && validFingerprint(c.sprintFingerprint) && validFingerprint(c.snapshotFingerprint) &&
-    validFingerprint(c.inventoryFingerprint) &&
-    validFingerprint(c.numberedSourceFingerprint) && validFingerprint(c.contextScopeFingerprint);
+    optionalCounters.every(value => value === undefined || validNumber(value)) &&
+    (c.freshTurnsRemaining ?? 0) <= freshTurnsAfterCacheMiss &&
+    fingerprints.every(validFingerprint);
 }
 
 function documentDiff(before: string, after: string) {
@@ -298,6 +299,18 @@ function runProjection(run: CoachContext['lastRun'], workspaceVersion: number, i
   };
 }
 
+function exerciseRunFacts(context: Readonly<CoachContext>, requestText: string, previous?: ExerciseContext) {
+  const mentionsTests = /\b(?:tests?|test(?:u|y|ów|em|ami)|junit|pytest|asercj\w*)\b/iu.test(requestText);
+  const includeDiagnostics = context.editorRequest?.intent !== 'COMMENT' || mentionsTests ||
+    /\b(?:run|output|error|fail\w*|log|uruchomi\w*)\b|błąd|wyjątek/iu.test(requestText);
+  const run = context.lastRun;
+  const failed = includeDiagnostics && !!run && (run.status !== 'SUCCEEDED' || run.testOutcome === 'FAILED');
+  return {
+    projection: runProjection(run, context.workspaceVersion, includeDiagnostics, previous),
+    needsTest: mentionsTests || failed,
+  };
+}
+
 function recentCoachEdits(context: Readonly<CoachContext>, observed: Map<string, Document>) {
   if (context.trigger?.reason !== 'CHAT') return;
   const entries = context.previousInterventions.flatMap(({ path, edit }) => {
@@ -342,13 +355,8 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const request = context.editorRequest ?? (message ? { text: message.text } : undefined);
   const requestText = request?.text ?? '';
   const recentChat = previous ? [] : context.messages.filter(entry => entry.messageId !== message?.messageId).slice(-4);
-  const mentionsTests = /\b(?:tests?|test(?:u|y|ów|em|ami)|junit|pytest|asercj\w*)\b/iu.test(requestText);
-  const includeRunDiagnostics = context.editorRequest?.intent !== 'COMMENT' || mentionsTests ||
-    /\b(?:run|output|error|fail\w*|log|uruchomi\w*)\b|błąd|wyjątek/iu.test(requestText);
-  const run = context.lastRun;
-  const lastRun = runProjection(run, context.workspaceVersion, includeRunDiagnostics, previous);
-  const failedRun = includeRunDiagnostics && !!run && (run.status !== 'SUCCEEDED' || run.testOutcome === 'FAILED');
-  const targets = selectDocuments(context, observed, active, mentionsTests || failedRun, requestText);
+  const { projection: lastRun, needsTest } = exerciseRunFacts(context, requestText, previous);
+  const targets = selectDocuments(context, observed, active, needsTest, requestText);
   const numbered = activeSourceView(context, active, previous);
   const representedPath = numbered?.complete ? active?.path : undefined;
   const memory = projectMemory(context.durableProject, previous);
@@ -370,7 +378,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     fileHistory: historyProjection(context.fileHistory, active),
     recentCoachEdits: recentCoachEdits(context, observed),
     sprint: sprint.snapshot,
-    evidence: exerciseEvidence(context, context.editorRequest ? undefined : message, recentChat, run),
+    evidence: exerciseEvidence(context, context.editorRequest ? undefined : message, recentChat, context.lastRun),
     // Keep every server-side index. The model picks a snapshot, and the decision
     // parser resolves its full authoritative path list after selection.
     snapshots: snapshots.snapshot?.map(({label,pathCount,paths}) => ({label,pathCount,paths})),
