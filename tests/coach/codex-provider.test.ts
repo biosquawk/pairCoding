@@ -200,9 +200,9 @@ test('a saved exercise resumes without resending project memory, numbered source
   const provider = () => new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000,
     undefined, undefined, scope => project.nativeSession(scope));
   const backup = { snapshotId: 'snapshot-1', label: 'Before changes', workspaceVersion: 1, paths: ['main.py'] };
-  const ask = () => provider().decide({ ...context, durableProject: project.coachContext(),
+  const ask = (overrides: Partial<CoachContext> = {}) => provider().decide({ ...context, durableProject: project.coachContext(),
     allowedProposalKinds: ['RESTORE_SNAPSHOT'], availableSnapshots: [backup],
-    trigger: { reason: 'CHAT', messageId: 'student-1' } }, new AbortController().signal);
+    trigger: { reason: 'CHAT', messageId: 'student-1' }, ...overrides }, new AbortController().signal);
   await ask();
   const initial = await f.read();
   assert.equal(initial.argv.includes('resume'), false);
@@ -253,6 +253,23 @@ test('a saved exercise resumes without resending project memory, numbered source
   assert.deepEqual(JSON.parse(legacy.input).activeFileLines, JSON.parse(initial.input).activeFileLines);
   assert.deepEqual(JSON.parse(legacy.input).snapshots, JSON.parse(initial.input).snapshots);
   assert.equal(Object.hasOwn(JSON.parse(legacy.input), 'activeFileLinesUnchanged'), false);
+
+  const lastRun: NonNullable<CoachContext['lastRun']> = {
+    runId: 'failed-suite', mode: 'RUN_TESTS', status: 'FAILED', exitCode: 1, workspaceVersionAtStart: 4,
+    workspaceChangedDuringRun: false, testOutcome: 'FAILED', testCount: 1, startedAt: null,
+    finishedAt: '2026-12-12T20:53:13.000Z', outputTail: 'Expected 2 but received 3',
+  };
+  await ask({ lastRun, modelTier: 'luna', trigger: { reason: 'EDITOR_REQUEST', messageId: null },
+    editorRequest: { intent: 'COMMENT', path: 'main.py', line: 1, documentVersion: 2, text: 'Dodaj komentarz.' } });
+  assert.equal(JSON.parse((await f.read()).input).lastRun.outputTail, undefined);
+  assert.equal(project.snapshot().exerciseThread?.checkpoint.runSummaryOnly, true);
+  project.close();
+  project = DurableProjectStore.open(file);
+  await ask({ lastRun, modelTier: 'luna' });
+  const detail = await f.read();
+  assert.ok(detail.argv.includes('resume'));
+  assert.equal(JSON.parse(detail.input).lastRun.outputTail, lastRun.outputTail);
+  assert.equal(project.snapshot().exerciseThread?.checkpoint.runSummaryOnly, undefined);
 });
 
 test('a measured resume with no cached tokens prefers fresh turns across a project reopen and then tries again', async t => {

@@ -184,7 +184,8 @@ export class CodexCoachProvider implements CoachProvider {
     if (!saved || saved.model !== model || saved.contextScopeFingerprint !== contextScopeFingerprint) return;
     return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens,
       lastUsedAtMs: saved.lastUsedAtMs, freshTurnsRemaining: saved.freshTurnsRemaining,
-      context: { runId: saved.runId, projectFingerprint: saved.projectFingerprint, sprintFingerprint: saved.sprintFingerprint,
+      context: { runId: saved.runId, runSummaryOnly: saved.runSummaryOnly,
+        projectFingerprint: saved.projectFingerprint, sprintFingerprint: saved.sprintFingerprint,
         snapshotFingerprint: saved.snapshotFingerprint, inventoryFingerprint: saved.inventoryFingerprint,
         numberedSourceFingerprint: saved.numberedSourceFingerprint, contextScopeFingerprint: saved.contextScopeFingerprint,
         sent: new Map(saved.sent.map(document => [document.path, document])),
@@ -209,6 +210,7 @@ export class CodexCoachProvider implements CoachProvider {
     this.exerciseThread = thread;
     if (thread.id) native?.checkpointExercise?.({ id: thread.id, model: thread.model, turns: thread.turns, inputTokens: thread.inputTokens,
       lastUsedAtMs: thread.lastUsedAtMs, runId: state.runId,
+      ...(state.runSummaryOnly && { runSummaryOnly: state.runSummaryOnly }),
       ...(state.projectFingerprint !== undefined && { projectFingerprint: state.projectFingerprint }),
       ...(state.sprintFingerprint !== undefined && { sprintFingerprint: state.sprintFingerprint }),
       ...(state.snapshotFingerprint !== undefined && { snapshotFingerprint: state.snapshotFingerprint }),

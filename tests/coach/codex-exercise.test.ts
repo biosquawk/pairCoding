@@ -481,21 +481,32 @@ test('a fresh Codex thread clips inherited chat without clipping the current req
   assert.equal(messages[1].text, past);
 });
 
-test('a simple comment omits unrelated failed-run history until a turn asks for it', () => {
+test('a simple comment replaces an old pass with the latest failure without resending unrelated output', () => {
   const editorRequest = { intent: 'COMMENT' as const, path: 'main.py', line: 1, documentVersion: 1,
     text: 'Add a short comment describing the return value' };
-  const exercise = { ...context, lastRun: failed, allowedEvidenceIds: ['question', failed.runId] };
-  const comment = exerciseTurn({ ...exercise, editorRequest });
-  assert.equal(comment.input.lastRun, undefined);
-  assert.equal(comment.state.runId, null);
+  const completed = { ...failed, finishedAt: '2026-12-12T20:53:13.000Z' };
+  const exercise = { ...context, lastRun: completed, allowedEvidenceIds: ['question', completed.runId] };
+  const passed = exerciseTurn({ ...context, lastRun: { ...completed, runId: 'old-pass',
+    status: 'SUCCEEDED', testOutcome: 'PASSED', exitCode: 0 } });
+  const comment = exerciseTurn({ ...exercise, editorRequest }, passed.state);
+  assert.deepEqual(comment.input.lastRun, projectRunFacts(completed));
+  assert.equal(comment.input.lastRunMatchesWorkspace, true);
   assert.equal(comment.state.sent.has('tests/test_main.py'), false);
-  assert.deepEqual(comment.input.evidence, []);
+  assert.deepEqual(comment.input.evidence, [{ index: 1, source: 'lastRun' }]);
+
+  const repeated = exerciseTurn({ ...exercise, editorRequest, workspaceVersion: 2 }, comment.state);
+  assert.equal(repeated.input.lastRun, undefined);
+  assert.equal(repeated.input.lastRunMatchesWorkspace, false);
 
   const asksAboutTests = { ...editorRequest, text: 'Dodaj komentarz wyjaśniający wynik testu' };
-  const followup = exerciseTurn({ ...exercise, editorRequest: asksAboutTests }, comment.state);
-  assert.equal(followup.input.lastRun?.runId, failed.runId);
+  const followup = exerciseTurn({ ...exercise, editorRequest: asksAboutTests }, repeated.state);
+  assert.match(followup.input.lastRun?.outputTail ?? '', /expected 2 got 3/);
   assert.equal(followup.state.sent.has('tests/test_main.py'), true);
   assert.deepEqual(followup.input.evidence, [{ index: 1, source: 'lastRun' }]);
+
+  const chat = { ...exercise, trigger: { reason: 'CHAT', messageId: null } };
+  assert.match(exerciseTurn(chat, comment.state).input.lastRun?.outputTail ?? '', /expected 2 got 3/);
+  assert.equal(exerciseTurn(chat, followup.state).input.lastRun, undefined);
 });
 
 test('a large selection already available in the active source is sent once', () => {

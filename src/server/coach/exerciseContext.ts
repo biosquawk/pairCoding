@@ -3,7 +3,7 @@ import { viewOffsets } from '../EditorView';
 import type { CoachContext } from './context';
 import { CONTEXT_DOCUMENT_BYTES, isCoachWriteAllowed, redactSecrets } from './context';
 import { isModelId } from './codexConfig';
-import { projectCoachRunFacts } from './runFacts';
+import { projectCoachRunFacts, projectRunFacts } from './runFacts';
 import { projectSprintContext } from '../sprint/sprintFacts';
 
 type Document = CoachContext['documents'][number];
@@ -17,6 +17,7 @@ export interface ExerciseContext {
   sent: Map<string, Document>;
   observed: Map<string, Document>;
   runId: string | null;
+  runSummaryOnly?: true;
   projectFingerprint?: string;
   sprintFingerprint?: string;
   snapshotFingerprint?: string;
@@ -34,6 +35,7 @@ export interface ExerciseCheckpoint {
   sent: Document[];
   observed: Document[];
   runId: string | null;
+  runSummaryOnly?: true;
   projectFingerprint?: string;
   sprintFingerprint?: string;
   snapshotFingerprint?: string;
@@ -54,7 +56,8 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
       validNumber(doc.version) && typeof doc.content === 'string') &&
     entries.reduce((bytes, doc) => bytes + Buffer.byteLength(doc.content), 0) <= 262144;
   return typeof c.id === 'string' && /^[a-f0-9-]{36}$/i.test(c.id) && validNumber(c.turns) &&
-    validNumber(c.inputTokens) && (c.runId === null || typeof c.runId === 'string') && documents(c.sent) && documents(c.observed) &&
+    validNumber(c.inputTokens) && (c.runId === null || typeof c.runId === 'string') &&
+    (c.runSummaryOnly === undefined || c.runSummaryOnly === true && c.runId !== null) && documents(c.sent) && documents(c.observed) &&
     (c.model === undefined || isModelId(c.model)) &&
     (c.lastUsedAtMs === undefined || validNumber(c.lastUsedAtMs)) &&
     (c.freshTurnsRemaining === undefined || validNumber(c.freshTurnsRemaining) && c.freshTurnsRemaining <= freshTurnsAfterCacheMiss) &&
@@ -256,13 +259,28 @@ function documentChanges(targets: Map<string, Document>, sent: Map<string, Docum
   return changes;
 }
 
-function runProjection(run: CoachContext['lastRun'], workspaceVersion: number, previousRunId?: string | null):
-    { lastRun?: CoachContext['lastRun']; lastRunMatchesWorkspace?: boolean } {
-  if (!run) return { lastRun: previousRunId ? null : undefined };
+function runProjection(run: CoachContext['lastRun'], workspaceVersion: number, includeDiagnostics: boolean,
+    previous?: ExerciseContext): {
+      input: { lastRun?: CoachContext['lastRun']; lastRunMatchesWorkspace?: boolean };
+      state: Pick<ExerciseContext, 'runId' | 'runSummaryOnly'>;
+    } {
+  if (!run) return {
+    input: { lastRun: previous?.runId ? null : undefined },
+    state: { runId: null },
+  };
+  const alreadySent = run.runId === previous?.runId;
+  const hasDetails = alreadySent && !previous?.runSummaryOnly;
+  const shouldSend = !alreadySent || includeDiagnostics && !hasDetails;
   return {
-    lastRun: run.runId === previousRunId ? undefined : projectCoachRunFacts(run, redactSecrets),
-    lastRunMatchesWorkspace: run.finishedAt !== null && !run.workspaceChangedDuringRun &&
-      run.workspaceVersionAtStart === workspaceVersion,
+    input: {
+      lastRun: shouldSend ? (includeDiagnostics ? projectCoachRunFacts(run, redactSecrets) : projectRunFacts(run)) : undefined,
+      lastRunMatchesWorkspace: run.finishedAt !== null && !run.workspaceChangedDuringRun &&
+        run.workspaceVersionAtStart === workspaceVersion,
+    },
+    state: {
+      runId: run.runId,
+      runSummaryOnly: !includeDiagnostics && !hasDetails && (run.outputTail || run.processProblem) ? true : undefined,
+    },
   };
 }
 
@@ -311,10 +329,11 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const requestText = request?.text ?? '';
   const recentChat = previous ? [] : context.messages.filter(entry => entry.messageId !== message?.messageId).slice(-4);
   const mentionsTests = /\b(?:tests?|test(?:u|y|ów|em|ami)|junit|pytest|asercj\w*)\b/iu.test(requestText);
-  const includeRun = context.editorRequest?.intent !== 'COMMENT' || mentionsTests ||
+  const includeRunDiagnostics = context.editorRequest?.intent !== 'COMMENT' || mentionsTests ||
     /\b(?:run|output|error|fail\w*|log|uruchomi\w*)\b|błąd|wyjątek/iu.test(requestText);
-  const run = includeRun ? context.lastRun : null;
-  const failedRun = !!run && (run.status !== 'SUCCEEDED' || run.testOutcome === 'FAILED');
+  const run = context.lastRun;
+  const lastRun = runProjection(run, context.workspaceVersion, includeRunDiagnostics, previous);
+  const failedRun = includeRunDiagnostics && !!run && (run.status !== 'SUCCEEDED' || run.testOutcome === 'FAILED');
   const targets = selectDocuments(context, observed, active, mentionsTests || failedRun, requestText);
   const numbered = activeSourceView(context, active, previous);
   const representedPath = numbered?.complete ? active?.path : undefined;
@@ -333,7 +352,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     activeFileLines: numbered?.lines,
     activeFileLinesUnchanged: numbered?.unchanged,
     view: editorView(context.view, active),
-    ...(includeRun && runProjection(run, context.workspaceVersion, previous?.runId)),
+    ...lastRun.input,
     fileHistory: historyProjection(context.fileHistory, active),
     recentCoachEdits: recentCoachEdits(context, observed),
     sprint: sprint.snapshot,
@@ -342,8 +361,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     // parser resolves its full authoritative path list after selection.
     snapshots: snapshots.snapshot?.map(({label,pathCount,paths}) => ({label,pathCount,paths})),
   };
-  const runId = includeRun ? run?.runId ?? null : previous?.runId ?? null;
-  const state = { observed, runId, projectFingerprint: memory.fingerprint, sprintFingerprint: sprint.fingerprint,
+  const state = { observed, ...lastRun.state, projectFingerprint: memory.fingerprint, sprintFingerprint: sprint.fingerprint,
     snapshotFingerprint: snapshots.fingerprint, inventoryFingerprint,
     numberedSourceFingerprint: numbered?.fingerprint, contextScopeFingerprint: context.contextScopeFingerprint };
   if (previous) {
