@@ -37,6 +37,50 @@ const uuid = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{8}
 const fail = (code: string, message: string): never => {throw new TransportError(409, code, message);};
 const copy = <T>(v: T): T => structuredClone(v);
 
+function projectDirectory(directory: string, name: string) {
+  if (typeof directory !== 'string' || !path.isAbsolute(directory) || directory.length > 4096 || /[\x00-\x1f]/.test(directory))
+    fail('INVALID_PROJECT_PATH', 'Choose an absolute existing project directory.');
+  const root = path.resolve(directory); canonicalDirectory(root);
+  if(root.split(path.sep).some(p=>/^\.pair(?:coding|coach)$/i.test(p)))fail('PROTECTED_PROJECT_PATH','Project metadata is not a project location.');
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 100 || /[\x00-\x1f<>:"/\\|?*]/.test(name) || /[. ]$/.test(name))
+    fail('INVALID_PROJECT_NAME', 'Choose a project name of 1–100 characters without path separators.');
+  return root;
+}
+
+function validList<T>(entries: T[], max: number, valid: (entry:T) => boolean): boolean {
+  return Array.isArray(entries) && entries.length <= max && entries.every(valid);
+}
+
+function validNativeSessions(sessions: State['nativeSessions']) {
+  return !!sessions && typeof sessions === 'object' && !Array.isArray(sessions) &&
+    Object.keys(sessions).length <= 50 && Object.values(sessions).every(uuid);
+}
+
+function validProjectHistory(s: State) {
+  return validList(s.chat, 10000, m => !!m && ['STUDENT','COACH','SYSTEM'].includes(m.author) &&
+      typeof m.messageId === 'string' && typeof m.text === 'string' && fitsChatText(m.text,CHAT_ENTRY_MAX_CHARACTERS) &&
+      Number.isFinite(Date.parse(m.createdAt)) && (m.locale === undefined || isLocale(m.locale))) &&
+    validList(s.rules, 200, r => !!r && typeof r.text === 'string' && r.text.length <= 2000 && typeof r.sourceMessageId === 'string') &&
+    validList(s.notes, 100, n => typeof n === 'string' && n.length <= 2000) &&
+    validList(s.transitions, 1000, t => !!t && typeof t.path === 'string' && path.isAbsolute(t.path) && Number.isFinite(Date.parse(t.at))) &&
+    validList(s.observations, 1000, o => !!o && typeof o.kind === 'string' && Number.isFinite(Date.parse(o.at)));
+}
+
+function validSavedTimer(timer: Session['timer']) {
+  return !!timer && Number.isSafeInteger(timer.elapsedMs) && timer.elapsedMs >= 0 &&
+    (timer.limitMs === null || Number.isSafeInteger(timer.limitMs) && timer.limitMs >= 1000 && timer.limitMs <= 86400000) &&
+    typeof timer.pauseOnHidden === 'boolean' && typeof timer.manualPaused === 'boolean';
+}
+
+function validateSavedSession(saved: SavedTrainingSession | null) {
+  if (saved && (!['READY','RUNNING','FINISHED'].includes(saved.lifecycle) || !validSavedTimer(saved.timer) ||
+    !(saved.activeFilePath === null || typeof saved.activeFilePath === 'string') ||
+    saved.tokenMeasurementId !== undefined && !uuid(saved.tokenMeasurementId))) fail('PROJECT_SESSION_INVALID', 'Invalid saved timer/session.');
+  if (saved?.lastCoachRun !== undefined && (!saved.tokenMeasurementId || !validateRunV2(saved.lastCoachRun) ||
+    !saved.lastCoachRun.finishedAt || saved.lastCoachRun.outputTail.length > 5000))
+    fail('PROJECT_SESSION_INVALID', 'Invalid saved coach run.');
+}
+
 function saveProgress(session: Session, previous: SavedTrainingSession | null, tokenMeasurementId?: string, lastCoachRun?: RunV2): SavedTrainingSession {
   const savedRun = lastCoachRun ?? (tokenMeasurementId && previous?.tokenMeasurementId === tokenMeasurementId ? previous.lastCoachRun : undefined);
   return { lifecycle: session.lifecycle, timer: copy(session.timer), activeFilePath: session.activeFilePath,
@@ -81,12 +125,7 @@ export class DurableProjectStore {
     } catch (error) {this.lease.close(); throw error;}
   }
   static create(directory: string, name: string, locale: Locale = 'pl'): DurableProjectStore {
-    if (typeof directory !== 'string' || !path.isAbsolute(directory) || directory.length > 4096 || /[\x00-\x1f]/.test(directory))
-      fail('INVALID_PROJECT_PATH', 'Choose an absolute existing project directory.');
-    const root = path.resolve(directory); canonicalDirectory(root);
-    if(root.split(path.sep).some(p=>/^\.pair(?:coding|coach)$/i.test(p)))fail('PROTECTED_PROJECT_PATH','Project metadata is not a project location.');
-    if (typeof name !== 'string' || !name.trim() || name.trim().length > 100 || /[\x00-\x1f<>:"/\\|?*]/.test(name) || /[. ]$/.test(name))
-      fail('INVALID_PROJECT_NAME', 'Choose a project name of 1–100 characters without path separators.');
+    const root = projectDirectory(directory, name);
     // One project per directory: the fixed desk must never bind to a second manifest.
     if (fs.existsSync(path.join(root, '.pairCoding'))) fail('PROJECT_EXISTS', 'This directory already has .pairCoding; open its existing project instead.');
     const projectFile = path.join(root, name.trim() + '.paircoding.json');
@@ -110,27 +149,12 @@ export class DurableProjectStore {
   private validate(s: State) {
     if (!s || s.schemaVersion !== 1 || s.projectId !== this.manifest.id || !isLocale(s.locale) || !validProjectWorkspace(s.workspace) ||
       !(s.exercisePath === null || typeof s.exercisePath === 'string' && path.isAbsolute(s.exercisePath)) ||
-      !Array.isArray(s.chat) || s.chat.length > 10000 || s.chat.some(m => !m || !['STUDENT','COACH','SYSTEM'].includes(m.author) ||
-        typeof m.messageId !== 'string' || typeof m.text !== 'string' || !fitsChatText(m.text,CHAT_ENTRY_MAX_CHARACTERS) ||
-        !Number.isFinite(Date.parse(m.createdAt)) || (m.locale !== undefined && !isLocale(m.locale))) ||
-      !Array.isArray(s.rules) || s.rules.length > 200 || s.rules.some(r => !r || typeof r.text !== 'string' || r.text.length > 2000 || typeof r.sourceMessageId !== 'string') ||
-      !Array.isArray(s.notes) || s.notes.length > 100 || s.notes.some(n => typeof n !== 'string' || n.length > 2000) ||
-      !Array.isArray(s.transitions) || s.transitions.length > 1000 || s.transitions.some(t => !t || typeof t.path !== 'string' || !path.isAbsolute(t.path) || !Number.isFinite(Date.parse(t.at))) ||
-      !Array.isArray(s.observations) || s.observations.length > 1000 || s.observations.some(o => !o || typeof o.kind !== 'string' || !Number.isFinite(Date.parse(o.at))) ||
-      !s.nativeSessions || typeof s.nativeSessions !== 'object' || Array.isArray(s.nativeSessions) || Object.keys(s.nativeSessions).length > 50 || Object.values(s.nativeSessions).some(v => !uuid(v)))
+      !validProjectHistory(s) || !validNativeSessions(s.nativeSessions))
       fail('PROJECT_STATE_INVALID', 'Invalid project state; preserve state.json and repair it before opening.');
     if (s.exerciseThread !== undefined && (!s.exerciseThread || typeof s.exerciseThread.scope !== 'string' ||
       !validExerciseCheckpoint(s.exerciseThread.checkpoint))) fail('PROJECT_SESSION_INVALID','Invalid saved coach thread.');
     if(s.sprint!==undefined && !validSprint(s.sprint))fail('PROJECT_SPRINT_INVALID','Invalid saved sprint; preserve state.json.');
-    const saved = s.session;
-    if (saved && (!['READY','RUNNING','FINISHED'].includes(saved.lifecycle) || !saved.timer || !Number.isSafeInteger(saved.timer.elapsedMs) || saved.timer.elapsedMs < 0 ||
-      !(saved.timer.limitMs === null || Number.isSafeInteger(saved.timer.limitMs) && saved.timer.limitMs >= 1000 && saved.timer.limitMs <= 86400000) ||
-      typeof saved.timer.pauseOnHidden !== 'boolean' || typeof saved.timer.manualPaused !== 'boolean' ||
-      !(saved.activeFilePath === null || typeof saved.activeFilePath === 'string') ||
-      saved.tokenMeasurementId !== undefined && !uuid(saved.tokenMeasurementId))) fail('PROJECT_SESSION_INVALID', 'Invalid saved timer/session.');
-    if (saved?.lastCoachRun !== undefined && (!saved.tokenMeasurementId || !validateRunV2(saved.lastCoachRun) ||
-      !saved.lastCoachRun.finishedAt || saved.lastCoachRun.outputTail.length > 5000))
-      fail('PROJECT_SESSION_INVALID', 'Invalid saved coach run.');
+    validateSavedSession(s.session);
   }
   private encode(s: State): Buffer {
     const bytes = Buffer.from(JSON.stringify(s, null, 2) + '\n');
@@ -240,8 +264,13 @@ export class DurableProjectStore {
         else if (!previous.equals(bytes)) replaceRecord(resumeFile, bytes);
       },
       remember: (note: string) => this.remember(note),
-      restoreExercise: () => this.state.exercisePath === exerciseAtAdmission && exerciseAtAdmission &&
-        this.state.exerciseThread?.scope === key ? copy(this.state.exerciseThread.checkpoint) : undefined,
+      restoreExercise: () => {
+        if (!exerciseAtAdmission || this.state.exercisePath !== exerciseAtAdmission) return;
+        const saved = this.state.exerciseThread;
+        // A crash can leave a new checkpoint before the CLI session ID is confirmed.
+        if (saved?.scope !== key || saved.checkpoint.id !== this.state.nativeSessions[key]) return;
+        return copy(saved.checkpoint);
+      },
       checkpointExercise: (checkpoint: ExerciseCheckpoint) => {
         if (exerciseAtAdmission) this.update(state => {
           if (state.exercisePath === exerciseAtAdmission) state.exerciseThread = { scope: key, checkpoint };

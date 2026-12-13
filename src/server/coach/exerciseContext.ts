@@ -78,12 +78,16 @@ function validCheckpointUsage(c: ExerciseCheckpoint): boolean {
     (c.freshTurnsRemaining ?? 0) <= freshTurnsAfterCacheMiss;
 }
 
+function validCheckpointRun({runId, runSummaryOnly}: ExerciseCheckpoint) {
+  if (runId === null) return runSummaryOnly === undefined;
+  return typeof runId === 'string' && (runSummaryOnly === undefined || runSummaryOnly === true);
+}
+
 export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckpoint {
   if (!value || typeof value !== 'object') return false;
   const c = value as ExerciseCheckpoint;
   return typeof c.id === 'string' && /^[a-f0-9-]{36}$/i.test(c.id) &&
-    (c.runId === null || typeof c.runId === 'string') &&
-    (c.runSummaryOnly === undefined || c.runSummaryOnly === true && c.runId !== null) &&
+    validCheckpointRun(c) &&
     (c.model === undefined || isModelId(c.model)) && validCheckpointUsage(c) &&
     validCheckpointDocuments(c.sent) && validCheckpointDocuments(c.observed) && validCheckpointFingerprints(c);
 }

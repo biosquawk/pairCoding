@@ -104,6 +104,63 @@ test('a resumed native session replaces resume instructions only when they chang
   assert.equal(written.sessions[0].threadId, id);
 });
 
+test('a project reopens without replaying a checkpoint not confirmed by its own native session', t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'coach-checkpoint-'));
+  const project=DurableProjectStore.create(root,'Training');
+  t.after(()=>{project.close();fs.rmSync(root,{recursive:true,force:true});});
+  project.recordExercise(root);
+  const scope='default:exercise:latest';
+  const native=project.nativeSession(scope);
+  const checkpoint={id:randomUUID(),model:'gpt-6-luna',turns:1,inputTokens:7700,lastInputTokens:7700,
+    lastUsedAtMs:Date.now(),sent:[],observed:[],runId:null};
+  // A crash between writing a checkpoint and recording the completed native turn.
+  native.checkpointExercise(checkpoint);
+  project.nativeSession('other:exercise:latest').started(checkpoint.id,true);
+  native.started(randomUUID(),true);
+  project.close();
+  const reopened=DurableProjectStore.open(project.projectFile);
+  try {
+    const restored=reopened.nativeSession(scope);
+    assert.equal(restored.restoreExercise(),undefined);
+    assert.equal(reopened.view().exercisePath,root);
+    assert.equal(reopened.snapshot().exerciseThread?.checkpoint.id,checkpoint.id);
+    restored.started(checkpoint.id,true);
+    assert.deepEqual(restored.restoreExercise(),checkpoint);
+  } finally {reopened.close();}
+});
+
+test('invalid project inputs and stored training data are rejected without replacing the project', t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'coach-state-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  assert.throws(()=>DurableProjectStore.create('relative','Test'),{code:'INVALID_PROJECT_PATH'});
+  assert.throws(()=>DurableProjectStore.create(root,'bad/name'),{code:'INVALID_PROJECT_NAME'});
+  const project=DurableProjectStore.create(root,'Training');
+  const file=path.join(project.desk,'state.json');
+  project.close();
+  assert.throws(()=>DurableProjectStore.create(project.desk,'Nested'),{code:'PROTECTED_PROJECT_PATH'});
+  assert.throws(()=>DurableProjectStore.open(file),{code:'INVALID_PROJECT_FILE'});
+  const state=JSON.parse(fs.readFileSync(file,'utf8'));
+  const timer={elapsedMs:0,limitMs:1000,manualPaused:false,pauseOnHidden:true};
+  const session={lifecycle:'READY',activeFilePath:null,timer};
+  for (const [invalid, code] of [
+    [{nativeSessions:[]}, 'PROJECT_STATE_INVALID'],
+    [{nativeSessions:{wrong:'not a thread'}}, 'PROJECT_STATE_INVALID'],
+    [{rules:[{sourceMessageId:'rule'}]}, 'PROJECT_STATE_INVALID'],
+    [{notes:['x'.repeat(2001)]}, 'PROJECT_STATE_INVALID'],
+    [{transitions:[{path:'relative',at:new Date().toISOString()}]}, 'PROJECT_STATE_INVALID'],
+    [{observations:[{kind:'TEST',at:'invalid'}]}, 'PROJECT_STATE_INVALID'],
+    [{session:{...session,timer:{...timer,limitMs:999}}}, 'PROJECT_SESSION_INVALID'],
+    [{session:{...session,timer:{...timer,elapsedMs:-1}}}, 'PROJECT_SESSION_INVALID'],
+    [{session:{...session,lastCoachRun:{status:'PASSED'}}}, 'PROJECT_SESSION_INVALID'],
+    [{exerciseThread:{scope:'default:exercise:latest',checkpoint:{id:randomUUID(),runId:null,runSummaryOnly:true}}},'PROJECT_SESSION_INVALID'],
+  ] as const) {
+    const bytes=JSON.stringify({...state,...invalid});
+    fs.writeFileSync(file,bytes);
+    assert.throws(()=>DurableProjectStore.open(project.projectFile),{code});
+    assert.equal(fs.readFileSync(file,'utf8'),bytes);
+  }
+});
+
 test('a chat capture keeps the first student rule for each message across replays', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'durable-rule-capture-'));
   const project = DurableProjectStore.create(root, 'Training');
