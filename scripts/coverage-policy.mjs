@@ -102,6 +102,7 @@ export const boundedFiles = [
   'tests/journal-lease-native/lease.test.ts',
   'tests/language-adapters/livebackend-neutral-local-request.test.ts',
   'tests/language-adapters/response-projection.test.ts',
+  'tests/language-adapters/transport-streams.test.ts',
   'tests/executor-unstarted-recovery/absent-admission.test.ts',
   'tests/executor-unstarted-recovery/absent-intent.test.ts',
   'tests/frontend-cutover/live.test.ts',

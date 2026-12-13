@@ -26,6 +26,18 @@ const notifications = new Set(['initialized', 'exit', '$/cancelRequest', 'textDo
   'textDocument/didChange', 'textDocument/didClose', 'workspace/didChangeConfiguration']);
 const abortError = (message: string) => Object.assign(new Error(message), { name: 'AbortError' });
 
+function assertRequestMethod(method: ClientRequestMethod, params: unknown) {
+  if (!requests.has(method)) throw new Error('Forbidden LSP request method');
+  if (method !== 'workspace/executeCommand') return;
+  // Only pinned JDT read-only project introspection is supported.
+  const command = params as { command?: unknown; arguments?: unknown } | null;
+  if (!command || typeof command !== 'object' || Array.isArray(command) ||
+      Object.keys(command).sort().join(',') !== 'arguments,command' ||
+      command.command !== 'java.project.getAll' || !Array.isArray(command.arguments) || command.arguments.length !== 0) {
+    throw new Error('Forbidden LSP command');
+  }
+}
+
 /** Real LSP stdio JSON-RPC framing. This class owns no process/container and cannot claim confirmed Stop. */
 export class JsonRpcTransport {
   private buffer = Buffer.alloc(0);
@@ -61,13 +73,7 @@ export class JsonRpcTransport {
   }
   async request(method: ClientRequestMethod, params: unknown,
     options: { signal?: AbortSignal; timeoutMs?: number; onSent?: (id: string) => void } = {}): Promise<unknown> {
-    if (!requests.has(method)) throw new Error('Forbidden LSP request method');
-    // The ONLY command is pinned JDT read-only project introspection; never a general command tunnel.
-    if (method === 'workspace/executeCommand') {
-      const p = params as { command?: unknown; arguments?: unknown } | null;
-      if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).sort().join(',') !== 'arguments,command' ||
-        p.command !== 'java.project.getAll' || !Array.isArray(p.arguments) || p.arguments.length !== 0) throw new Error('Forbidden LSP command');
-    }
+    assertRequestMethod(method, params);
     if (this.failure) throw this.failure;
     if (options.signal?.aborted) throw abortError('Cancelled before send');
     const timeout = options.timeoutMs ?? 30000;
@@ -171,6 +177,9 @@ export class JsonRpcTransport {
       } else for (const listener of this.listeners) listener({ method: message.method, params: message.params });
       return;
     }
+    this.receiveResponse(message);
+  }
+  private receiveResponse(message: Record<string, unknown>) {
     if (!('id' in message) || ('result' in message) === ('error' in message)) throw new Error('Invalid RPC response');
     // Unknown/duplicate/late IDs have no authority, even if their payload appears current.
     if (typeof message.id !== 'string') return;
@@ -207,6 +216,6 @@ export class JsonRpcTransport {
     this.buffer = Buffer.alloc(0); this.listeners.clear();
     for (const listener of this.closedListeners) { try { listener(error); } catch { /* lifecycle observers are isolated */ } }
     this.closedListeners.clear();
-    this.options.onClosed?.(error);
+    try { this.options.onClosed?.(error); } catch { /* Preserve the original failure even if an observer throws. */ }
   }
 }
