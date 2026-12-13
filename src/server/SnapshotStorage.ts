@@ -100,14 +100,13 @@ export function isSnapshotImage(value: unknown): value is SnapshotImage {
     Number.isInteger(size) && size >= 0 && size <= SNAPSHOT_MAX_BYTES;
 }
 
-function readSnapshotEntry(directory: string, index: number, entry: SnapshotEntry, expectedPath: string): FrozenFile {
+function readSnapshotBytes(directory: string, index: number, entry: SnapshotEntry, expectedPath: string): Buffer | null {
   if (entry?.path !== expectedPath) throw snapshotFailure('Snapshot paths mismatch.');
-  if (entry.hash === null && entry.mode === null && entry.size === 0) return { path: expectedPath, rawBase64: null, mode: null };
+  if (entry.hash === null && entry.mode === null && entry.size === 0) return null;
   if (!isSnapshotImage(entry)) throw snapshotFailure('Invalid snapshot entry.');
-  const { hash, mode, size } = entry;
   const bytes = privateRead(path.join(directory, `${index}.bin`), SNAPSHOT_MAX_BYTES);
-  if (bytes.length !== size || sha256(bytes) !== hash) throw snapshotFailure('Snapshot bytes do not match their manifest.');
-  return { path: expectedPath, rawBase64: bytes.toString('base64'), mode };
+  if (bytes.length !== entry.size || sha256(bytes) !== entry.hash) throw snapshotFailure('Snapshot bytes do not match their manifest.');
+  return bytes;
 }
 
 /** Signed manifests detect corruption/partial tampering; the local identity key is never sent over a transport. */
@@ -340,7 +339,9 @@ export class SnapshotStorage {
 
   read(id: string): FrozenSnapshot { return drainSteps(this.readSteps(id)); }
 
-  *readSteps(id: string): Generator<void, FrozenSnapshot, void> {
+  readSteps(id: string): Generator<void, FrozenSnapshot, void> { return this.snapshotSteps(id, true); }
+
+  private *snapshotSteps(id: string, includeFiles: boolean): Generator<void, FrozenSnapshot, void> {
     if (typeof id !== 'string' || !uuid.test(id)) throw new AppError(400, 'INVALID_SNAPSHOT_ID', 'Invalid snapshot ID.');
     const directory = path.join(this.dataDir, 'snapshots-v1', id);
     try { privateDirectory(directory); }
@@ -355,7 +356,8 @@ export class SnapshotStorage {
     if (value.entries.length !== s.paths.length) throw snapshotFailure('Snapshot entry count mismatch.');
     const files: FrozenFile[] = [];
     for (const [index, entry] of value.entries.entries()) {
-      files.push(readSnapshotEntry(directory, index, entry, s.paths[index]));
+      const bytes = readSnapshotBytes(directory, index, entry, s.paths[index]);
+      if (includeFiles) files.push({ path: s.paths[index], rawBase64: bytes?.toString('base64') ?? null, mode: entry.mode });
       yield;
     }
     return { snapshot: structuredClone(s), files };
@@ -364,6 +366,7 @@ export class SnapshotStorage {
   list(): Snapshot[] {
     const base = path.join(this.dataDir, 'snapshots-v1');
     try { privateDirectory(base); } catch (e) { if (missing(e)) return []; throw e; }
-    return fs.readdirSync(base).filter(id => uuid.test(id)).map(id => this.read(id).snapshot).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return fs.readdirSync(base).filter(id => uuid.test(id))
+      .map(id => drainSteps(this.snapshotSteps(id, false)).snapshot).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 }

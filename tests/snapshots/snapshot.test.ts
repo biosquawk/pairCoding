@@ -29,6 +29,25 @@ test('snapshot persistence: stable project identity, frozen bytes and independen
   } finally { restarted.close(); }
 });
 
+test('listing snapshots verifies payloads without creating base64 copies', t => {
+  const raw = Buffer.from('snapshot list fixture\n');
+  const f = fixture(t, { 'a.ts': raw });
+  const snapshot = f.workspace.createSnapshot('Frozen');
+  const encode = Buffer.prototype.toString;
+  let base64Copies = 0;
+  t.mock.method(Buffer.prototype, 'toString', function (this: Buffer, ...args: Parameters<Buffer['toString']>) {
+    if (args[0] === 'base64' && this.equals(raw)) base64Copies++;
+    return Reflect.apply(encode, this, args);
+  });
+  assert.deepEqual(f.workspace.listSnapshots(), [snapshot]);
+  assert.equal(base64Copies, 0);
+  assert.equal(f.workspace.readSnapshot(snapshot.snapshotId).files[0].rawBase64, Reflect.apply(encode, raw, ['base64']));
+  assert.equal(base64Copies, 1);
+
+  fs.writeFileSync(path.join(f.data, 'snapshots-v1', snapshot.snapshotId, '0.bin'), Buffer.alloc(raw.length, 0x78));
+  assert.throws(() => f.workspace.listSnapshots(), code('RECOVERY_REQUIRED'));
+});
+
 test('snapshot identity is stable even before first persistence; opening does not create private data', t => {
   const f = fixture(t), id = f.workspace.projectId;
   assert.deepEqual(fs.readdirSync(f.root).sort(), ['a.ts', 'b.ts']);
