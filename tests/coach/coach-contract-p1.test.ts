@@ -154,24 +154,26 @@ test('MUTE is bound to current pending STUDENT CHAT, never old ID, nonCHAT, coac
   }
 });
 
-test('synthetic child captures explicit request and index map without private future fields',async t=>{
+test('synthetic child cites the visible request by index without receiving its internal ID',async t=>{
   const f=await fixture(t,{name:'synthetic-codex',decide:async()=>({kind:'REPLY',text:'Fixture'})});
-  const context=buildContext(f.workspace,f.session.getSession(),[chat('current','help')],null,[]);
+  const messageId='fixture-source-id';
+  const context=buildContext(f.workspace,f.session.getSession(),[chat(messageId,'help')],null,[]);
   const record=path.join(f.base,'child.json'),exe=path.join(f.base,'capture.cjs');
   await writeFile(exe,`#!${process.execPath}
 const fs=require('node:fs');let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',s=>input+=s);process.stdin.on('end',()=>{
  fs.writeFileSync(${JSON.stringify(record)},input);
  for(const frame of [{type:'thread.started',thread_id:'synthetic'},
- {type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'Synthetic reply'}})}},
+ {type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'HINT',text:'Sprawdź warunek.',evidenceIndices:[0]}})}},
  {type:'turn.completed'}])console.log(JSON.stringify(frame));
 });\n`,{mode:0o700});
   const provider=new CodexCoachProvider(exe,5000);
-  await provider.decide({...context,trigger:{reason:'CHAT',messageId:'current'},
+  const decision=await provider.decide({...context,trigger:{reason:'CHAT',messageId},
     capabilities:{canGenerateTests:false,privateFuture:'PRIVATE_FUTURE'},privateFuture:'PRIVATE_ROOT'} as any,new AbortController().signal);
   const sent=JSON.parse(await readFile(record,'utf8'));
   assert.equal(sent.request.text,'help');
-  assert.deepEqual(sent.evidence,[{index:0,id:'current'}]);
-  assert.doesNotMatch(JSON.stringify(sent),/PRIVATE_FUTURE|PRIVATE_ROOT/);
+  assert.deepEqual(sent.evidence,[{index:0,source:'request'}]);
+  assert.doesNotMatch(JSON.stringify(sent),/PRIVATE_FUTURE|PRIVATE_ROOT|fixture-source-id/);
+  assert.deepEqual(decision,hint([messageId]));
 });
 
 test('actual adapter RUN evidence is available and valid without fabricating a file/snapshot ID',async t=>{
