@@ -11,6 +11,8 @@ const recentChatTextBudget = 1024;
 const workspaceInventoryBudget = 4096;
 const partialNumberedViewBudget = 4096;
 const namedSourceBudget = 8192;
+const projectMemoryFields = ['projectId', 'rules', 'notes', 'transitions', 'observations'] as const;
+type ProjectMemoryFingerprints = Record<(typeof projectMemoryFields)[number], string>;
 export const freshTurnsAfterCacheMiss = 4;
 
 export interface ExerciseContext {
@@ -19,6 +21,7 @@ export interface ExerciseContext {
   runId: string | null;
   runSummaryOnly?: true;
   projectFingerprint?: string;
+  projectMemoryFingerprints?: ProjectMemoryFingerprints;
   sprintFingerprint?: string;
   snapshotFingerprint?: string;
   inventoryFingerprint?: string;
@@ -38,6 +41,7 @@ export interface ExerciseCheckpoint {
   runId: string | null;
   runSummaryOnly?: true;
   projectFingerprint?: string;
+  projectMemoryFingerprints?: ProjectMemoryFingerprints;
   sprintFingerprint?: string;
   snapshotFingerprint?: string;
   inventoryFingerprint?: string;
@@ -59,6 +63,9 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
   const fingerprints = [c.projectFingerprint, c.sprintFingerprint, c.snapshotFingerprint,
     c.inventoryFingerprint, c.numberedSourceFingerprint, c.contextScopeFingerprint];
   const optionalCounters = [c.lastUsedAtMs, c.freshTurnsRemaining, c.lastInputTokens];
+  const memory = c.projectMemoryFingerprints;
+  const validMemory = memory === undefined || memory !== null &&
+    projectMemoryFields.every(field => typeof memory[field] === 'string' && validFingerprint(memory[field]));
   return typeof c.id === 'string' && /^[a-f0-9-]{36}$/i.test(c.id) && validNumber(c.turns) &&
     validNumber(c.inputTokens) && (c.runId === null || typeof c.runId === 'string') &&
     (c.runSummaryOnly === undefined || c.runSummaryOnly === true && c.runId !== null) && documents(c.sent) && documents(c.observed) &&
@@ -66,7 +73,7 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
     optionalCounters.every(value => value === undefined || validNumber(value)) &&
     (c.lastInputTokens ?? 0) <= c.inputTokens &&
     (c.freshTurnsRemaining ?? 0) <= freshTurnsAfterCacheMiss &&
-    fingerprints.every(validFingerprint);
+    fingerprints.every(validFingerprint) && validMemory;
 }
 
 function documentDiff(before: string, after: string) {
@@ -237,9 +244,17 @@ function editorView(view: CoachContext['view'], active?: Document) {
 }
 
 function projectMemory(project: CoachContext['durableProject'], previous?: ExerciseContext) {
-  const snapshot = project && { projectId: project.projectId, rules: project.rules.slice(-20), notes: project.notes.slice(-6),
+  const prior = previous?.projectMemoryFingerprints;
+  if (!project) return { snapshot: prior || previous?.projectFingerprint ? null : undefined };
+  const snapshot = { projectId: project.projectId, rules: project.rules.slice(-20), notes: project.notes.slice(-6),
     transitions: project.transitions.slice(-4), observations: project.observations.slice(-6) };
-  return changedSnapshot(snapshot, previous?.projectFingerprint);
+  const fingerprints = Object.fromEntries(projectMemoryFields.map(field => [
+    field, createHash('sha256').update(JSON.stringify(snapshot[field])).digest('hex'),
+  ])) as ProjectMemoryFingerprints;
+  if (fingerprints.projectId !== prior?.projectId) return { fingerprints, snapshot };
+  const changedFields = projectMemoryFields.filter(field => fingerprints[field] !== prior[field]);
+  const changes = changedFields.length ? Object.fromEntries(changedFields.map(field => [field, snapshot[field]])) : undefined;
+  return { fingerprints, changes };
 }
 
 function changedSnapshot<T extends object>(snapshot: T | undefined, previousFingerprint: string | undefined) {
@@ -373,6 +388,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     workspaceFiles: inventoryChanged ? inventory.workspaceFiles : undefined,
     workspaceFileCount: inventoryChanged ? inventory.workspaceFileCount : undefined,
     durableProject: memory.snapshot,
+    durableProjectChanges: memory.changes,
     activeFileLines: numbered?.lines,
     activeFileLinesUnchanged: numbered?.unchanged,
     view: editorView(context.view, active),
@@ -385,7 +401,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     // parser resolves its full authoritative path list after selection.
     snapshots: snapshots.snapshot?.map(({label,pathCount,paths}) => ({label,pathCount,paths})),
   };
-  const state = { observed, ...lastRun.state, projectFingerprint: memory.fingerprint, sprintFingerprint: sprint.fingerprint,
+  const state = { observed, ...lastRun.state, projectMemoryFingerprints: memory.fingerprints, sprintFingerprint: sprint.fingerprint,
     snapshotFingerprint: snapshots.fingerprint, inventoryFingerprint,
     numberedSourceFingerprint: numbered?.fingerprint ?? previous?.numberedSourceFingerprint,
     contextScopeFingerprint: context.contextScopeFingerprint };

@@ -324,7 +324,9 @@ test('a saved exercise resumes without resending project memory, numbered source
   assert.match(resumed.instructions, /activeFileLinesUnchanged.*last numbered view/);
   project.remember('A new note requires sending the changed project memory.');
   await ask();
-  assert.deepEqual(JSON.parse((await f.read()).input).durableProject.notes, project.coachContext().notes);
+  const updatedMemory = JSON.parse((await f.read()).input);
+  assert.equal(updatedMemory.durableProject, undefined);
+  assert.deepEqual(updatedMemory.durableProjectChanges, {notes:project.coachContext().notes});
 
   project.update(state => {
     const checkpoint = state.exerciseThread?.checkpoint;

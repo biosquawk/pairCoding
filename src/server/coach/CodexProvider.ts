@@ -43,6 +43,7 @@ const COMPACT_RUN_INSTRUCTION = '\nWhen lastRunMatchesWorkspace is present, use 
 const COMPACT_CHAT_INSTRUCTION = '\nAnswer the current request.text using a decision from the schema. Recent chat is history. Avoid repeating answers or greetings. Attribute edits to the coach only within the committed spans in recentCoachEdits for this request. A span can include unchanged lines between changes. An entry with current=false describes an older file version. MUTE requires an explicit current request. If the exercise backup is absent, explain its absence in REPLY. File history is separate from exercise backups. The application confirms any change.';
 const COMPACT_SNAPSHOT_INSTRUCTION = '\nUse the latest snapshots array for zero-based snapshotIndex. Omission retains the previously supplied array and [] clears it. pathCount counts the permitted files. If paths is shorter it shows examples. The app resolves restore paths and asks for user approval.';
 const COMPACT_SELECTION_INSTRUCTION = '\nFor view.selectionFromActiveFile, read view.selection from the current activeFilePath source using one-based UTF-16 columns and an exclusive end.';
+const COMPACT_MEMORY_INSTRUCTION = '\nWhen durableProjectChanges is present, replace only its named fields in the previously supplied durableProject. An empty array clears that field.';
 export function codexCoachArgs(schemaPath:string,instructionsPath:string,configuration:Readonly<CodexConfig>=loadCodexConfig(), session?: {id?:string}):string[] {
   const config=[
     'mcp_servers={}', 'web_search="disabled"', 'cli_auth_credentials_store="file"', 'project_doc_max_bytes=0',
@@ -192,7 +193,7 @@ export class CodexCoachProvider implements CoachProvider {
     return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens, lastInputTokens: saved.lastInputTokens,
       lastUsedAtMs: saved.lastUsedAtMs, freshTurnsRemaining: saved.freshTurnsRemaining,
       context: { runId: saved.runId, runSummaryOnly: saved.runSummaryOnly,
-        projectFingerprint: saved.projectFingerprint, sprintFingerprint: saved.sprintFingerprint,
+        projectFingerprint: saved.projectFingerprint, projectMemoryFingerprints: saved.projectMemoryFingerprints, sprintFingerprint: saved.sprintFingerprint,
         snapshotFingerprint: saved.snapshotFingerprint, inventoryFingerprint: saved.inventoryFingerprint,
         numberedSourceFingerprint: saved.numberedSourceFingerprint, contextScopeFingerprint: saved.contextScopeFingerprint,
         sent: new Map(saved.sent.map(document => [document.path, document])),
@@ -219,7 +220,7 @@ export class CodexCoachProvider implements CoachProvider {
     if (thread.id) native?.checkpointExercise?.({ id: thread.id, model: thread.model, turns: thread.turns, inputTokens: thread.inputTokens,
       lastInputTokens: thread.lastInputTokens, lastUsedAtMs: thread.lastUsedAtMs, runId: state.runId,
       ...(state.runSummaryOnly && { runSummaryOnly: state.runSummaryOnly }),
-      ...(state.projectFingerprint !== undefined && { projectFingerprint: state.projectFingerprint }),
+      ...(state.projectMemoryFingerprints && { projectMemoryFingerprints: state.projectMemoryFingerprints }),
       ...(state.sprintFingerprint !== undefined && { sprintFingerprint: state.sprintFingerprint }),
       ...(state.snapshotFingerprint !== undefined && { snapshotFingerprint: state.snapshotFingerprint }),
       ...(state.inventoryFingerprint !== undefined && { inventoryFingerprint: state.inventoryFingerprint }),
@@ -247,7 +248,7 @@ export class CodexCoachProvider implements CoachProvider {
       required: ['decision', 'memoryNote'],
     } : baseSchema;
     const instruction = COACH_SYSTEM_PROMPT + COMPACT_EVIDENCE_INSTRUCTION + COMPACT_RUN_INSTRUCTION +
-      APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + OUTPUT_INSTRUCTION +
+      APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + COMPACT_MEMORY_INSTRUCTION + OUTPUT_INSTRUCTION +
       (context.sprint || thread.context?.sprintFingerprint ? SPRINT_COACH_RULES : '') +
       '\nWhen present, workspaceFiles replaces the earlier inventory. workspaceFileCount gives the total when the list is partial. Workspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
     const applicationTurnRules = coachLocaleInstruction(context.locale) + (editor ? '' : COMPACT_CHAT_INSTRUCTION) + coachTurnRules(turnContext, 'lines') +

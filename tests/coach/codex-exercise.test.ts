@@ -617,17 +617,28 @@ test('resumed turns refresh stale file names without resending the unchanged inv
   assert.deepEqual(emptied.input.workspaceFiles, []);
 });
 
-test('resumed turns send project memory only when the projected snapshot changes', () => {
-  const project = { projectId:'fixture', rules:['Keep examples short'], notes:['Arrays'], transitions:[], observations:[] };
+test('resumed turns send only changed project memory fields, including explicitly cleared arrays', () => {
+  const project = { projectId:'fixture', rules:['Keep examples short'],
+    notes:['Arrays '.repeat(230), 'Bounds '.repeat(230), 'Indexes '.repeat(230)], transitions:[], observations:[] };
   const fresh = exerciseTurn({ ...context, durableProject: project });
   assert.deepEqual(fresh.input.durableProject, project);
   const repeated = exerciseTurn({ ...context, durableProject: structuredClone(project) }, fresh.state);
   assert.equal(repeated.input.durableProject, undefined);
+  assert.equal(repeated.input.durableProjectChanges, undefined);
   const updated = { ...project, rules:['Explain bounds'] };
   const changed = exerciseTurn({ ...context, durableProject: updated }, repeated.state);
-  assert.deepEqual(changed.input.durableProject, updated);
+  assert.ok(!changed.input.durableProject, 'the resumed prompt should not repeat unchanged project memory');
+  assert.deepEqual(changed.input.durableProjectChanges, {rules:updated.rules});
+  assert.ok(Buffer.byteLength(JSON.stringify(changed.input)) < 1000);
+  const clearedRules = exerciseTurn({ ...context, durableProject:{...updated,rules:[]} }, changed.state);
+  assert.deepEqual(clearedRules.input.durableProjectChanges, {rules:[]});
   assert.equal(exerciseTurn(context, changed.state).input.durableProject, null);
+  assert.deepEqual(exerciseTurn({ ...context, durableProject:{...updated,projectId:'another-project'} }, changed.state)
+    .input.durableProject?.projectId,'another-project');
   assert.deepEqual(exerciseTurn({ ...context, durableProject: updated }).input.durableProject, updated);
+  const legacyState = { ...changed.state, projectMemoryFingerprints:undefined, projectFingerprint:'a'.repeat(64) };
+  assert.deepEqual(exerciseTurn({ ...context, durableProject: updated }, legacyState).input.durableProject, updated);
+  assert.equal(exerciseTurn(context, legacyState).input.durableProject, null);
 });
 
 test('automatic routing selects fast comments, normal teaching and failed-run debugging', () => {
