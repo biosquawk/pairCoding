@@ -51,6 +51,25 @@ const key = (peerId: string, messageId: string): string => JSON.stringify([peerI
 const sourceValid = (s: AnalysisSource): boolean => validateDiagnosticsResult({ ...s,
   presentationStamp:s.sourceStamp,association:null,items:[],truncated:false });
 
+function validRequest(input: LanguageSaveInput): boolean {
+  return id(input.peerId) && id(input.transactionMessageId) && id(input.languageDocumentMessageId) &&
+    integer(input.baseVersion) && Number.isSafeInteger(input.controlEpoch) && input.controlEpoch >= 0 &&
+    typeof input.content === 'string';
+}
+
+function matchesReceipt(commit: LanguageSaveCommit, request: Readonly<LanguageSaveInput>, receipt: string): boolean {
+  return same(commit.request, request) && id(commit.saveReceiptId) && commit.saveReceiptId === receipt &&
+    commit.replyTo === request.transactionMessageId && ['OK', 'DUPLICATE'].includes(commit.status) &&
+    integer(commit.workspaceVersion) && integer(commit.documentVersion) && commit.documentVersion > request.baseVersion;
+}
+
+function matchesTransition(before: LanguageAckCurrent, current: LanguageAckCurrent, commit: LanguageSaveCommit): boolean {
+  return commit.beforeProjectRevision === before.projectRevision && revision(commit.afterProjectRevision) &&
+    commit.afterProjectRevision !== before.projectRevision && current.projectRevision === commit.afterProjectRevision &&
+    current.dependencyManifestSha256 === before.dependencyManifestSha256 &&
+    current.stamp.baseDocumentVersion === commit.documentVersion && current.stamp.documentVersion === commit.documentVersion;
+}
+
 /**
  * Synchronous under the coordinator's SAME serialized overlay/WriteGate authority. Does not save or publish.
  * Missing/unsafe correlation returns null; ordinary save must remain available. No didChange/restart on ACK.
@@ -91,8 +110,7 @@ export class LanguageAckLedger {
   }
   beginSave(input: LanguageSaveInput): PendingLanguageSave | null {
     try {
-      if(!id(input.peerId) || !id(input.transactionMessageId) || !id(input.languageDocumentMessageId) ||
-        !integer(input.baseVersion) || !Number.isSafeInteger(input.controlEpoch) || input.controlEpoch<0 || typeof input.content!=='string') return null;
+      if (!validRequest(input)) return null;
       const request=freeze(clone(input)), k=key(request.peerId,request.transactionMessageId), prior=this.transactions.get(k);
       // Duplicate admission can ONLY retrieve its original capture; never capture today's equal-byte model.
       if(prior) return same(prior.capture.request,request) ? prior.handle : null;
@@ -112,14 +130,9 @@ export class LanguageAckLedger {
     // Retiring the authenticated peer also retires its captures/proofs, even if callbacks accidentally linger.
     if(this.documents.get(key(request.peerId,request.languageDocumentMessageId))!==document) return null;
     const current=this.current(request), commit=this.authority.readCommittedSave(request,saveReceiptId);
-    if(!current || !commit || !same(commit.request,request) || !id(commit.saveReceiptId) || commit.saveReceiptId!==saveReceiptId || commit.replyTo!==request.transactionMessageId ||
-      !['OK','DUPLICATE'].includes(commit.status) || !integer(commit.workspaceVersion) || !integer(commit.documentVersion) ||
-      commit.documentVersion<=request.baseVersion || commit.beforeProjectRevision!==before.projectRevision ||
-      !revision(commit.afterProjectRevision) || commit.afterProjectRevision===before.projectRevision ||
-      current.projectRevision!==commit.afterProjectRevision || current.dependencyManifestSha256!==before.dependencyManifestSha256 ||
-      this.codec.normalizeContent(commit.committedContent)!==this.codec.normalizeContent(request.content) ||
-      current.stamp.baseDocumentVersion!==commit.documentVersion || current.stamp.documentVersion!==commit.documentVersion ||
-      current.stamp.requestGeneration!==document.stamp.requestGeneration) return null;
+    if (!current || !commit || !matchesReceipt(commit, request, saveReceiptId) ||
+      !matchesTransition(before, current, commit) ||
+      this.codec.normalizeContent(commit.committedContent) !== this.codec.normalizeContent(request.content)) return null;
     const ackOnly=new Set(['baseDocumentVersion','documentVersion']);
     if(Object.keys(document.stamp).some(k=>!ackOnly.has(k) && document.stamp[k as keyof DocumentStamp]!==current.stamp[k as keyof DocumentStamp]) ||
       !same(this.authority.readAnalysisSource(request.peerId,request.languageDocumentMessageId),source)) return null;
