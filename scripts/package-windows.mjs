@@ -156,16 +156,38 @@ const runtimeSource = name => /^runtimes\/(?:[A-Za-z0-9._/-]+\.(?:json|md|lock))
   /^docker\/(?:[A-Za-z0-9._/-]+\.Dockerfile|Dockerfile(?:\.[A-Za-z0-9._-]+)?|[A-Za-z0-9._/-]+\.(?:mjs|js|py|sh|json|txt|lock|md))$/.test(name) ||
   /^examples\/[A-Za-z0-9._/-]+\.(?:js|cjs|mjs|ts|json|py|java|xml|txt|md|lock|properties|prefs)$/.test(name);
 // Allow tracked test sources/support, never raw QA output or local runtime data.
+const fixedSupport = new Set([
+  'ARCHITECTURE.md', 'AGENTS.md', 'scripts/coverage.mjs', 'scripts/coverage-policy.mjs',
+  runtimeTestSupport, 'scripts/verify-learning-pack.mjs', 'docs/WINDOWS.md',
+  'scripts/clean.mjs', 'scripts/windows-verify.ps1', 'scripts/verify-source-revision.mjs',
+]);
 function allowed(name) {
   const parts = name.toLowerCase().split('/');
   if (/^(?:runtimes|docker|examples)\//.test(name) && parts.some(p => ['cache', 'caches', 'downloads', 'receipts', 'output', 'outputs', 'workspaces'].includes(p))) return false;
-  if (parts.some(p => ['.git', '.paircoach', '.paircoding', 'node_modules', '.runtime', 'runtime', 'target', '__pycache__', '.pytest_cache', '.mypy_cache', '.venv', 'venv', '.m2', '.aws', '.ssh', 'tmp', '.tmp', 'artifacts', 'test-results', 'playwright-report', 'dist', 'coverage', 'credentials', 'secrets', 'logs', 'traces', 'screenshots', 'reports'].includes(p) ||
+  if (parts.some(p => ['.git', '.codex', '.npmrc', '.paircoach', '.paircoding', 'node_modules', '.runtime', 'runtime', 'target', '__pycache__', '.pytest_cache', '.mypy_cache', '.venv', 'venv', '.m2', '.aws', '.ssh', 'tmp', '.tmp', 'artifacts', 'test-results', 'playwright-report', 'dist', 'coverage', 'credentials', 'secrets', 'logs', 'traces', 'screenshots', 'reports'].includes(p) ||
       p.startsWith('.env') || p.endsWith('.paircoding.json') || /\.(pem|key|pfx|p12|log)$/i.test(p))) return false;
-  return top.has(name) || ['ARCHITECTURE.md', 'AGENTS.md'].includes(name) || runtimeScriptSet.has(name) || ['scripts/coverage.mjs', 'scripts/coverage-policy.mjs'].includes(name) || name === runtimeTestSupport || runtimeSource(name) || learningSource(name) || name === 'scripts/verify-learning-pack.mjs' || /^java-puzzlers\/[A-Za-z0-9._/-]+\.(?:java|xml|json|md|mjs)$/.test(name) || /^characters\/[A-Za-z0-9._/-]+\.(?:md|txt|json|ya?ml|py|mjs|js|sh)$/.test(name) || name.startsWith('src/') || name === 'docs/WINDOWS.md' || /^docs\/windows[^/]*\.md$/.test(name) || /^scripts\/package[^/]*\.mjs$/.test(name) || ['scripts/clean.mjs', 'scripts/windows-verify.ps1', 'scripts/verify-source-revision.mjs'].includes(name) ||
+  if (top.has(name) || fixedSupport.has(name) || runtimeScriptSet.has(name)) return true;
+  if (runtimeSource(name) || learningSource(name) || name.startsWith('src/')) return true;
+  return /^java-puzzlers\/[A-Za-z0-9._/-]+\.(?:java|xml|json|md|mjs)$/.test(name) || /^characters\/[A-Za-z0-9._/-]+\.(?:md|txt|json|ya?ml|py|mjs|js|sh)$/.test(name) ||
+    /^docs\/windows[^/]*\.md$/.test(name) || /^scripts\/package[^/]*\.mjs$/.test(name) ||
     (name.startsWith('tests/') && (/\.(ts|tsx|js|jsx|mjs|cjs|json|xml|txt|md|py|java|ps1)$/.test(name) || name === 'tests/qa/.gitignore'));
 }
 // Deliberately finite contract, not a shell parser. Unknown/changed scripts require
 // review; never execute package scripts while producing an archive.
+function validateCommands(pkg, paths) {
+  if (!pkg.scripts || typeof pkg.scripts !== 'object' || Array.isArray(pkg.scripts)) throw new Error('Brak poprawnych npm scripts.');
+  for (const name of ['clean', 'build', 'start', 'typecheck', 'runtime:prepare']) {
+    if (!Object.hasOwn(pkg.scripts, name)) throw new Error(`Brak wymaganego npm script: ${name}`);
+  }
+  if (Object.hasOwn(pkg.scripts, 'test')) {
+    for (const extension of ['ts', 'mjs']) {
+      if (![...paths].some(p => p.startsWith('tests/') && p.endsWith(`.test.${extension}`))) {
+        throw new Error(`npm test: brak źródeł *.test.${extension} w ZIP.`);
+      }
+    }
+  }
+  if (Object.hasOwn(pkg.scripts, 'dev:full') && (!Object.hasOwn(pkg.scripts, 'dev') || !Object.hasOwn(pkg.scripts, 'server'))) throw new Error('npm dev:full: brak zależnych scripts dev/server.');
+}
 function commandClosure(pkg, paths) {
   const contracts = {
     dev: ['vite --port 3000 --host 127.0.0.1', ['index.html', 'vite.config.ts'], ['vite']],
@@ -182,25 +204,14 @@ function commandClosure(pkg, paths) {
     'test:coverage': ['node scripts/coverage.mjs --tests', ['scripts/coverage.mjs', 'scripts/coverage-policy.mjs', 'scripts/runtime-test.mjs', 'scripts/runtime-test-policy.mjs'], ['tsx'], 'Same explicit bounded subset as coverage; NOT npm test/full suite'],
     test: ['node scripts/runtime-test.mjs', ['scripts/runtime-test.mjs', 'scripts/runtime-test-policy.mjs', 'playwright.config.ts', ...(runtimeTestImporters.some(p => paths.has(p)) ? [runtimeTestSupport] : [])], ['tsx'], 'Test sources included; browser campaigns need browser/environment and separate explicit invocation'],
   };
-  if (!pkg.scripts || typeof pkg.scripts !== 'object' || Array.isArray(pkg.scripts)) throw new Error('Brak poprawnych npm scripts.');
-  for (const name of ['clean', 'build', 'start', 'typecheck', 'runtime:prepare']) {
-    if (!Object.hasOwn(pkg.scripts, name)) throw new Error(`Brak wymaganego npm script: ${name}`);
-  }
-  if (Object.hasOwn(pkg.scripts, 'test')) {
-    for (const extension of ['ts', 'mjs']) {
-      if (![...paths].some(p => p.startsWith('tests/') && p.endsWith(`.test.${extension}`))) {
-        throw new Error(`npm test: brak źródeł *.test.${extension} w ZIP.`);
-      }
-    }
-  }
-  if (Object.hasOwn(pkg.scripts, 'dev:full') && (!Object.hasOwn(pkg.scripts, 'dev') || !Object.hasOwn(pkg.scripts, 'server'))) throw new Error('npm dev:full: brak zależnych scripts dev/server.');
+  validateCommands(pkg, paths);
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   const commands = [];
   for (const [name, command] of Object.entries(pkg.scripts)) {
     const contract = contracts[name];
-    if (!contract || command !== contract[0]) throw new Error(`Nierozpoznany/zmieniony npm script: ${name}; wymagany review command closure.`);
+    if (!Object.hasOwn(contracts, name) || command !== contract[0]) throw new Error(`Nierozpoznany/zmieniony npm script: ${name}; wymagany review command closure.`);
     for (const file of contract[1]) if (!paths.has(file)) throw new Error(`npm ${name}: brak pliku w ZIP: ${file}`);
-    for (const dependency of contract[2]) if (typeof deps[dependency] !== 'string' || !deps[dependency]) throw new Error(`npm ${name}: brak dependency: ${dependency}`);
+    for (const dependency of contract[2]) if (typeof deps[dependency] !== 'string' || !deps[dependency].trim()) throw new Error(`npm ${name}: brak dependency: ${dependency}`);
     commands.push({ name, command, scope: 'ZIP_AFTER_NPM_CI',
       requiredFiles: contract[1], dependencies: contract[2], prerequisite: contract[3] ?? null,
       execution: 'NOT_RUN_BY_PACKAGER' });

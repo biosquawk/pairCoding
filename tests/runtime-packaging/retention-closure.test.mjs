@@ -5,13 +5,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { allowedSource, requiredFiles, verifyAndCopy } from '../../scripts/verify-source-revision.mjs';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const helper = 'scripts/runtime-image-retention.mjs';
-const acceptedHash = '19e2c8b7a62d8b0cabf96131a9d0e88b0af0d42b9f8f00e4b21ce5ba649eaed7';
+// cd972f1 tightened digest types. Both delivery routes must carry those exact bytes.
+const acceptedHash = 'be5aa2d90aeab8fa0075734830ec2ad8770f32f81d8d820e917ee9d2b2fab794';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 function write(root, name, bytes) {
   const dest = path.join(root, name); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, bytes);
@@ -62,7 +63,7 @@ test('retention: both finite policies select the accepted helper, not operator r
     assert.equal(plan.files.some(file => file.path === excluded), false);
   }
 });
-test('retention: actual Git and trusted-manifest copying retain exact accepted helper bytes', t => {
+test('retention: actual Git and trusted-manifest copying retain exact accepted helper bytes', async t => {
   const f = fixture(t), gitCopy = path.join(f.base, 'git-copy');
   const result = verifyAndCopy({ source: f.root, revision: f.revision, destination: gitCopy });
   assert.equal(result.trustMode, 'GIT_HEAD');
@@ -76,6 +77,12 @@ test('retention: actual Git and trusted-manifest copying retain exact accepted h
   assert.equal(trusted.trustMode, 'EXTERNAL_MANIFEST_SHA256');
   assert.equal(digest(fs.readFileSync(path.join(trustedCopy, helper))), acceptedHash);
   assert.deepEqual(fs.readFileSync(path.join(trustedCopy, helper)), fs.readFileSync(path.join(repo, helper)));
+  const {imagePin} = await import(pathToFileURL(path.join(trustedCopy,helper)).href);
+  const engine={ID:'fixture',ServerVersion:'1',OSType:'linux',Architecture:'amd64'};
+  const id='sha256:'+'1'.repeat(64);
+  const image={Id:id,RepoDigests:['fixture@sha256:'+'2'.repeat(64)],Config:{User:'10001:10001'}};
+  assert.equal(imagePin(engine,image,'copied').observedImage.Id,id);
+  assert.throws(()=>imagePin(engine,{...image,Id:[id]},'copied'),/immutable image/);
 });
 test('retention: omission refuses package planning and both copy modes before destination creation', t => {
   const f = fixture(t, true), result = pack(f, '--dry-run');

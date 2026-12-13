@@ -72,12 +72,20 @@ const runtimeSource = name => /^runtimes\/(?:[A-Za-z0-9._/-]+\.(?:json|md|lock))
   /^docker\/(?:[A-Za-z0-9._/-]+\.Dockerfile|Dockerfile(?:\.[A-Za-z0-9._-]+)?|[A-Za-z0-9._/-]+\.(?:mjs|js|py|sh|json|txt|lock|md))$/.test(name) ||
   /^examples\/[A-Za-z0-9._/-]+\.(?:js|cjs|mjs|ts|json|py|java|xml|txt|md|lock|properties|prefs)$/.test(name);
 // Allow tracked test sources/support, never raw QA output or local runtime data.
+const fixedSupport = new Set([
+  'ARCHITECTURE.md', 'AGENTS.md', 'scripts/coverage.mjs', 'scripts/coverage-policy.mjs',
+  runtimeTestSupport, 'scripts/verify-learning-pack.mjs', 'docs/WINDOWS.md',
+  'scripts/clean.mjs', 'scripts/windows-verify.ps1', 'scripts/verify-source-revision.mjs',
+]);
 export function allowedSource(name) {
   const parts = name.toLowerCase().split('/');
   if (/^(?:runtimes|docker|examples)\//.test(name) && parts.some(p => ['cache', 'caches', 'downloads', 'receipts', 'output', 'outputs', 'workspaces'].includes(p))) return false;
-  if (parts.some(p => ['.git', '.paircoach', '.paircoding', 'node_modules', '.runtime', 'runtime', 'target', '__pycache__', '.pytest_cache', '.mypy_cache', '.venv', 'venv', '.m2', '.aws', '.ssh', 'tmp', '.tmp', 'artifacts', 'test-results', 'playwright-report', 'dist', 'coverage', 'credentials', 'secrets', 'logs', 'traces', 'screenshots', 'reports'].includes(p) ||
+  if (parts.some(p => ['.git', '.codex', '.npmrc', '.paircoach', '.paircoding', 'node_modules', '.runtime', 'runtime', 'target', '__pycache__', '.pytest_cache', '.mypy_cache', '.venv', 'venv', '.m2', '.aws', '.ssh', 'tmp', '.tmp', 'artifacts', 'test-results', 'playwright-report', 'dist', 'coverage', 'credentials', 'secrets', 'logs', 'traces', 'screenshots', 'reports'].includes(p) ||
       p.startsWith('.env') || p.endsWith('.paircoding.json') || /\.(pem|key|pfx|p12|log)$/i.test(p))) return false;
-  return top.has(name) || ['ARCHITECTURE.md', 'AGENTS.md'].includes(name) || runtimeScriptSet.has(name) || ['scripts/coverage.mjs', 'scripts/coverage-policy.mjs'].includes(name) || name === runtimeTestSupport || runtimeSource(name) || learningSource(name) || name === 'scripts/verify-learning-pack.mjs' || /^java-puzzlers\/[A-Za-z0-9._/-]+\.(?:java|xml|json|md|mjs)$/.test(name) || /^characters\/[A-Za-z0-9._/-]+\.(?:md|txt|json|ya?ml|py|mjs|js|sh)$/.test(name) || name.startsWith('src/') || name === 'docs/WINDOWS.md' || /^docs\/windows[^/]*\.md$/.test(name) || /^scripts\/package[^/]*\.mjs$/.test(name) || ['scripts/clean.mjs', 'scripts/windows-verify.ps1', 'scripts/verify-source-revision.mjs'].includes(name) ||
+  if (top.has(name) || fixedSupport.has(name) || runtimeScriptSet.has(name)) return true;
+  if (runtimeSource(name) || learningSource(name) || name.startsWith('src/')) return true;
+  return /^java-puzzlers\/[A-Za-z0-9._/-]+\.(?:java|xml|json|md|mjs)$/.test(name) || /^characters\/[A-Za-z0-9._/-]+\.(?:md|txt|json|ya?ml|py|mjs|js|sh)$/.test(name) ||
+    /^docs\/windows[^/]*\.md$/.test(name) || /^scripts\/package[^/]*\.mjs$/.test(name) ||
     (name.startsWith('tests/') && (/\.(ts|tsx|js|jsx|mjs|cjs|json|xml|txt|md|py|java|ps1)$/.test(name) || name === 'tests/qa/.gitignore'));
 }
 function fail(code, identity = {}) { const error = new Error(code); error.identity = identity; throw error; }
@@ -179,13 +187,18 @@ function reserveWindowsPath(name, paths) {
   return true;
 }
 
+function validateFileIdentity(file) {
+  if (!file || typeof file !== 'object' || Array.isArray(file)) fail('INVALID_FILE_IDENTITY');
+  safeName(file.path);
+  if (!Number.isSafeInteger(file.bytes) || file.bytes < 0 || typeof file.sha256 !== 'string' || !hashSHA.test(file.sha256)) fail('INVALID_FILE_IDENTITY');
+}
+
 function validateSet(files) {
   if (!Array.isArray(files) || files.length > 20000) fail('INVALID_MANIFEST_FILES');
   const portablePaths = new Map();
   for (const file of files) {
-    safeName(file.path);
+    validateFileIdentity(file);
     if (!allowedSource(file.path) || !reserveWindowsPath(file.path, portablePaths)) fail('DUPLICATE_OR_DISALLOWED_PATH');
-    if (!Number.isSafeInteger(file.bytes) || file.bytes < 0 || !hashSHA.test(file.sha256 ?? '')) fail('INVALID_FILE_IDENTITY');
   }
   for (const name of requiredFiles) if (!files.some(f => f.path === name)) fail('MISSING_REQUIRED_FILE');
   if (runtimeTestImporters.some(name => files.some(f => f.path === name)) &&
@@ -221,39 +234,43 @@ export function verifyCopiedInputs(destination, files) {
     if (bytes.length !== file.bytes || digest(bytes) !== file.sha256) fail('COPIED_BYTES_MISMATCH');
   }
 }
+function externalInputs(root, revision, trustedManifest, manifestSha256, identity) {
+  if (!trustedManifest || typeof manifestSha256 !== 'string' || !hashSHA.test(manifestSha256)) fail('EXTERNAL_MANIFEST_AND_DIGEST_REQUIRED');
+  const manifestPath = noLinks(trustedManifest);
+  if (manifestPath === root || manifestPath.startsWith(root + path.sep)) fail('MANIFEST_MUST_BE_EXTERNAL');
+  const raw = fs.readFileSync(manifestPath);
+  if (raw.length > 16 * 1024 * 1024 || digest(raw) !== manifestSha256) fail('UNTRUSTED_MANIFEST_DIGEST');
+  let manifest;
+  try { manifest = JSON.parse(raw.toString('utf8')); } catch { fail('INVALID_MANIFEST'); }
+  if (typeof manifest?.sourceCommit !== 'string' || !fullSHA.test(manifest.sourceCommit)) fail('INVALID_MANIFEST');
+  identity.actualRevision = manifest.sourceCommit;
+  identity.manifestDigest = digest(raw);
+  if (manifest.sourceCommit !== revision) fail('MANIFEST_REVISION_MISMATCH');
+  return manifest.files;
+}
+
+function gitInputs(root, revision, identity) {
+  // Require the intended root, never a surrounding unrelated Git repository.
+  const topLevel = fs.realpathSync(text(git(root, ['rev-parse', '--show-toplevel'])));
+  if (topLevel !== root) fail('SOURCE_IS_NOT_GIT_ROOT');
+  const actualRevision = text(git(root, ['rev-parse', '--verify', 'HEAD^{commit}']));
+  identity.actualRevision = actualRevision;
+  if (actualRevision !== revision) fail('GIT_REVISION_MISMATCH', { actualRevision, trustMode: 'GIT_HEAD', manifestDigest: null });
+  if (git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).length) fail('DIRTY_SOURCE');
+  return verifyGitInputs(root, revision);
+}
+
 export function verifyAndCopy({ source, revision, destination, trustedManifest, manifestSha256 }) {
   const identity = { actualRevision: null, trustMode: trustedManifest ? 'EXTERNAL_MANIFEST_SHA256' : 'GIT_HEAD', manifestDigest: null };
   try {
-    if (!fullSHA.test(revision ?? '')) fail('INVALID_REVISION');
+    if (typeof revision !== 'string' || !fullSHA.test(revision)) fail('INVALID_REVISION');
     const root = noLinks(source);
     if (!fs.statSync(root).isDirectory()) fail('INVALID_SOURCE_ROOT');
-    let files, trustMode, manifestDigest = null;
-    if (trustedManifest || manifestSha256) {
-      if (!trustedManifest || !hashSHA.test(manifestSha256 ?? '')) fail('EXTERNAL_MANIFEST_AND_DIGEST_REQUIRED');
-      const manifestPath = noLinks(trustedManifest);
-      if (manifestPath === root || manifestPath.startsWith(root + path.sep)) fail('MANIFEST_MUST_BE_EXTERNAL');
-      const raw = fs.readFileSync(manifestPath);
-      if (raw.length > 16 * 1024 * 1024 || digest(raw) !== manifestSha256) fail('UNTRUSTED_MANIFEST_DIGEST');
-      let manifest;
-      try { manifest = JSON.parse(raw.toString('utf8')); } catch { fail('INVALID_MANIFEST'); }
-      identity.actualRevision = fullSHA.test(manifest.sourceCommit ?? '') ? manifest.sourceCommit : null;
-      identity.manifestDigest = digest(raw);
-      if (manifest.sourceCommit !== revision) fail('MANIFEST_REVISION_MISMATCH', { actualRevision: fullSHA.test(manifest.sourceCommit ?? '') ? manifest.sourceCommit : null, trustMode: 'EXTERNAL_MANIFEST_SHA256', manifestDigest: digest(raw) });
-      files = manifest.files;
-      validateSet(files);
-      trustMode = 'EXTERNAL_MANIFEST_SHA256'; manifestDigest = digest(raw);
-    } else {
-      // Require the intended root, never a surrounding unrelated Git repository.
-      const topLevel = fs.realpathSync(text(git(root, ['rev-parse', '--show-toplevel'])));
-      if (topLevel !== root) fail('SOURCE_IS_NOT_GIT_ROOT');
-      const actualRevision = text(git(root, ['rev-parse', '--verify', 'HEAD^{commit}']));
-      identity.actualRevision = actualRevision;
-      if (actualRevision !== revision) fail('GIT_REVISION_MISMATCH', { actualRevision, trustMode: 'GIT_HEAD', manifestDigest: null });
-      if (git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).length) fail('DIRTY_SOURCE');
-      files = verifyGitInputs(root, revision);
-      validateSet(files);
-      trustMode = 'GIT_HEAD';
-    }
+    const files = trustedManifest || manifestSha256
+      ? externalInputs(root, revision, trustedManifest, manifestSha256, identity)
+      : gitInputs(root, revision, identity);
+    validateSet(files);
+    const {trustMode, manifestDigest} = identity;
     // Check the full source set and every byte BEFORE creating the destination.
     verifyCopiedInputs(root, files);
     const dest = path.resolve(destination);

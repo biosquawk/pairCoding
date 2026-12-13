@@ -116,6 +116,10 @@ for (const [name, mutate] of [
   ['unknown lifecycle script', f => { const p = path.join(f.root, 'package.json'), pkg = JSON.parse(fs.readFileSync(p)); pkg.scripts.postinstall = 'echo do-not-run'; fs.writeFileSync(p, JSON.stringify(pkg)); }],
   ['changed build command', f => { const p = path.join(f.root, 'package.json'), pkg = JSON.parse(fs.readFileSync(p)); pkg.scripts.build += ' && echo do-not-run'; fs.writeFileSync(p, JSON.stringify(pkg)); }],
   ['missing tsx dependency', f => { const p = path.join(f.root, 'package.json'), pkg = JSON.parse(fs.readFileSync(p)); delete pkg.devDependencies.tsx; fs.writeFileSync(p, JSON.stringify(pkg)); }],
+  ['whitespace-only tsx dependency', f => { const p=path.join(f.root,'package.json'),pkg=JSON.parse(fs.readFileSync(p));pkg.devDependencies.tsx='  ';fs.writeFileSync(p,JSON.stringify(pkg)); }],
+  ['non-object scripts', f => { const p=path.join(f.root,'package.json'),pkg=JSON.parse(fs.readFileSync(p));pkg.scripts=[];fs.writeFileSync(p,JSON.stringify(pkg)); }],
+  ['missing mandatory start script', f => { const p=path.join(f.root,'package.json'),pkg=JSON.parse(fs.readFileSync(p));delete pkg.scripts.start;fs.writeFileSync(p,JSON.stringify(pkg)); }],
+  ['broken dev:full command dependency', f => { const p=path.join(f.root,'package.json'),pkg=JSON.parse(fs.readFileSync(p));delete pkg.scripts.server;fs.writeFileSync(p,JSON.stringify(pkg)); }],
   ['Windows device path', f => write(f.root, 'src/CON.ts', '// invalid Windows path\n')],
   ['Windows case alias', f => { write(f.root, 'src/alias.ts', '// lowercase\n'); write(f.root, 'src/ALIAS.ts', '// uppercase\n'); }],
   ['Windows directory case alias', f => { write(f.root, 'src/Views/a.ts', '// upper\n'); write(f.root, 'src/views/b.ts', '// lower\n'); }],
@@ -196,6 +200,18 @@ for (const name of recoveryFiles) test(`packager refuses missing mandatory recov
   const f = fixture(t); fs.unlinkSync(path.join(f.root, name)); f.revision = f.commit();
   const output = path.join(f.base, 'rejected'); pack(f, ['--output', output], 1);
   assert.equal(fs.existsSync(output), false);
+});
+
+test('operator configuration nested inside sources cannot leak into the Windows source ZIP',t=>{
+  const f=fixture(t);
+  const local=['src/.codex/auth.json','src/.npmrc','tests/.CODEX/private.json','examples/nested/.codex/config.json'];
+  for(const name of local) write(f.root,name,'synthetic local configuration');
+  const revision=f.commit();
+  const list=runPackageWindows(['--commit',revision,'--list'],f.root).trim().split('\n');
+  for(const name of local){
+    assert.equal(list.includes(name),false,name);
+    assert.equal(allowedSource(name),false,name);
+  }
 });
 
 const nativeLeaseFiles = ['tests/journal-lease-native/lease.test.ts', 'tests/journal-lease-native/lease-child.ts'];

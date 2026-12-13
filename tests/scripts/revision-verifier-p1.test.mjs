@@ -224,6 +224,23 @@ for (const name of ['tests/snapshots/snapshot-crash.test.ts', 'tests/snapshots/s
   });
 }
 
+test('typed revision and external file digests are validated before any copy',t=>{
+  const f=fixture(t),destination=path.join(f.base,'copy');
+  const verify=options=>verifyAndCopy({source:f.source,revision:f.revision,destination,...options});
+  assert.throws(()=>verify({revision:[f.revision]}),/INVALID_REVISION/);
+  const trust=archiveMode(f,manifest=>{
+    manifest.files[0].sha256=[manifest.files[0].sha256];
+    return manifest;
+  });
+  assert.throws(()=>verify({trustedManifest:trust.file,manifestSha256:[trust.digest]}),/EXTERNAL_MANIFEST_AND_DIGEST_REQUIRED/);
+  assert.throws(()=>verify({trustedManifest:trust.file,manifestSha256:trust.digest}),/INVALID_FILE_IDENTITY/);
+  for(const data of ['null','[]','{"sourceCommit":null}']){
+    fs.writeFileSync(trust.file,data);
+    assert.throws(()=>verify({trustedManifest:trust.file,manifestSha256:hash(data)}),/INVALID_MANIFEST/);
+  }
+  assert.equal(fs.existsSync(destination),false);
+});
+
 for (const name of ['tests/journal-lease-native/lease.test.ts', 'tests/journal-lease-native/lease-child.ts']) {
   test(`Git preflight rejects committed missing native lease input ${name}`, t => {
     assert.ok(requiredFiles.includes(name), name);
