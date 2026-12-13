@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { viewOffsets } from '../EditorView';
 import type { CoachContext } from './context';
 import { CONTEXT_DOCUMENT_BYTES, isCoachWriteAllowed, redactSecrets } from './context';
 import { isModelId } from './codexConfig';
@@ -187,14 +188,28 @@ function activeSourceView(context: Readonly<CoachContext>, active?: Document, pr
   return { lines: unchanged ? undefined : lines, complete, fingerprint, unchanged: unchanged || undefined };
 }
 
-function editorView(view: CoachContext['view']) {
+function selectionMatchesSource(view: NonNullable<CoachContext['view']>, active?: Document): boolean {
+  if (!active || view.path !== active.path || view.documentVersion !== active.version ||
+      !view.selection || view.selectionTruncated || (view.selectedText?.length ?? 0) <= 256) return false;
+  // Monaco coordinates refer to the raw file. Redaction can shift them in the
+  // provider's copy, so keep the selected text unless this exact slice matches.
+  try {
+    const offsets = viewOffsets(active.content, null, view.selection);
+    return !!offsets && active.content.slice(offsets.start, offsets.end) === view.selectedText;
+  } catch { return false; }
+}
+
+function editorView(view: CoachContext['view'], active?: Document) {
   if (!view) return null;
   const { cursor, selection, selectedText } = view;
+  const selectionFromActiveFile = selectionMatchesSource(view, active);
   return {
     cursor: cursor ? { line: cursor.line, column: cursor.column } : null,
     selection: selection ? { startLine: selection.startLine, startColumn: selection.startColumn,
       endLine: selection.endLine, endColumn: selection.endColumn } : null,
-    selectedText,
+    selectedText: selectionFromActiveFile ? undefined : selectedText,
+    selectionFromActiveFile: selectionFromActiveFile || undefined,
+    selectionTruncated: view.selectionTruncated || undefined,
   };
 }
 
@@ -291,7 +306,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     durableProject: memory.snapshot,
     activeFileLines: numbered?.lines,
     activeFileLinesUnchanged: numbered?.unchanged,
-    view: editorView(context.view),
+    view: editorView(context.view, active),
     ...(includeRun && runProjection(run, context.workspaceVersion, previous?.runId)),
     fileHistory: historyProjection(context.fileHistory, active),
     recentCoachEdits: recentCoachEdits(context, observed),

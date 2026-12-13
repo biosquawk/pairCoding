@@ -477,6 +477,34 @@ test('a simple comment omits unrelated failed-run history until a turn asks for 
   assert.deepEqual(followup.input.evidence, [{ index: 0, id: 'question' }, { index: 1, id: failed.runId }]);
 });
 
+test('a large selection already available in the active source is sent once', () => {
+  const path = 'main.py';
+  const text = 'sample_🧪'.repeat(500);
+  const content = `print(1)\n  ${text}\nprint(2)\n`;
+  const editorRequest = { intent: 'COMMENT' as const, path, line: 2, documentVersion: 1, text: 'Add a short comment about this selection' };
+  const view = { path, projectId: 'selection-fixture', documentVersion: 1, cursor: null,
+    selection: { startLine: 2, startColumn: 3, endLine: 2, endColumn: text.length + 3 },
+    selectedText: text, selectionTruncated: false };
+  const current = { ...context, documents: [{ path, version: 1, content }], editorRequest, view };
+  const fresh = exerciseTurn(current);
+  assert.ok('documents' in fresh.input);
+  assert.equal(fresh.input.documents[0].content, content);
+  assert.equal(fresh.input.view?.selectedText, undefined);
+  assert.equal(fresh.input.view?.selectionFromActiveFile, true);
+  assert.equal(JSON.stringify(fresh.input).split(text).length, 2);
+  const resumed = exerciseTurn(current, fresh.state);
+  assert.equal(resumed.input.view?.selectionFromActiveFile, true);
+  assert.equal(resumed.input.view?.selectedText, undefined);
+
+  const shorterSource = content.replace(text, 'one short line');
+  const redacted = exerciseTurn({ ...current, documents: [{path, version: 1, content: shorterSource}] });
+  assert.equal(redacted.input.view?.selectedText, text);
+  assert.equal(redacted.input.view?.selectionFromActiveFile, undefined);
+  const truncated = exerciseTurn({ ...current, view: { ...view, selectionTruncated: true } });
+  assert.equal(truncated.input.view?.selectedText, text);
+  assert.equal(truncated.input.view?.selectionTruncated, true);
+});
+
 test('a fresh editor turn keeps a small useful file inventory even when saved paths are long', () => {
   const nested = Array.from({ length: 8 }, () => 'directory'.repeat(12)).join('/');
   const omittedPaths = Array.from({ length: 997 }, (_, index) => `old-${index}/${nested}/source.py`);

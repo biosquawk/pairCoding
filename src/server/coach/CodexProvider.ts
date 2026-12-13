@@ -42,6 +42,7 @@ const COMPACT_EVIDENCE_INSTRUCTION = '\nFor HINT, evidenceIndices may contain on
 const COMPACT_RUN_INSTRUCTION = '\nWhen lastRunMatchesWorkspace is present, use the supplied lastRun or the previously supplied result. False means it describes an earlier workspace. A null lastRun clears the result. Distinguish current source, verified edits and measured test outcomes.';
 const COMPACT_CHAT_INSTRUCTION = '\nAnswer the current request.text using a decision from the schema. Recent chat is history. Avoid repeating answers or greetings. Attribute edits to the coach only within the committed spans in recentCoachEdits for this request. A span can include unchanged lines between changes. An entry with current=false describes an older file version. MUTE requires an explicit current request. If the exercise backup is absent, explain its absence in REPLY. File history is separate from exercise backups. The application confirms any change.';
 const COMPACT_SNAPSHOT_INSTRUCTION = '\nUse the latest snapshots array for zero-based snapshotIndex. Omission retains the previously supplied array and [] clears it. pathCount counts the permitted files. If paths is shorter it shows examples. The app resolves restore paths and asks for user approval.';
+const COMPACT_SELECTION_INSTRUCTION = '\nFor view.selectionFromActiveFile, read view.selection from the current activeFilePath source using one-based UTF-16 columns and an exclusive end.';
 export function codexCoachArgs(schemaPath:string,instructionsPath:string,configuration:Readonly<CodexConfig>=loadCodexConfig(), session?: {id?:string}):string[] {
   const config=[
     'mcp_servers={}', 'web_search="disabled"', 'cli_auth_credentials_store="file"', 'project_doc_max_bytes=0',
@@ -246,8 +247,9 @@ export class CodexCoachProvider implements CoachProvider {
       for (;;) {
         const resuming = !!thread.id;
         const turn = exerciseTurn(turnContext, thread.context);
+        const rules = applicationTurnRules + (turn.input.view?.selectionFromActiveFile ? COMPACT_SELECTION_INSTRUCTION : '');
         try {
-          return await this.invoke(JSON.stringify({ ...turn.input, applicationTurnRules }), schema, instruction, wrapper => {
+          return await this.invoke(JSON.stringify({ ...turn.input, applicationTurnRules: rules }), schema, instruction, wrapper => {
             if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper) ||
                 Object.keys(wrapper).some(key => key !== 'decision' && (key !== 'memoryNote' || !native)) ||
                 !Object.hasOwn(wrapper, 'decision') ||
