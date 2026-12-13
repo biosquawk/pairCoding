@@ -8,6 +8,7 @@ import type {ServerMessage, ServerPayloads} from '../../src/services/liveTypes';
 import type {SessionBundleV2} from '../../src/shared/runtime-v2';
 import {validateV2WireShape} from '../../src/shared/validation-v2';
 import {bundle} from '../frontend-cutover/fixtures';
+import {run} from '../client-v2/fixtures';
 
 const createdAt = '2026-11-20T15:00:00Z';
 type Sent = {type: string; messageId: string; payload: Record<string, unknown>};
@@ -155,6 +156,33 @@ test('a stale editor hint still attaches to the active file and never duplicates
   assert.equal(f.client.getState().activeHintBubble?.id,'old-anchor');
   assert.match(f.client.getState().activeHintBubble!.text,/Pełna odpowiedź w czacie/);
   assert.deepEqual(f.client.getState().chatEntries.map(entry=>entry.message),[text]);
+});
+
+test('a local test cue uses the workspace version acknowledged after the session snapshot and never fills chat', async t => {
+  const f = await fixture(t);
+  const snapshot: SessionBundleV2 = structuredClone(f.b);
+  snapshot.project.settings.aiConsent = true;
+  Object.assign(snapshot.session, {aiStatus:'READY', lifecycle:'RUNNING', coachMode:'ACTIVE_WATCHING'});
+  snapshot.session.timer.status = 'RUNNING';
+  f.receive(6, 'SESSION_SNAPSHOT', snapshot);
+  await setImmediate();
+  f.receive(7, 'ACK', { replyTo:'saved', status:'OK', workspaceVersion:2, documentVersion:2, controlEpoch:0, error:null });
+  const failed = { ...run(), status:'FAILED', workspaceVersionAtStart:2, testOutcome:'FAILED', finishedAt:createdAt,
+    outputTail:'[ERROR]   ParserTest.remove:3 expected: <42> but was: <0>', exitCode:1, testCount:3 } as const;
+  f.receive(8, 'RUN_STATE', failed);
+  assert.equal(f.client.getState().workspaceVersion, 2);
+  assert.match(f.client.getState().activeHintBubble?.text ?? '', /remove.*42.*0/);
+  f.client.dismissHintBubble();
+  f.receive(9, 'RUN_STATE', { ...failed, runId:'repeat' });
+  assert.equal(f.client.getState().activeHintBubble, null);
+  f.receive(10, 'RUN_STATE', { ...failed, status:'SUCCEEDED', runId:'passed', testOutcome:'PASSED', exitCode:0 });
+  f.receive(11, 'RUN_STATE', { ...failed, runId:'again' });
+  assert.ok(f.client.getState().activeHintBubble);
+  f.client.saveFileContent('main.txt', 'new draft');
+  assert.equal(f.client.getState().activeHintBubble, null);
+  f.receive(12, 'RUN_STATE', { ...failed, runId:'unsaved', outputTail:'' });
+  assert.equal(f.client.getState().activeHintBubble, null);
+  assert.deepEqual(f.client.getState().chatEntries, []);
 });
 
 test('V2 snapshots and updates accept incomplete telemetry and sanitized failure diagnostics', async t => {

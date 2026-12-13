@@ -1067,7 +1067,8 @@ export class LiveBackend {
       run: structuredClone(payload), seq, projectId: this.project.projectId, sessionId: this.session.sessionId,
     };
     if (this.synced) {
-      this.updateTestHint(payload, this.session);
+      // Saves can advance the workspace via ACK before another SESSION_STATE arrives.
+      this.updateTestHint(payload, { ...this.session, workspaceVersion: this.state.workspaceVersion });
       this.applyRuntimeProject(payload);
     } else {
       // RUN_OUTPUT can arrive before snapshot file reads finish. The console can
