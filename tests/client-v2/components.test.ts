@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { RuntimeSettingsV2 } from '../../src/components/RuntimeSettingsV2';
 import { buildRuntimeSettingsV2, type RuntimeSettingsDraftV2 } from '../../src/services/RuntimeClientV2';
 import { RuntimeStatusV2 } from '../../src/components/RuntimeStatusV2';
+import { verifyRuntimeSettingsBrowser } from './browser-proof';
 import { execution, fields, project, run, settings } from './fixtures';
 const draft=():RuntimeSettingsDraftV2=>({RUN_MAIN:{enabled:false,fields:{}},RUN_TESTS:{enabled:true,fields:{workingDirectory:'.','entry.kind':'TESTS','tests.paths':'tests/spec.txt','tests.names':'',timeoutMs:'1000'}}});
 test('descriptor exact-key settings builder supports tests-only, empty disable and preserves metadata',()=>{
@@ -35,4 +38,14 @@ test('GUI components have no runtime family/image/command/executor selection bra
     const source=await readFile(new URL(`../../src/components/${file}`,import.meta.url),'utf8');
     assert.doesNotMatch(source,/adapterFamily|SPRING_BOOT|java-maven|pylsp|jdt|Docker|imageLock|executable|dockerArgs|\.command\b/);
   }
+});
+
+test('Runtime settings keep keyboard focus and the current draft in Chromium', { timeout: 60_000 }, async t => {
+  await mkdir('target', { recursive: true });
+  const output = await mkdtemp(path.resolve('target/runtime-settings-browser-'));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  await verifyRuntimeSettingsBrowser({
+    output,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  });
 });
