@@ -128,6 +128,9 @@ Kredyty są szacunkiem aplikacji opartym na zapisanych stawkach modelu.
 Trener sieciowy uruchamia się po pytaniu na czacie lub po zapisaniu prośby
 w komentarzu w edytorze. Gdy zaczynasz komentarz od `AI:` i jeszcze piszesz,
 trener czeka 3,5 s od ostatniej zmiany prośby bez końcowej interpunkcji.
+Samą literę lub początek pytania po `AI:`, np. `j`, `jak` albo `czy możesz`,
+możesz zostawić na dłużej. Trener poczeka na dalszy ciąg. Krótkie prośby
+takie jak `AI: pomóż` działają bez interpunkcji.
 Znak zapytania skraca ten czas do 1,2 s. Usunięcie pytania przed wysłaniem
 anuluje oczekiwanie. Automatyczny zapis odzyskanego draftu po odświeżeniu
 lub ponownym połączeniu nie wysyła prośby do trenera. Wpisanie etykiety

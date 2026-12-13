@@ -56,6 +56,16 @@ test('a repeated explicit comment targets its new line without reactivating a mo
   }
   assert.equal(committedEditorRequest(before, question + '\nclass First {}\nclass Second {}', undefined, false), undefined);
 });
+test('only an unfinished cue stays local, punctuation or a short complete request still asks the coach',()=>{
+  for(const cue of ['AI: j','ai: jak','Ai: jak mogę','AI: can you','AI: how do I']) {
+    assert.equal(request('', '// '+cue, undefined, false),undefined);
+    assert.equal(request('', '# '+cue, undefined, true),undefined);
+    assert.equal(committedEditorRequest('', '// '+cue+'?', undefined, false)?.intent,'HINT');
+  }
+  for(const cue of ['AI: pomóż','AI: help','AI: dlaczego?', 'AI: wyjaśnij pętlę'])
+    assert.equal(committedEditorRequest('', '// '+cue, undefined, false)?.intent,'HINT');
+});
+
 test('ordinary code and prose are not requests; delimiter handling and bounded input', () => {
   const ordinary = [
     'String label = "Could be null.";', 'int x = test ? 1 : 0;', '// TODO?', '// Odłóż na później',

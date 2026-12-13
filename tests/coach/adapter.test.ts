@@ -162,6 +162,32 @@ test('brief thinking pauses in an AI comment send only the final question, even 
   assert.equal(calls.length, 1);
 });
 
+test('a long thinking break after an unfinished AI prefix does not pay for a turn', async t => {
+  const calls:string[]=[];
+  const f=fixture(t,{name:'draft',mode:'CODEX',async decide(ctx){
+    calls.push(ctx.editorRequest!.text);
+    return {kind:'REPLY',text:'Check the test.'};
+  }});
+  f.session.noteCommittedEditorPath('main.py');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const initial=f.workspace.getDocument('main.py').content;
+  let before=initial;
+  const type=(text:string)=>{
+    const saved=initial+'# AI: '+text;
+    f.adapter.savedEdit(f.studentWrite(saved),before,'TYPING');
+    before=saved;
+  };
+  for(const partial of ['j','ja','jak','jak mogę','czy','czy możesz','h','how','how do I','can you']){
+    type(partial);
+    t.mock.timers.tick(60_000);
+    await Promise.resolve();
+    assert.deepEqual(calls,[],partial);
+  }
+  type('can you explain the zero case?');
+  t.mock.timers.tick(4000);
+  assert.deepEqual(calls,['AI: can you explain the zero case?']);
+});
+
 test('a short editor prompt without punctuation still reaches the coach once after the longer pause', async t => {
   const calls: string[] = [];
   const f = fixture(t, {name:'short question',mode:'CODEX',async decide(ctx) {

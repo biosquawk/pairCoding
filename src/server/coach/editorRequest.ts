@@ -55,7 +55,12 @@ function commandIntent(text: string): SourceRequest['intent'] | undefined {
   if (edit) return 'EDIT';
 }
 
+// A learner can pause for minutes after starting a question. Duration alone
+// cannot distinguish these fragments from a finished, short prompt like "pomóż".
+const unfinishedCue = /^ai\s*:\s*(?:\p{L}|ja|jak(?:\s+(?:mam|mog[eę]|to))?|co|czy(?:\s+mo[zż]esz)?|prosz[eę]|how(?:\s+(?:do|can|should)(?:\s+i)?)?|can(?:\s+you)?|could(?:\s+you)?|what(?:\s+(?:is|should|do)(?:\s+i)?)?|please)$/iu;
+
 function isHintRequest(text: string): boolean {
+  if (unfinishedCue.test(text)) return false;
   if (presenceQuestion.test(text) || /^ai\s*:\s*\S/iu.test(text)) return true;
   return problemQuestion.test(text) || nextStep.test(text) || polite.test(text) ||
     question.test(text) || action.test(text) && topic.test(text);
