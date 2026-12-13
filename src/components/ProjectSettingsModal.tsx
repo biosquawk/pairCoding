@@ -4,7 +4,7 @@ import { t, problemText } from '../i18n';
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { ProjectSettings, SnapshotItem, TaskMode } from '../types/paircoach';
 import { parseRunProfiles, parseContextPatterns } from '../services/settingsValidation';
 import { Bot, Code2, FileCheck, RotateCcw, Settings, X } from 'lucide-react';
@@ -43,23 +43,32 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   const [settingsError, setSettingsError] = useState('');
   const [openingVersion, setOpeningVersion] = useState<number | null>(isOpen && connected ? settingsVersion : null);
   const [saving, setSaving] = useState(false);
+  const busy = saving || opening;
   useEffect(() => { if (isOpen) { setFolderPath(rootPath ?? ''); setFolderError(''); } }, [isOpen, rootPath]);
   useEffect(() => {
-    if (!isOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
     const dialog = dialogRef.current;
-    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>('button, input, textarea, select, [tabindex="0"]') ?? []).filter(el => !el.matches(':disabled') && el.getClientRects().length > 0);
-    focusable()[0]?.focus();
+    if (!isOpen || !dialog) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const focusable = () => Array.from(dialog.querySelectorAll<HTMLElement>('button, input, textarea, select, details > summary:first-of-type, [tabindex="0"]'))
+      .filter(el => !el.matches(':disabled') && el.getClientRects().length > 0);
+    (focusable()[0] ?? dialog).focus();
     const keys = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); if(!dialog?.getAttribute('aria-busy') || dialog.getAttribute('aria-busy')==='false')onClose(); }
+      const awaitingConfirmation = dialog.getAttribute('aria-busy') === 'true';
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (!awaitingConfirmation) onClose();
+      }
       if (event.key !== 'Tab') return;
-      const targets = focusable(), first = targets[0], last = targets[targets.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      const targets = awaitingConfirmation ? [] : focusable();
+      const first = targets[0], last = targets.at(-1), active = document.activeElement;
+      if (targets.some(target => target === active) && active !== (event.shiftKey ? first : last)) return;
+      event.preventDefault();
+      ((event.shiftKey ? last : first) ?? dialog).focus();
     };
-    dialog?.addEventListener('keydown', keys);
-    return () => { dialog?.removeEventListener('keydown', keys); previous?.focus(); };
+    dialog.addEventListener('keydown', keys);
+    return () => { dialog.removeEventListener('keydown', keys); previous?.focus(); };
   }, [isOpen]);
+  useLayoutEffect(() => { if (isOpen && busy) dialogRef.current?.focus(); }, [isOpen, busy]);
   const [aiConsent, setAiConsent] = useState(settings.aiConsent);
   const [taskMode, setTaskMode] = useState<TaskMode>(settings.taskMode);
   const [taskFilePath, setTaskFilePath] = useState(settings.taskFilePath);
@@ -84,7 +93,6 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   }, [isOpen, connected, settings, settingsVersion, openingVersion]);
 
   if (!isOpen) return null;
-  const busy = saving || opening;
   const canSubmit = connected && canSave && openingVersion === settingsVersion && !busy;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -103,7 +111,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4 select-none">
-      <div ref={dialogRef} aria-busy={busy} role="dialog" aria-modal="true" aria-label={t("Ustawienia Projektu i Trenera AI")} className="bg-zinc-900 border border-zinc-800 rounded-xl max-w-lg max-h-[90vh] overflow-y-auto w-full shadow-2xl p-5 text-zinc-200">
+      <div ref={dialogRef} tabIndex={-1} aria-busy={busy} role="dialog" aria-modal="true" aria-label={t("Ustawienia Projektu i Trenera AI")} className="bg-zinc-900 border border-zinc-800 rounded-xl max-w-lg max-h-[90vh] overflow-y-auto w-full shadow-2xl p-5 text-zinc-200">
         <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
           <div className="flex items-center gap-2 font-bold text-sm text-zinc-100">
             <Settings className="w-4 h-4 text-blue-400" />
