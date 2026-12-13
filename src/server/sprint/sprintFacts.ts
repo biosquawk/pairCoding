@@ -1,13 +1,51 @@
 import type {LearningPack,SprintState,SprintAttempt} from '../../shared/sprint';
 import {currentAttempt} from '../../shared/sprint';
+// A sprint can retain 1,000 runs per attempt. Limit only the interactive
+// model input. Selection, reports and persisted data use the complete history.
+const recentRunLimit=8;
+const candidateLimit=12;
+const fragmentBytes=8192;
+
+function recentRuns(attempt:SprintAttempt,version:number) {
+  const recent=attempt.runs.slice(-recentRunLimit);
+  if (attempt.runs.length>recent.length && !recent.some(run=>run.inputVersion===version)) {
+    // A late result for older code must not push the latest current result out.
+    for(let i=attempt.runs.length-recent.length-1;i>=0;i--) {
+      if(attempt.runs[i].inputVersion===version) {recent[0]=attempt.runs[i];break;}
+    }
+  }
+  return recent.map(run=>({...run,current:run.inputVersion===version}));
+}
+
+function selectedSources(available:LearningPack['sources']) {
+  const sources:LearningPack['sources']=[];
+  let remaining=fragmentBytes;
+  for (const source of available) {
+    // Preserve full fragments and verbatim quotes. Only assigned sources can be cited.
+    const bytes=Buffer.byteLength(JSON.stringify(source))+1;
+    if (bytes>remaining) continue;
+    remaining-=bytes;
+    sources.push(source);
+  }
+  return sources;
+}
+
 export function sprintContext(pack:LearningPack,s:SprintState|undefined,version:number) {
   if(!s||s.status!=='ACTIVE')return undefined;
   const attempt=currentAttempt(s),task=pack.tasks.find(t=>t.id===attempt.taskId);
   if(!task)return undefined;
+  const runs=recentRuns(attempt,version);
+  const available=pack.tasks.filter(t=>t.ready&&s.topics.includes(t.topicId)&&t.id!==task.id);
+  const candidates=available.slice(0,candidateLimit);
+  const recommended=available.find(t=>t.id===s.recommendation.taskId);
+  if (recommended && !candidates.includes(recommended)) candidates[candidateLimit-1]=recommended;
+  const linked=pack.sources.filter(source=>task.sourceIds.includes(source.id));
+  const sources=selectedSources(linked);
+  const omitted={runs:attempt.runs.length-runs.length,candidates:available.length-candidates.length,sources:linked.length-sources.length};
   return {sprintId:s.sprintId,attemptId:attempt.attemptId,task:{id:task.id,topicId:task.topicId,difficulty:task.difficulty,title:task.title},
-    candidates:pack.tasks.filter(t=>t.ready&&s.topics.includes(t.topicId)&&t.id!==task.id).map(t=>({id:t.id,title:t.title,topicId:t.topicId,difficulty:t.difficulty})),
-    runs:attempt.runs.map(r=>({...r,current:r.inputVersion===version})),selfAssessment:attempt.selfAssessment,help:attempt.help,
-    sources:pack.sources.filter(source=>task.sourceIds.includes(source.id))};
+    candidates:candidates.map(t=>({id:t.id,title:t.title,topicId:t.topicId,difficulty:t.difficulty})),
+    runs,selfAssessment:attempt.selfAssessment,help:attempt.help,sources,
+    ...(Object.values(omitted).some(Boolean)?{omitted}:{})};
 }
 export type SprintCoachContext=NonNullable<ReturnType<typeof sprintContext>>;
 export interface SprintReportFacts {sprint:SprintState;tasks:LearningPack['tasks'];sources:LearningPack['sources']}
@@ -45,7 +83,9 @@ export function localSprintReport(f:SprintReportFacts,locale:'pl'|'en'):string {
 }
 
 export function projectSprintContext(c:SprintCoachContext):SprintCoachContext {
-  return {sprintId:c.sprintId,attemptId:c.attemptId,task:{id:c.task.id,topicId:c.task.topicId,difficulty:c.task.difficulty,title:c.task.title},
+  return {sprintId:c.sprintId,attemptId:c.attemptId,
+    ...(c.omitted && {omitted:{runs:c.omitted.runs,candidates:c.omitted.candidates,sources:c.omitted.sources}}),
+    task:{id:c.task.id,topicId:c.task.topicId,difficulty:c.task.difficulty,title:c.task.title},
     candidates:c.candidates.map(t=>({id:t.id,title:t.title,topicId:t.topicId,difficulty:t.difficulty})),
     runs:c.runs.map(r=>({runId:r.runId,inputVersion:r.inputVersion,outcome:r.outcome,testCount:r.testCount,current:r.current})),
     selfAssessment:c.selfAssessment,help:c.help,

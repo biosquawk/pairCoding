@@ -857,3 +857,14 @@ test('shared auth waits for the lease and preserves the synthetic CLI refresh', 
   assert.match(await readFile(host,'utf8'), /refreshed/);
   assert.match(await readFile(managed,'utf8'), /refreshed/);
 });
+
+test('exercise authoring keeps conclusions for the learner without adding rules to ordinary turns',()=>{
+  const edit={...context,taskEditPath:'challenge.md'};
+  for (const format of ['lines','range'] as const) {
+    const rules=coachTurnRules(edit,format);
+    assert.match(rules,/EDIT on taskFilePath/);
+    assert.match(rules,/learner to derive the result/);
+    assert.match(rules,/Keep answers out.*complexity bounds.*solution code/);
+    assert.doesNotMatch(coachTurnRules(context,format),/Set an unsolved problem/);
+  }
+});

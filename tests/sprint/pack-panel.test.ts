@@ -20,8 +20,8 @@ test('SprintPanel uses Java and REST pack defaults and only displays current-ver
     import {createRoot} from 'react-dom/client';
     import {SprintPanel} from './src/components/SprintPanel';
     const packs=${JSON.stringify(packs)};let state=${JSON.stringify(new MockBackendSimulator().getFullState())};
-    const actions=[];let index=0,completedSprint=null,reads=0;
-    const client={readSprint:async()=>{reads++;return {pack:packs[index],sprint:completedSprint,currentVersion:completedSprint?1:null};},
+    const actions=[];let index=0,completedSprint=null,reads=0,version=1;
+    const client={readSprint:async()=>{reads++;return {pack:packs[index],sprint:completedSprint,currentVersion:completedSprint?version:null};},
       sprintAction:async(kind,extra)=>{actions.push({kind,...extra});return {pack:packs[index],sprint:null,currentVersion:null};}};
     const root=createRoot(document.getElementById('root'));
     const render=key=>root.render(React.createElement(SprintPanel,{key,client,state}));
@@ -36,6 +36,14 @@ test('SprintPanel uses Java and REST pack defaults and only displays current-ver
         state={...state,workspaceVersion:1};render('results');
       },
       edit:()=>{state={...state,workspaceVersion:2};render('results');},
+      run:status=>{
+        version=2;
+        const passed=status==='SUCCEEDED';
+        completedSprint=structuredClone(completedSprint);
+        completedSprint.recommendation.reason=passed?'PASSED_NEXT':'AVAILABLE_IN_SELECTED_TOPICS';
+        if(passed)completedSprint.attempts[0].runs.push({runId:'new',inputVersion:2,outcome:'PASSED',testCount:2});
+        state={...state,activeRun:{runId:'new',status,testOutcome:passed?'PASSED':'UNKNOWN'}};render('results');
+      },
     };
   `,resolveDir:process.cwd()},outfile:path.join(dir,'panel.js'),bundle:true,platform:'browser',format:'iife',jsx:'automatic',
     define:{'process.env.NODE_ENV':'"production"'}});
@@ -69,5 +77,11 @@ test('SprintPanel uses Java and REST pack defaults and only displays current-ver
   await expect(recentPass).toHaveCount(0);
   await expect(page.getByText('Dobór z wybranych tematów',{exact:true})).toBeVisible();
   assert.equal(await page.evaluate(()=>(window as any).fixture.reads()),reads,'editing does not fetch another sprint');
+  await page.evaluate(()=>(window as any).fixture.run('RUNNING'));
+  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.reads())).toBe(reads+1);
+  await page.evaluate(()=>(window as any).fixture.run('SUCCEEDED'));
+  await expect(recentPass).toBeVisible({timeout:2500});
+  await expect(page.getByLabel('Pewność (opcjonalnie)')).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>(window as any).fixture.reads())).toBe(reads+2);
   assert.deepEqual(errors,[]);
 });

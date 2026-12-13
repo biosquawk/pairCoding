@@ -189,12 +189,21 @@ To instrukcja obsługi kandydata, nie deklaracja zakończenia odbioru LIVE.
    Edytuj i poczekaj na ACK zapisu. W **Środowisko** poczekaj na rzeczywiste
    **Gotowy (READY)** profilu, następnie wybierz **Uruchom testy / Run Tests**.
    Zamierzony FAIL startera jest początkiem zadania, nie oceną umiejętności.
+   Wynik pojawia się w panelu po zakończeniu testów. Dalsza edycja kodu
+   unieważnia oznaczenie sukcesu dla bieżącej wersji. Przykład otwarty
+   w poprzedniej próbie nie odsłania się sam w nowej.
    HTTP Main / **Uruchom program** wymaga osobno jawnego przygotowania
    instalacyjnego mostu HTTP NAT i zgodnego potwierdzenia silnika; demo18130
    tego nie przygotowuje. Gotowość testów nie oznacza gotowości HTTP Main.
 4. **Dalej / Next** i **Łatwiejsze / Easier** wybierasz ręcznie: wynik testu
    nie przełącza zadania automatycznie. Powrót do wcześniejszego zadania
    zachowuje własny kod i historię; deklaracja „umiem” nie zastępuje PASSED.
+   W rozmowie trener dostaje do 8 ostatnich wyników z danej próby.
+   Jeśli najnowszy wynik dla aktualnej wersji wypadłby poza ten zakres,
+   zajmuje miejsce najstarszego z ośmiu. Do kontekstu sprintu trafia do 12
+   kolejnych propozycji oraz całe fragmenty materiału do 8 KiB. Trener
+   otrzymuje liczbę pominiętych pozycji. Historia i lokalne podsumowanie
+   zachowują wyniki wszystkich uruchomień.
 5. Zachowaj cały folder projektu: `NAZWA.paircoding.json`, kod w
    `sprint-rest-spring-v1/tasks/<id>/` i stan/postęp w
    `.pairCoding/codex/state.json`. Po ponownym otwarciu tego samego pliku

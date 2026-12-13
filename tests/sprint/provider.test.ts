@@ -8,7 +8,8 @@ import {CodexCoachProvider} from '../../src/server/coach/CodexProvider';
 import {CoachAdapter} from '../../src/server/CoachAdapter';
 import {DurableProjectStore} from '../../src/server/DurableProjectStore';
 import {readLearningPack} from '../../src/server/sprint/LearningPack';
-import {sprintContext} from '../../src/server/sprint/sprintFacts';
+import {localSprintReport,projectSprintContext,sprintContext,sprintReportFacts} from '../../src/server/sprint/sprintFacts';
+import {validSprint} from '../../src/shared/sprint';
 import type {CoachContext} from '../../src/server/coach/context';
 import type {SprintState} from '../../src/shared/sprint';
 import {nativeUsageFixture} from '../coach/native-usage-fixture';
@@ -89,4 +90,48 @@ for(const unknown of [false,true])test('TEST201 admitted source IDs: '+(unknown?
   const hint=events.find(e=>e.type==='COACH_HINT_BUBBLE');assert.ok(hint);assert.equal(hint.payload.text.length<=400,true);
   const citation=events.find(e=>e.type==='CHAT_REPLY'&&e.payload.text.includes(sprint.sources[0].quote!));assert.ok(citation);assert.ok(sprint.sources[0].text.includes(sprint.sources[0].quote!));
  }
+});
+
+test('a long exercise sends recent run evidence once, preserving full history for the local report',t=>{
+ const long=structuredClone(s);
+ const attempt=long.attempts[0];
+ attempt.runs=Array.from({length:1000},(_,i)=>({runId:'test-'+i,inputVersion:i+1,
+   outcome:i===999?'PASSED':'FAILED',testCount:3}));
+ assert.equal(validSprint(long),true);
+ const wire=projectSprintContext(sprintContext(pack,long,1000)!);
+ assert.equal(wire.runs.at(-1)?.runId,'test-999');
+ assert.equal(wire.runs.at(-1)?.current,true);
+ assert.equal(wire.runs.at(-1)?.outcome,'PASSED');
+ assert.ok(wire.runs.slice(0,-1).every(run=>!run.current));
+ const bytes=Buffer.byteLength(JSON.stringify(wire));
+ t.diagnostic('Interactive sprint snapshot: '+bytes+' bytes');
+ assert.ok(bytes<5000,'model input for 1,000 test results was '+bytes+' bytes');
+ assert.equal(wire.runs.length,8);
+ assert.equal(wire.omitted?.runs,992);
+ const older=projectSprintContext(sprintContext(pack,long,1)!);
+ assert.equal(older.runs.find(run=>run.current)?.runId,'test-0');
+ assert.equal(older.runs.at(-1)?.runId,'test-999');
+ const facts=sprintReportFacts(pack,long);
+ assert.equal(facts.sprint.attempts[0].runs.length,1000);
+ assert.equal(long.attempts[0].runs.length,1000);
+ for(const locale of ['pl','en'] as const) assert.match(localSprintReport(facts,locale),/1 PASSED.*999 FAILED/);
+});
+
+test('a large source pack keeps entire selected fragments, recommendation and provenance within the turn',t=>{
+ const many=structuredClone(pack),long=structuredClone(s);
+ const active=many.tasks.find(task=>task.id===long.attempts[0].taskId)!;
+ many.sources=Array.from({length:40},(_,i)=>({...pack.sources[0],id:'source-'+i,text:'description '+i+' '+'x'.repeat(3600),quote:'description '+i}));
+ active.sourceIds=many.sources.map(source=>source.id);
+ many.tasks=[active,...Array.from({length:40},(_,i)=>({...active,id:'variant-'+i,ready:true}))];
+ long.recommendation={taskId:'variant-39',reason:'PASSED_NEXT'};
+ const wire=projectSprintContext(sprintContext(many,long,1)!);
+ const bytes=Buffer.byteLength(JSON.stringify(wire));
+ t.diagnostic('Interactive sprint snapshot: '+bytes+' bytes');
+ assert.ok(bytes<12000,'model input for 40 linked fragments was '+bytes+' bytes');
+ assert.ok(wire.sources.length>0);
+ for(const source of wire.sources) assert.deepEqual(source,many.sources.find(item=>item.id===source.id));
+ assert.ok(wire.candidates.some(item=>item.id==='variant-39'));
+ assert.equal(wire.omitted?.sources,40-wire.sources.length);
+ assert.equal(wire.omitted?.candidates,40-wire.candidates.length);
+ assert.equal(sprintReportFacts(many,long).sources.length,40);
 });

@@ -45,6 +45,13 @@ export function hasCurrentSprintPass(attempt: SprintAttempt | undefined, version
   return false;
 }
 
+function difficultyChange(action:SprintAction, attempt:SprintAttempt|undefined, passed:boolean, version:number|null) {
+  if (action !== 'next') return action;
+  if (passed) return (attempt?.selfAssessment??3)>=4 ? 'harder' : 'next';
+  const failures=attempt?.runs.filter(r=>r.outcome==='FAILED'&&r.inputVersion===version).length??0;
+  return failures>=2 ? 'easier' : 'next';
+}
+
 export function selectTask(pack:LearningPack,s:SprintState,action:SprintAction,version:number|null):SprintState['recommendation'] {
   const attempt=s.attempts.find(a=>a.attemptId===s.activeAttemptId);
   const current=pack.tasks.find(t=>t.id===attempt?.taskId);
@@ -52,9 +59,8 @@ export function selectTask(pack:LearningPack,s:SprintState,action:SprintAction,v
   let candidates=pack.tasks.filter(t=>t.ready && s.topics.includes(t.topicId) && t.id!==current?.id);
   const same=candidates.filter(t=>t.topicId===current?.topicId);
   const passed=hasCurrentSprintPass(attempt,version);
-  const failures=attempt?.runs.filter(r=>r.outcome==='FAILED'&&r.inputVersion===version).length??0;
-  const harder=action==='harder'||(action==='next'&&passed&&(attempt?.selfAssessment??3)>=4);
-  const easier=action==='easier'||(action==='next'&&!passed&&failures>=2);
+  const change=difficultyChange(action,attempt,passed,version);
+  const harder=change==='harder',easier=change==='easier';
   if(easier) {
     candidates=same.filter(t=>t.difficulty<(current?.difficulty??s.startLevel));
     if(!candidates.length)return {taskId:null,reason:'NO_EASIER_HINT_AVAILABLE'};

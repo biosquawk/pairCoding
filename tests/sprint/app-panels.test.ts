@@ -101,6 +101,15 @@ test('App keeps one current sprint and Next action across repeated task/environm
         nodes[0].click();
       }),
       exampleCalls:()=>exampleCalls,
+      sprintStatus:status=>act(async()=>{
+        smallView={...smallView,sprint:{...smallView.sprint,status}};
+        state={...state,durableProject:{...state.durableProject,sprint:smallView.sprint}};notify();
+      }),
+      differentAttempt:()=>act(async()=>{
+        const old=smallView.sprint;
+        smallView={...smallView,sprint:{...old,activeAttemptId:'another',attempts:[{...old.attempts[0],attemptId:'another'}]}};
+        state={...state,durableProject:{...state.durableProject,sprint:smallView.sprint}};notify();
+      }),
       clearChat:()=>act(async()=>{state={...state,chatEntries:[]};notify();}),
       post: (sender,message)=>act(async()=>{
         state={...state,chatEntries:[...state.chatEntries,{id:message,sender,message,timestamp:2}]};
@@ -414,6 +423,9 @@ test('App keeps one current sprint and Next action across repeated task/environm
   const readEnd=await smallGeometry();
   assert.ok(readEnd.text.scrollTop>100,'task end remains reachable independently of expanded source');
   assert.deepEqual(readEnd.body,reached.body,'reading scroll does not displace its reserved viewport');
+  await page.evaluate(()=>(window as any).__appPanels.differentAttempt());
+  await expect(example,'A new attempt does not inherit the previous attempt’s open hint').toHaveCount(0,{timeout:2500});
+  assert.equal(await page.evaluate(()=>(window as any).__appPanels.exampleCalls()),1);
   await page.evaluate(()=>(window as any).__appPanels.longChat());
   await page.evaluate(()=>(window as any).__appPanels.click('#sidebar-tab-chat'));
   await expect.poll(async()=>{const g=await geometry();return g.scrollers.some(s=>s.scrollTop>100&&Math.abs(s.scrollTop+s.clientHeight-s.scrollHeight)<2);},
@@ -426,6 +438,30 @@ test('App keeps one current sprint and Next action across repeated task/environm
   await expect(page.locator('#sidebar-tab-task')).toHaveAttribute('aria-selected','true');
   await expect(page.locator('#sidebar-panel-files')).toBeHidden();
   console.log(JSON.stringify({stage:'small-source-text-reachable-chat-return',reached,readEnd,returnedSmall}));
+  await page.evaluate(()=>(window as any).__appPanels.sprintStatus('SUSPENDED'));
+  await expect(page.getByRole('button',{name:'Wznów sprint'})).toBeVisible();
+  await page.evaluate(()=>(window as any).__appPanels.sprintStatus('FINISHED'));
+  await page.evaluate(()=>(window as any).__appPanels.browserEvents());
+  const panel=page.locator('.pc-sprint');
+  await panel.getByRole('button',{name:'Nowy sprint'}).click();
+  const minutes=panel.getByLabel('Minuty');
+  const begin=panel.getByRole('button',{name:'Rozpocznij sprint'});
+  await expect(minutes).toHaveValue('45');
+  await expect(begin).toBeEnabled();
+  for (const invalid of ['0','1.5','1441']) {
+    await minutes.fill(invalid);
+    await expect(begin).toBeDisabled();
+  }
+  await minutes.fill('30');
+  await expect(begin).toBeEnabled();
+  const topic=panel.getByRole('checkbox').first();
+  await topic.uncheck();
+  await expect(begin).toBeDisabled();
+  await topic.check();
+  await expect(begin).toBeEnabled();
+  await panel.getByRole('button',{name:'Anuluj'}).click();
+  await expect(panel.getByRole('button',{name:'Nowy sprint'})).toBeVisible();
+  assert.equal(await page.evaluate(()=>(window as any).__appPanels.exampleCalls()),1);
   await page.evaluate(()=>(window as any).__appPanels.close());
   assert.deepEqual(errors,[],'no duplicate-key, reconciliation, or React warnings');
   assert.deepEqual(external,[],'fixture requests stay on the loopback origin');
