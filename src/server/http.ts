@@ -21,7 +21,7 @@ import { WorkspaceService } from './WorkspaceService';
 import { SessionController } from './SessionController';
 import { WriteGate } from './WriteGate';
 import { CoachAdapter, type CoachProvider } from './CoachAdapter';
-import { ReportService, REPORT_SYSTEM_PROMPT, type FrozenFacts, type ReportSummary } from './ReportService';
+import { ReportService, REPORT_HISTORY_LIMIT, REPORT_SYSTEM_PROMPT, type FrozenFacts, type ReportSummary } from './ReportService';
 import { isContextPathAllowed, matchesContextPattern, redactChatText, redactSecrets, REPORT_AI_BYTES } from './coach/context';
 import type { Settings } from '../shared/protocol';
 import {projectCoachRunFacts, projectRunFacts, type RunFacts} from './coach/runFacts';
@@ -78,8 +78,22 @@ function findReportTrimTargets(root: { value: unknown }) {
   return { text, array };
 }
 
+// Limit chronological history before trimming individual fields. Otherwise old
+// Run IDs can crowd out the learner's question and even short source snippets.
+function limitReportHistory(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const facts = value as Record<string, unknown>;
+  for (const [key, omitted] of [['runs', 'earlierRunsOmitted'], ['events', 'earlierEventsOmitted']]) {
+    const history = facts[key];
+    if (!Array.isArray(history) || history.length <= REPORT_HISTORY_LIMIT) continue;
+    facts[omitted] = history.length - REPORT_HISTORY_LIMIT;
+    facts[key] = history.slice(-REPORT_HISTORY_LIMIT);
+  }
+}
+
 export function fitReportPayload<T>(value: T, budget = REPORT_AI_BYTES): T {
   const root = { value: structuredClone(value) };
+  limitReportHistory(root.value);
   while (Buffer.byteLength(JSON.stringify(root.value), 'utf8') > budget) {
     const { text, array } = findReportTrimTargets(root);
     if (!text) {

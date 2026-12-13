@@ -208,3 +208,58 @@ test('local report uses readable Run numbers and time while structured evidence 
   assert.doesNotMatch(report.markdown!,/fd6ee950|snapshot1|12345 ms/);
   assert(report.evidenceIds.includes(f.runs[0].runId));
 });
+
+for(const locale of ['pl','en'])test('local report keeps the final correction after the first 30 attempts in '+locale,async t=>{
+  const {service}=fixture(t),s=service(),f=facts();
+  f.locale=locale;
+  f.runs=Array.from({length:31},(_,i)=>({
+    runId:'fd6ee950-44ab-4ec0-961b-'+String(i).padStart(12,'0'),
+    mode:'RUN_TESTS',status:i===30?'SUCCEEDED':'FAILED',testOutcome:i===30?'PASSED':'FAILED',
+    testCount:i===30?3:null,workspaceChangedDuringRun:i===29,
+  } as FrozenFacts['runs'][number]));
+  s.finish('COMPLETED',f);
+  await until(()=>s.get(f.session.sessionId).status!=='PENDING');
+  const current=s.get(f.session.sessionId);
+  assert.equal(current.status,'READY');
+  assert.match(current.markdown!,locale==='en'?/Run 31 \(tests\): tests passed; test count: 3/:/Uruchomienie 31 \(testy\): testy zaliczone; liczba testów: 3/);
+  assert.match(current.markdown!,locale==='en'?/source changed during execution/:/kod zmieniono podczas wykonania/);
+  assert.doesNotMatch(current.markdown!,/^(?:- Run|- Uruchomienie) 1 /m);
+  assert.ok(current.evidenceIds.includes(f.runs[30].runId));
+  assert.ok(current.evidenceIds.includes(f.runs[0].runId));
+});
+
+test('a report at the evidence cap retains its snapshot, final run and last chat without changing the saved facts',async t=>{
+  const {service,materialPath}=fixture(t),s=service(),f=facts();
+  f.aiConsent=false;
+  f.runs=Array.from({length:1001},(_,i)=>({runId:'run-'+i,status:'SUCCEEDED',mode:'RUN_MAIN',exitCode:0,
+    testOutcome:'NOT_APPLICABLE',testCount:null,workspaceVersionAtStart:i,workspaceChangedDuringRun:false,
+    outputTail:'',outputTruncated:false,startedAt:null,finishedAt:null}));
+  f.events=[{type:'COACH_STEP_EDIT',payload:{path:'main.js',interventionId:'one'}},{type:'VETO_EXECUTED'}];
+  f.chat=[{messageId:'last-chat'} as FrozenFacts['chat'][number]];
+  const report=s.finish('COMPLETED',f);
+  assert.equal(report.evidenceIds.length,1000);
+  assert.equal(report.evidenceIds[0],f.snapshot.snapshotId);
+  assert.ok(report.evidenceIds.includes('run-1000'));
+  assert.ok(report.evidenceIds.includes('last-chat'));
+  const all=JSON.parse(JSON.parse(readFileSync(materialPath(),'utf8')).serialized);
+  assert.equal(all.runs.length,1001);
+  await until(()=>s.get(f.session.sessionId).status==='READY');
+  assert.match(s.get(f.session.sessionId).markdown!,/main\.js/);
+});
+
+test('changing the report language cancels one pending provider turn without automatically spending another',async t=>{
+  const {service}=fixture(t),f=facts();
+  const signals:AbortSignal[]=[];
+  const s=service(async(_,signal)=>{
+    signals.push(signal);
+    return new Promise<string>(resolve=>signal.addEventListener('abort',()=>resolve('stale')));
+  });
+  const first=s.finish('COMPLETED',f);
+  await until(()=>signals.length===1);
+  s.cancelLocale();s.cancelLocale();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(signals[0].aborted,true);
+  assert.equal(s.finish('COMPLETED',f).reportId,first.reportId);
+  assert.equal(s.get(f.session.sessionId).error?.code,'REPORT_LANGUAGE_CHANGED');
+  assert.equal(signals.length,1);
+});

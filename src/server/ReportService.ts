@@ -14,6 +14,40 @@ export type FrozenFacts = {
   session: Session; snapshot: Snapshot; runs: (Run | RunV2)[]; chat: ChatEntry[]; events: unknown[];
   [key: string]: unknown;
 };
+export const REPORT_HISTORY_LIMIT = 30;
+
+function reportEvidence(facts: FrozenFacts) {
+  const runs = facts.runs.map(r=>r.runId);
+  const chat = facts.chat.map(c=>c.messageId);
+  const snapshot = facts.snapshot.snapshotId;
+  const ids = [...new Set([snapshot,...runs,...chat])];
+  if (ids.length <= 1000) return ids;
+  // Keep the references used by the report even when a long conversation
+  // or repeated builds alone would fill every slot.
+  return [...new Set([snapshot,...runs.slice(-REPORT_HISTORY_LIMIT),...chat.slice(-24),...ids.reverse()])].slice(0,1000);
+}
+
+function recentRunLines(runs: FrozenFacts['runs'], english: boolean) {
+  const offset = Math.max(0, runs.length - REPORT_HISTORY_LIMIT);
+  const lines = runs.slice(offset).map((run, index) => {
+    const number = offset + index + 1;
+    const tests = run.mode === 'RUN_TESTS';
+    const results = english
+      ? { PASSED: 'tests passed', FAILED: 'tests failed' }
+      : { PASSED: 'testy zaliczone', FAILED: 'testy niezaliczone' };
+    const status = run.testOutcome === 'PASSED' || run.testOutcome === 'FAILED'
+      ? results[run.testOutcome] : !english && run.status === 'SUCCEEDED' ? 'wykonano' : run.status;
+    if (english) return '- Run ' + number + (tests ? ' (tests): ' : ' (program): ') + status +
+      '; test count: ' + (run.testCount ?? 'not applicable') + (run.workspaceChangedDuringRun ? '; source changed during execution.' : '.');
+    return '- Uruchomienie ' + number + (tests ? ' (testy): ' : ' (program): ') + status +
+      '; liczba testów: ' + (run.testCount ?? 'nie dotyczy') + (run.workspaceChangedDuringRun ? '; kod zmieniono podczas wykonania.' : '.');
+  });
+  if (offset > 0) lines.unshift(english
+    ? 'Showing the last ' + lines.length + ' of ' + runs.length + ' runs.'
+    : 'Widoczne są ostatnie ' + lines.length + ' z ' + runs.length + ' uruchomień.');
+  return lines;
+}
+
 export type ReportSummary = Pick<Report, 'reportId'|'sessionId'|'status'|'reason'|'sourceWorkspaceVersion'|'snapshotId'|'generatedAt'>;
 type Entry = { report: Report; facts: FrozenFacts; hash: string; generation?: symbol; abort?: AbortController };
 const copy = <T>(v: T): T => structuredClone(v);
@@ -81,7 +115,7 @@ export class ReportService {
       reportId: randomUUID(), sessionId, status: 'PENDING', reason,
       sourceWorkspaceVersion: frozen.snapshot.workspaceVersion, snapshotId: frozen.snapshot.snapshotId,
       generatedAt: null, markdown: null,
-      evidenceIds: [...new Set([frozen.snapshot.snapshotId, ...frozen.runs.map(r => r.runId), ...frozen.chat.map(c => c.messageId)])].slice(0, 1000),
+      evidenceIds: reportEvidence(frozen),
       error: null,
     };
     // Exclusive creation: a crash/retry must not overwrite even an orphaned original facts file.
@@ -320,7 +354,7 @@ export class ReportService {
         `Session time: ${Math.floor(f.session.timer.elapsedMs/60000)} min ${Math.floor(f.session.timer.elapsedMs/1000)%60} s.`,
         `Recorded AI interventions: ${interventions.size}; AI edit steps: ${steps.length}; veto events: ${vetoes.length}.`,
         'These counts describe only the supplied journal; absent events do not prove independent work.',
-        ...f.runs.slice(0,30).map((r,i)=>`- Run ${i+1} (${r.mode==='RUN_TESTS'?'tests':'program'}): ${r.testOutcome==='PASSED'?'tests passed':r.testOutcome==='FAILED'?'tests failed':r.status}; test count: ${r.testCount??'not applicable'}${r.workspaceChangedDuringRun?'; source changed during execution':''}.`),
+        ...recentRunLines(f.runs, true),
         ...(f.runs.length?[]:['No recorded Runs — no evidence that tests passed.']),
         '', '## Assessment and evidence limits',
         f.aiConsent!==true ? 'AI report disabled: consent was not recorded for this attempt. This is a local facts summary.' : 'AI report unavailable: no report provider is configured. This is a local facts summary.',
@@ -338,7 +372,7 @@ export class ReportService {
       `Czas sesji: ${Math.floor(f.session.timer.elapsedMs / 60000)} min ${Math.floor(f.session.timer.elapsedMs / 1000) % 60} s.`,
       `Zarejestrowane interwencje AI: ${interventions.size}; kroki AI: ${steps.length}; zdarzenia weta: ${vetoes.length}.`,
       'Te liczby opisują wyłącznie dostarczony dziennik; brak zdarzeń nie dowodzi samodzielności.',
-      ...f.runs.slice(0, 30).map((r, i) => `- Uruchomienie ${i + 1} (${r.mode === 'RUN_TESTS' ? 'testy' : 'program'}): ${r.testOutcome === 'PASSED' ? 'testy zaliczone' : r.testOutcome === 'FAILED' ? 'testy niezaliczone' : r.status === 'SUCCEEDED' ? 'wykonano' : r.status}; liczba testów: ${r.testCount ?? 'nie dotyczy'}${r.workspaceChangedDuringRun ? '; kod zmieniono podczas wykonania' : ''}.`),
+      ...recentRunLines(f.runs, false),
       ...(f.runs.length ? [] : ['Brak zarejestrowanych uruchomień — nie przeprowadzono dowodu zaliczenia testów.']),
       ...(steps.length ? [`Fragmenty przypisane AI w utrwalonych krokach: ${[...new Set(steps.map(e => e.payload?.path).filter(Boolean))].slice(0, 20).join(', ')}. Nie przypisujemy ich uczniowi.`] : []),
       '', '## Ocena i granice dowodów',
