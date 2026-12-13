@@ -615,6 +615,26 @@ test('rollout sums unique current-turn receipts and ignores replayed totals rega
   assert.equal(await readTurnUsage(captured, Buffer.byteLength(earlier)), undefined);
 });
 
+test('a resumed invocation excludes earlier receipts and keeps charges across a second task marker', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'codex-rollout-reconnect-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const file = path.join(root,'rollout.jsonl');
+  const event = (payload: object) => JSON.stringify({type:'event_msg',payload}) + '\n';
+  const started = event({type:'task_started'});
+  const receipt = (total: number, input: number, cached: number) => event({type:'token_count',info:{
+    total_token_usage:{input_tokens:total,output_tokens:total / 10},
+    last_token_usage:{input_tokens:input,cached_input_tokens:cached,output_tokens:input / 10},
+  }});
+  const old = receipt(1000, 1000, 0);
+  const previous = started + old;
+  const newReceipt = receipt(1100, 100, 25);
+  await writeFile(file, previous + started + old + newReceipt + started + old + receipt(1300, 200, 50));
+  const {size,dev,ino} = await stat(file);
+  assert.deepEqual(await readTurnUsage({file,size,dev,ino},Buffer.byteLength(previous)), {
+    inputTokens:300,cachedInputTokens:75,outputTokens:30,reasoningTokens:undefined,
+  });
+});
+
 test('startup recovers measured Codex calls and retains subtotals across missing cache receipts', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(),'codex-audit-'));
   t.after(() => rm(root,{recursive:true,force:true}));

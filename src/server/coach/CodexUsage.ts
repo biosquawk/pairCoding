@@ -39,20 +39,22 @@ export function turnUsageOffset(rollout: Rollout, resumed: boolean, previous?: R
 const addOptional = (left: number | undefined, right: number | undefined): number | undefined =>
   left === undefined || right === undefined ? undefined : left + right;
 
-function sumUsageReceipts(lines: string[]): NativeUsage | undefined {
-  let receipts: Set<string> | undefined;
+function rolloutPayload(line: string) {
+  const event = JSON.parse(line);
+  return event.type === 'event_msg' ? event.payload : undefined;
+}
+
+function sumUsageReceipts(lines: string[], receipts: Set<string>): NativeUsage | undefined {
+  let started = false;
   let total: NativeUsage | undefined;
   for (const line of lines) {
     if (!line) continue;
-    const event = JSON.parse(line);
-    if (event.type !== 'event_msg') continue;
-    const item = event.payload;
+    const item = rolloutPayload(line);
     if (item?.type === 'task_started') {
-      receipts = new Set();
-      total = undefined;
+      started = true;
       continue;
     }
-    if (!receipts || item?.type !== 'token_count') continue;
+    if (!started || item?.type !== 'token_count') continue;
     const usage = nativeUsage(item.info?.last_token_usage);
     const cumulative = item.info?.total_token_usage;
     if (!usage || cumulative === undefined) continue;
@@ -77,15 +79,29 @@ export async function readTurnUsage(rollout: Rollout, previousSize = 0): Promise
   try {
     const opened = await handle.stat();
     if (opened.dev !== rollout.dev || opened.ino !== rollout.ino || opened.size < size) return;
-    const start = Math.max(previousSize, size - 2 * 1024 * 1024);
-    if (start >= size) return;
+    const start = Math.max(0, size - 2 * 1024 * 1024);
+    if (previousSize < start || previousSize >= size) return;
     const bytes = Buffer.alloc(size - start);
     const {bytesRead} = await handle.read(bytes, 0, bytes.length, start);
     if (bytesRead !== bytes.length) return;
-    const lines = bytes.toString('utf8').split('\n');
+    const boundary = previousSize - start;
+    const earlier = bytes.toString('utf8', 0, boundary).split('\n');
+    earlier.pop();
+    if (start > 0) earlier.shift();
+    const receipts = new Set<string>();
+    // Resuming can repeat a usage event already written before this invocation.
+    // Its cumulative receipt identifies the replay without adding prior tokens.
+    for (const line of earlier) {
+      if (!line) continue;
+      try {
+        const item = rolloutPayload(line);
+        const cumulative = item?.info?.total_token_usage;
+        if (item?.type === 'token_count' && cumulative !== undefined) receipts.add(canonical(cumulative));
+      } catch { /* Earlier malformed records cannot contribute a receipt. */ }
+    }
+    const lines = bytes.toString('utf8', boundary).split('\n');
     lines.pop();
-    if (start > previousSize) lines.shift();
-    return sumUsageReceipts(lines);
+    return sumUsageReceipts(lines, receipts);
   } finally { await handle.close(); }
 }
 
