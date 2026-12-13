@@ -72,6 +72,16 @@ test('ordinary code and prose are not requests; delimiter handling and bounded i
   assert.equal(request('', 'label = "Proszę o wskazówkę', undefined, true), 'Proszę o wskazówkę');
 });
 
+test('typed messages and action labels are data, not requests to edit or teach', () => {
+  for (const text of ['How does this work?', 'Co dalej?', 'What should I do next?', 'Delete class',
+    'Add test', 'Zmień nazwę', 'Add a comment', 'Why is this wrong?', 'Please remove this class']) {
+    const literal = JSON.stringify(text);
+    assert.equal(request('', 'String label = ' + literal + ';', undefined, false), undefined, text);
+    assert.equal(request('', 'print(' + literal + ')', undefined, true), undefined, text);
+    assert.equal(request('', '// ' + text, undefined, false),text);
+  }
+});
+
 test('a pasted literal is data, a pasted question in a comment is still a request', () => {
   const paste = (source:string) => request('',source,undefined,false,true);
   assert.equal(paste('String example = "How does this work?";'),undefined);

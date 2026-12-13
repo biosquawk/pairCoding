@@ -83,6 +83,31 @@ for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' never turns a dele
   assert.equal(f.session.state.aiStatus, 'READY');
 });
 
+for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' typed labels cannot start a turn or replace a pending question', async t => {
+  const calls:string[] = [];
+  const f = fixture(t, {name:'label',mode,async decide(ctx) {
+    calls.push(ctx.editorRequest!.text);
+    return {kind:'REPLY',text:'Check the sign.'};
+  }});
+  f.session.noteCommittedEditorPath('main.py');
+  t.mock.timers.enable({apis:['setTimeout']});
+  let before = f.workspace.getDocument('main.py').content;
+  const type = (suffix:string, pauseMs = 5000) => {
+    const text=before+suffix;
+    f.adapter.savedEdit(f.studentWrite(text),before,'TYPING');
+    before=text;
+    t.mock.timers.tick(pauseMs);
+  };
+  type('label = "How does this work?');
+  type('"\nbutton = "Delete class"\n');
+  assert.deepEqual(calls, []);
+  type('# Why is the index negative?\n',300);
+  type('print("What should I do next?")\n');
+  await Promise.resolve();
+  assert.deepEqual(calls,['Why is the index negative?']);
+  assert.ok(!f.events.some(event=>event.type==='CONTROL_PREPARE'));
+});
+
 for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' pasted program examples do not spend a turn or override the explicit question', async t => {
   const calls:string[] = [];
   const f = fixture(t, {name:'paste',mode,async decide(ctx) {

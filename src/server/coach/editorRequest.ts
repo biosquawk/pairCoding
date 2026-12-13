@@ -44,31 +44,42 @@ const pythonTokens = new RegExp([doubleTextBlock, singleTextBlock, /#[^\n]*/, co
 const sourceTokens = new RegExp([doubleTextBlock, /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/,
   commonLiterals, /`(?:[^`\\]|\\[\s\S])*`?/].map(p => p.source).join('|'), 'g');
 
-function commandIntent(text: string, inComment: boolean): SourceRequest['intent'] | undefined {
-  if (inComment && javadocAction.test(text)) return 'EDIT';
+function commandIntent(text: string): SourceRequest['intent'] | undefined {
+  if (javadocAction.test(text)) return 'EDIT';
   const command = editAction.exec(text);
   const target = command ? text.slice(command[0].length) : '';
   const javadoc = javadocTarget.test(target);
-  const edit = editTarget.test(target) && (inComment || !javadoc);
+  const edit = editTarget.test(target);
   if (edit && javadoc) return 'EDIT';
   if (commentAction.test(text)) return 'COMMENT';
   if (edit) return 'EDIT';
 }
 
-function isHintRequest(text: string, inComment: boolean): boolean {
-  if (inComment && (presenceQuestion.test(text) || /^ai\s*:\s*\S/iu.test(text))) return true;
+function isHintRequest(text: string): boolean {
+  if (presenceQuestion.test(text) || /^ai\s*:\s*\S/iu.test(text)) return true;
   return problemQuestion.test(text) || nextStep.test(text) || polite.test(text) ||
     question.test(text) || action.test(text) && topic.test(text);
 }
 
+// Some older exercises use a quoted TODO as the place to ask the coach for help.
+// Only direct requests for teaching or a comment belong there, never code edits.
+function literalRequest(text: string, closed: boolean): Pick<SourceRequest, 'intent'> | undefined {
+  const addressed = /^(?:ai\s*:|please\s+|prosz[ęe]\s+|(?:can|could) you\s+)/iu.test(text);
+  if (closed && commentAction.test(text) && !negatedEdit.test(text) && (addressed || presenceQuestion.test(text)))
+    return { intent:'COMMENT' };
+  if (polite.test(text) || /^(?:(?:can|could) you (?:explain|help|show)|(?:napisz|daj|podaj) (?:mi )?(?:podpowied[źz]|wskaz[oó]wk[ęe]))(?!\p{L})/iu.test(text))
+    return { intent:'HINT' };
+}
+
 function classifyRequest(text: string, inComment: boolean, closed: boolean): Pick<SourceRequest, 'intent' | 'fullSolution'> | undefined {
   if (text.length > 600 || editorCommentLiteral(text) === null) return;
+  if (!inComment) return literalRequest(text, closed);
   if (closed && !negatedEdit.test(text)) {
-    if (inComment && requestsFullSolution(text)) return { intent: 'EDIT', fullSolution: true };
-    const intent = commandIntent(text, inComment);
+    if (requestsFullSolution(text)) return { intent: 'EDIT', fullSolution: true };
+    const intent = commandIntent(text);
     if (intent) return { intent };
   }
-  if (isHintRequest(text, inComment)) return { intent: 'HINT' };
+  if (isHintRequest(text)) return { intent: 'HINT' };
 }
 
 function requestSpan(token: string): { text: string; kind: 'LINE' | 'BLOCK' | 'LITERAL'; closed: boolean } {
