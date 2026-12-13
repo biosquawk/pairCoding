@@ -7,6 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import WebSocket from 'ws';
 import {createPairCoachServer} from '../../src/server/http';
 import {LiveBackend} from '../../src/services/LiveBackend';
+import {CHAT_ENTRY_MAX_CHARACTERS} from '../../src/shared/chatText';
 
 async function until(predicate:()=>boolean) {
   const deadline=Date.now()+5000;
@@ -36,6 +37,39 @@ for (const paused of [false,true]) test(`restored RUNNING chat preserves manual 
   assert.equal(calls,1);
   assert.equal(app.session.getSession().timer.manualPaused,paused);
   assert.equal(app.session.getSession().timer.status,paused?'PAUSED':'RUNNING');
+});
+
+test('redaction preserves the complete question at the durable chat character limit', {timeout:15000},async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-redacted-chat-'));
+  const training=path.join(root,'training'),exercise=path.join(root,'exercise');
+  fs.mkdirSync(training);fs.mkdirSync(exercise);
+  fs.writeFileSync(path.join(exercise,'challenge.md'),'# Exercise');
+  let analyzed:string|undefined;
+  const app=createPairCoachServer({port:0,enableCoach:true,runtimeEnvironment:{},
+    runtimeArguments:['--runtime-config',path.join(root,'missing-runtime.json')],
+    coachProvider:{name:'redaction fixture',mode:'CODEX',async decide(context){
+      analyzed=context.messages.find(message=>message.messageId===context.trigger?.messageId)?.text;
+      return {kind:'REPLY',text:'Question received.'};
+    }},
+  });
+  const client=new LiveBackend({baseUrl:`http://127.0.0.1:${await app.listen()}`});
+  t.after(async()=>{client.close();await app.close();fs.rmSync(root,{recursive:true,force:true});});
+  await client.connect();await until(()=>!client.getState().isOffline);
+  assert.equal(await client.createDurableProject(training,'Redaction'),true);
+  assert.equal(await client.openProject(exercise),true);
+  await until(()=>!client.getState().isOffline && !!client.getState().activePath);
+  client.sendWindowState('FOCUSED');
+  const prefix='password=x ',question=' Which test failed?';
+  const text=prefix+'a'.repeat(CHAT_ENTRY_MAX_CHARACTERS-prefix.length-question.length)+question;
+  assert.equal(await client.sendChatMessage(text),true);
+  await until(()=>!!analyzed || client.getState().chatEntries.some(entry=>!!entry.deliveryError));
+  assert.ok(analyzed,client.getState().chatEntries.find(entry=>entry.deliveryError)?.deliveryError);
+  assert.ok(analyzed.endsWith(question));
+  assert.doesNotMatch(analyzed,/password=x/);
+  assert.ok(Array.from(analyzed).length<=CHAT_ENTRY_MAX_CHARACTERS);
+  const saved=JSON.parse(fs.readFileSync(path.join(training,'.pairCoding','codex','state.json'),'utf8'));
+  const recorded=saved.chat.find((entry:{author:string})=>entry.author==='STUDENT').text;
+  assert.equal(recorded,analyzed);
 });
 
 for (const mode of ['reload', 'reconnect'] as const) test(`${mode} commits the recovered comment without invoking the coach`, {timeout:15000}, async t=>{

@@ -22,7 +22,7 @@ import { SessionController } from './SessionController';
 import { WriteGate } from './WriteGate';
 import { CoachAdapter, type CoachProvider } from './CoachAdapter';
 import { ReportService, REPORT_SYSTEM_PROMPT, type FrozenFacts, type ReportSummary } from './ReportService';
-import { isContextPathAllowed, matchesContextPattern, redactSecrets, REPORT_AI_BYTES } from './coach/context';
+import { isContextPathAllowed, matchesContextPattern, redactChatText, redactSecrets, REPORT_AI_BYTES } from './coach/context';
 import type { Settings } from '../shared/protocol';
 import {projectCoachRunFacts, projectRunFacts, type RunFacts} from './coach/runFacts';
 import type { ChatEntry, CoachDecision, Document, Proposal, Report, Run } from '../shared/protocol';
@@ -1546,7 +1546,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           case 'TIMER_ACTION': session.timerAction(p.action,p.pauseOnHidden);return null;
           case 'COACH_UNMUTE': session.unmute();return null;
           case 'CHAT_MESSAGE': {
-            const entry:ChatEntry={messageId:command.messageId,author:'STUDENT',text:redactSecrets(p.text,[token,process.env.GEMINI_API_KEY||'']),createdAt:new Date().toISOString(),locale};
+            const entry:ChatEntry={messageId:command.messageId,author:'STUDENT',text:redactChatText(p.text,[token,process.env.GEMINI_API_KEY||'']),createdAt:new Date().toISOString(),locale};
             const nextChat=[...chat,entry];durable?.capture(nextChat,session.getSession(),[],binding?.measurementId);chat=durable?nextChat:nextChat.slice(-100);
             session.noteNewFact('CHAT'); // Preserve the existing explicit-question veto policy.
             if (!options.enableCoach) return null;

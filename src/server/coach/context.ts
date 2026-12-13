@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { CHAT_ENTRY_MAX_CHARACTERS, fitsChatText } from '../../shared/chatText';
 import type { ChatEntry, Document, Session, Settings, Snapshot } from '../../shared/protocol';
 import {projectCoachRunFacts, type CoachRunFacts} from './runFacts';
 import { viewOffsets, type VersionedEditorView } from '../EditorView';
@@ -82,17 +83,24 @@ export function matchesContextPattern(path: string, pattern: string): boolean {
   return new RegExp(source + '$').test(path);
 }
 
-const SECRET_REDACTIONS: readonly [RegExp, string][] = [
-  [/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g, '[REDACTED PRIVATE KEY]'],
-  [/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [REDACTED]'],
-  [/\b(?:AIza[A-Za-z0-9_-]{30,}|gh[pousr]_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{16,})\b/g, '[REDACTED]'],
-  [/((?:api[_-]?key|access[_-]?token|session[_-]?token|password|secret)\s*["']?\s*[:=]\s*)["']?[^\s,"';]+["']?/gi, '$1[REDACTED]'],
+const SECRET_REDACTIONS: readonly [RegExp, string, string][] = [
+  [/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g, '[REDACTED PRIVATE KEY]', '█'],
+  [/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [REDACTED]', 'Bearer █'],
+  [/\b(?:AIza[A-Za-z0-9_-]{30,}|gh[pousr]_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{16,})\b/g, '[REDACTED]', '█'],
+  [/((?:api[_-]?key|access[_-]?token|session[_-]?token|password|secret)\s*["']?\s*[:=]\s*)["']?(?!█(?:[\s,"';]|$))[^\s,"';]+["']?/gi, '$1[REDACTED]', '$1█'],
 ];
-export function redactSecrets(text: string, sensitiveValues: readonly string[] = []): string {
+export function redactSecrets(text: string, sensitiveValues: readonly string[] = [], style: 'full' | 'compact' = 'full'): string {
+  const marker = style === 'compact' ? '█' : '[REDACTED]';
   let safe = text;
-  for (const value of sensitiveValues) if (value.length) safe = safe.split(value).join('[REDACTED]');
-  for (const [pattern, replacement] of SECRET_REDACTIONS) safe = safe.replace(pattern, replacement);
+  for (const value of sensitiveValues) if (value.length) safe = safe.split(value).join(marker);
+  for (const [pattern, full, compact] of SECRET_REDACTIONS) safe = safe.replace(pattern, style === 'compact' ? compact : full);
   return safe;
+}
+
+export function redactChatText(text: string, sensitiveValues: readonly string[]): string {
+  const redacted = redactSecrets(text, sensitiveValues);
+  // Keep the entire question when expanding a short secret would exceed the chat limit.
+  return fitsChatText(redacted, CHAT_ENTRY_MAX_CHARACTERS) ? redacted : redactSecrets(text, sensitiveValues, 'compact');
 }
 
 /** Slice original coordinates, but mask even a PARTIAL selection of a known secret.
