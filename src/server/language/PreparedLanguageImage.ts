@@ -35,7 +35,7 @@ function engine(value: unknown): Obj {
     e.OSType === 'linux' && ['amd64','x86_64'].includes(e.Architecture));
   return { ID: e.ID, ServerVersion: e.ServerVersion, OSType: e.OSType, Architecture: e.Architecture };
 }
-function measuredTools(item: Obj, runtime: ResolvedRuntime): ImageLockEntry['tools'] {
+function verifiedProbes(item: Obj): Obj[] {
   const tools = item.tools;
   requireThat(item.status === 'BUILT_TOOLS_CHECKED_NOT_LSP_FUNCTIONAL_ACCEPTANCE' && Array.isArray(tools) && tools.length > 0 && tools.length <= 5);
   const names = new Set<string>(), containers = new Set<string>();
@@ -47,6 +47,10 @@ function measuredTools(item: Obj, runtime: ResolvedRuntime): ImageLockEntry['too
       typeof p.stdout === 'string' && typeof p.stderr === 'string' && Buffer.byteLength(p.stdout + p.stderr) <= 128 * 1024);
     names.add(p.name); containers.add(c.Id);
   }
+  return tools;
+}
+function measuredTools(item: Obj, runtime: ResolvedRuntime): ImageLockEntry['tools'] {
+  const tools = verifiedProbes(item);
   if (runtime.profile.language.provider === 'jdt') {
     const expected = [{ name: 'jdt-server-java', version: runtime.profile.language.serverJvm }, ...[11,17,21,27].map(release => ({
       name: 'target-javac-' + release, version: runtime.catalog.profiles.find(p => p.adapterFamily === 'java-maven' && p.compilerRelease === release)?.expectedTools.find(t => t.name === 'javac')?.version,
