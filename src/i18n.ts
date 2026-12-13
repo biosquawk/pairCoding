@@ -1,4 +1,5 @@
 import {useSyncExternalStore} from 'react';
+import {CHAT_MESSAGE_MAX_CHARACTERS, CHAT_TEXT_TOO_LONG} from './shared/chatText';
 import {localizeDiagnostic} from './shared/localizeDiagnostic';
 
 export type UiLocale = 'pl' | 'en';
@@ -447,7 +448,8 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "Przegląd kodu": "Code review",
   "Oczekiwanie": "Pending",
   "Nie wysłano pytania. Tekst zachowano; sprawdź połączenie i kontekst edytora, a następnie spróbuj ponownie.": "Question not sent. Text preserved; check the connection and editor context, then retry.",
-  "Nie wysłano pytania. Tekst zachowano.": "Question not sent. Text preserved."
+  "Nie wysłano pytania. Tekst zachowano.": "Question not sent. Text preserved.",
+  "Przekroczono limit {0} znaków. Tekst zachowano.": "The {0}-character limit was exceeded. Your draft was kept."
 };
 let locale: UiLocale = 'pl';
 try { if (typeof window!=='undefined' && window.localStorage.getItem('paircoach:locale')==='en') locale='en'; } catch { /* Browser preference storage is optional; project data is not stored here. */ }
@@ -486,6 +488,7 @@ const problemLabels: Readonly<Record<string,string>> = {
 /** User-facing error is localized; original codes/details remain diagnostic, not translated as exercise content. */
 export function problemText(message:string|null|undefined):string {
   if(!message)return '';
+  if(message===CHAT_TEXT_TOO_LONG)return t('Przekroczono limit {0} znaków. Tekst zachowano.',{0:CHAT_MESSAGE_MAX_CHARACTERS});
   if(Object.hasOwn(uiMessages,message)||reverseMessages.has(message))return t(message);
   const localized=localizeDiagnostic(message,locale);
   if(localized!==message)return /^COACH_CODEX_[A-Z_]+:/.test(message)?localized:

@@ -5,6 +5,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {ChatEntry, Session} from '../shared/protocol';
 import {isLocale, validProjectWorkspace, type DurableProject, type Locale, type ProjectWorkspace} from '../shared/durable-project';
+import {CHAT_ENTRY_MAX_CHARACTERS, fitsChatText} from '../shared/chatText';
 import type {RunV2} from '../shared/runtime-v2';
 import {validateRunV2} from '../shared/validation-v2';
 import {canonical, canonicalDirectory, privateDirectory, createRecord, replaceRecord, readRecord, sha256} from './runtime-coordinator/storage';
@@ -110,7 +111,8 @@ export class DurableProjectStore {
     if (!s || s.schemaVersion !== 1 || s.projectId !== this.manifest.id || !isLocale(s.locale) || !validProjectWorkspace(s.workspace) ||
       !(s.exercisePath === null || typeof s.exercisePath === 'string' && path.isAbsolute(s.exercisePath)) ||
       !Array.isArray(s.chat) || s.chat.length > 10000 || s.chat.some(m => !m || !['STUDENT','COACH','SYSTEM'].includes(m.author) ||
-        typeof m.messageId !== 'string' || typeof m.text !== 'string' || m.text.length > 12000 || !Number.isFinite(Date.parse(m.createdAt)) || (m.locale !== undefined && !isLocale(m.locale))) ||
+        typeof m.messageId !== 'string' || typeof m.text !== 'string' || !fitsChatText(m.text,CHAT_ENTRY_MAX_CHARACTERS) ||
+        !Number.isFinite(Date.parse(m.createdAt)) || (m.locale !== undefined && !isLocale(m.locale))) ||
       !Array.isArray(s.rules) || s.rules.length > 200 || s.rules.some(r => !r || typeof r.text !== 'string' || r.text.length > 2000 || typeof r.sourceMessageId !== 'string') ||
       !Array.isArray(s.notes) || s.notes.length > 100 || s.notes.some(n => typeof n !== 'string' || n.length > 2000) ||
       !Array.isArray(s.transitions) || s.transitions.length > 1000 || s.transitions.some(t => !t || typeof t.path !== 'string' || !path.isAbsolute(t.path) || !Number.isFinite(Date.parse(t.at))) ||

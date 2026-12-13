@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { CHAT_MESSAGE_MAX_CHARACTERS, CHAT_TEXT_TOO_LONG, fitsChatText } from '../shared/chatText';
 import {isLocale,validProjectWorkspace,type DurableProject,type DurableProjectState,type Locale,type ProjectWorkspace} from '../shared/durable-project';
 import { ServicePreparationV2 } from './ServicePreparationV2';
 import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ProjectV2, type RunV2, type SettingsV2, type RunRequestV2, type UpdateSettingsRequestV2 } from '../shared/runtime-v2';
@@ -2189,6 +2190,10 @@ export class LiveBackend {
 
   async sendChatMessage(text: string): Promise<boolean> {
     if (this.chatSending || !text.trim()) return false;
+    if (!fitsChatText(text, CHAT_MESSAGE_MAX_CHARACTERS)) {
+      this.fail(new Error(CHAT_TEXT_TOO_LONG));
+      return false;
+    }
     if(this.localeSwitching){this.fail(Error('LOCALE_SYNC_REQUIRED: Reconnect to synchronize the coach language.'));return false;}
     this.chatSending = true;
     const scope = this.getEditorViewScope(), path = this.state.activePath || null;

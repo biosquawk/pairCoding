@@ -82,6 +82,14 @@ test('a save without Monaco coordinates republishes the active path at the ackno
     { path: 'solution.ts', documentVersion: 8, cursor: null, selection: null });
 });
 
+test('a direct chat request beyond the schema limit sends no WebSocket frames', async t => {
+  const f = await fixture(); t.after(() => f.client.close());
+  const before = f.sockets.flatMap(socket => socket.sent).length;
+  assert.equal(await f.client.sendChatMessage('x'.repeat(12001)), false);
+  assert.equal(f.sockets.flatMap(socket => socket.sent).length, before);
+  assert.equal(f.client.getState().connectionError, 'CHAT_TEXT_TOO_LONG');
+});
+
 test('CHAT flushes save then matching view ACK then question, immediate latest not old throttle; duplicate submits blocked', async t => {
   const f = await fixture(); t.after(() => f.client.close());
   f.client.saveFileContent('solution.ts', 'new draft'); f.observe(4, 'new draft');

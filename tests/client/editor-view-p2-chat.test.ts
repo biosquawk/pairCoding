@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SessionPanel } from '../../src/components/BottomPanel';
+import { problemText } from '../../src/i18n';
 import { EditorChatSubmissionP2, type EditorChatSenderP2 } from '../../src/services/editorChatP2';
 
 function form(send: EditorChatSenderP2) {
@@ -23,6 +24,23 @@ test('async false/rejection preserve exact draft and visible error; retry can su
   mode = 'throw'; assert.equal(await f.submit(), false); assert.equal(f.text, '  question  '); assert.equal(f.error, 'VIEW_REJECTED'); assert.equal(f.busy, false);
   mode = 'success'; assert.equal(await f.submit(), true); assert.equal(f.text, ''); assert.equal(f.error, null); assert.equal(f.clears, 1);
   assert.deepEqual(sent, ['question', 'question', 'question']);
+});
+
+test('an oversized draft stays editable without dispatch, and the Unicode wire limit is usable', async () => {
+  const sent: string[] = [];
+  const f = form(text => { sent.push(text); return true; });
+  const oversized = '🧪'.repeat(12001);
+  f.edit(oversized);
+  assert.equal(await f.submit(), false);
+  assert.equal(f.text, oversized);
+  assert.equal(f.clears, 0);
+  assert.match(problemText(f.error), /12000/);
+  assert.equal(sent.length, 0);
+
+  const withinLimit = '🧪'.repeat(12000);
+  f.edit(withinLimit);
+  assert.equal(await f.submit(), true);
+  assert.deepEqual(sent, [withinLimit]);
 });
 
 test('Enter/click singleflight guard is synchronous; only submitted input revision is cleared', async () => {

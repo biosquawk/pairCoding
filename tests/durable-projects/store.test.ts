@@ -31,6 +31,21 @@ test('durable project restores all chat, original time/locale, rules, notes, tra
  assert.equal(fs.readdirSync(path.join(dir,'.pairCoding','codex')).some(n=>/auth|reasoning|token/.test(n)),false);
 });
 
+test('durable chat keeps supplementary characters up to the wire character limit', t => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'durable-unicode-chat-'));
+ const project=DurableProjectStore.create(dir,'Training');
+ t.after(()=>{project.close();fs.rmSync(dir,{recursive:true,force:true});});
+ const message={messageId:randomUUID(),author:'STUDENT' as const,text:'🧪'.repeat(12000),createdAt:'2026-11-14T10:00:00.000Z'};
+ project.capture([message],null);
+ project.close();
+ const reopened=DurableProjectStore.open(project.projectFile);
+ try {
+  assert.deepEqual(reopened.snapshot().chat,[message]);
+  assert.throws(()=>reopened.capture([{...message,text:message.text+'x'}],null),{code:'PROJECT_STATE_INVALID'});
+  assert.deepEqual(reopened.snapshot().chat,[message]);
+ } finally {reopened.close();}
+});
+
 test('a no-op keeps a valid compact project readable when pretty-printing would exceed the storage limit', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'durable-compact-limit-'));
   t.after(() => fs.rmSync(root, {recursive:true, force:true}));
