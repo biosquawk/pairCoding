@@ -25,13 +25,14 @@ async function fixture(t:TestContext,profileId='java-maven-21',features={complet
   fs.writeFileSync(path.join(root,'images.json'),JSON.stringify({schemaVersion:1,images:missingImage?[]:[{key:selected.imageLockKey,image:'paircoach/runtime-'+selected.id+':unit',imageId:'sha256:'+'a'.repeat(64),digest:'sha256:'+'b'.repeat(64),tools:selected.expectedTools}]}));
   const config=path.join(root,'runtime.json');fs.writeFileSync(config,JSON.stringify({schemaVersion:1,activeProfile:badConfig?'missing-profile':profileId,workspaceRoot:workspace,runtimeCatalog:'catalog.json',imageLock:'images.json',languageFeatures:features,execution:{backend:'docker',pullPolicy:'never'}}));
   let driverCalls=0,workerCalls=0,coachEdits=0;
+  const coachObserver: { afterEdit?: () => void } = {};
   const OriginalWorker=workers.Worker;
   workers.Worker=function(){workerCalls++;throw Error('No worker may activate during ordinary edit/save');} as unknown as typeof OriginalWorker;
   syncBuiltinESMExports();
   const app=createPairCoachServer({...(missingImage?{}:{rootPath:workspace}),port:0,token:'light-local-token',enableExecution:true,enableCoach:true,runtimeEnvironment:{},
     runtimeArguments:['--runtime-config',config],dockerExecutable:path.join(root,'deliberately-unavailable-docker'),
     runtimeLanguageDriver:new Proxy({} as any,{get(){driverCalls++;throw Error('Retired remote driver accessed');}}),
-    coachFactory:context=>({trigger(reason){if(reason==='EDIT'){coachEdits++;context.emit('CHAT_REPLY',{replyTo:null,text:'ordinary edit observed'});}},controlReady(){},stepRendered(){},abort(){},close(){}})});
+    coachFactory:context=>({trigger(reason){if(reason==='EDIT'){coachEdits++;coachObserver.afterEdit?.();context.emit('CHAT_REPLY',{replyTo:null,text:'ordinary edit observed'});}},controlReady(){},stepRendered(){},abort(){},close(){}})});
   let ws:WebSocket|undefined;
   t.after(async()=>{ws?.terminate();await app.close();workers.Worker=OriginalWorker;syncBuiltinESMExports();fs.rmSync(root,{recursive:true,force:true});});
   const port=await app.listen(),clientId='tab',frames:any[]=[];
@@ -67,7 +68,7 @@ async function fixture(t:TestContext,profileId='java-maven-21',features={complet
     assert.equal(paths.some(p=>/(?:^|[/\\])(?:language[^/\\]*|shadow[^/\\]*|bounded[^/\\]*|ack-ledger)(?:[/\\]|$)/i.test(p)),false,paths.join('\n'));
     assert.equal(frames.some(m=>['COMPLETE_RESULT','DIAGNOSTICS','LANGUAGE_STATUS'].includes(m.type)),false);
   };
-  return {app,root,workspace,sessionId,clientId,first,frames,send,wait,http,connect,noInfrastructure,get edits(){return coachEdits;}};
+  return {app,root,workspace,sessionId,clientId,first,frames,send,wait,http,connect,noInfrastructure,coachObserver,get edits(){return coachEdits;}};
 }
 
 for(const [profile,features] of [['java-maven-21',{completion:true,diagnostics:false}],['python-3.13',{completion:false,diagnostics:true}]] as const)
@@ -110,6 +111,26 @@ for(const [profile,features] of [['java-maven-21',{completion:true,diagnostics:f
     assert.equal(f.app.workspace.workspaceVersion,2);assert.equal(f.edits,2);
     assert.equal(fs.readFileSync(path.join(f.workspace,'source.java'),'utf8'),'class Newer {}\n');f.noInfrastructure();
   });
+
+test('a coach observer failure preserves the original save ACK and does not run again on replay', async t => {
+  const f = await fixture(t);
+  f.coachObserver.afterEdit = () => { throw new Error('Coach observer failed after commit'); };
+  const payload = { path: 'source.java', baseVersion: 1, content: 'class Saved {}\n', editKind: 'TYPING', controlEpoch: 0 };
+  const id = f.send('CODE_CHANGED', payload);
+  const ack = await f.wait(m => m.type === 'ACK' && m.payload.replyTo === id);
+  const error = await f.wait(m => m.type === 'ERROR' && m.payload.requestId === id);
+  assert.equal(ack.payload.status, 'OK');
+  assert.equal(ack.payload.documentVersion, 2);
+  assert.ok(error.seq > ack.seq);
+  assert.equal(fs.readFileSync(path.join(f.workspace, payload.path), 'utf8'), payload.content);
+
+  f.send('CODE_CHANGED', payload, id);
+  const replay = await f.wait(m => m.type === 'ACK' && m.payload.replyTo === id && m.seq > error.seq);
+  assert.equal(replay.messageId, ack.messageId);
+  assert.deepEqual(replay.payload, { ...ack.payload, status: 'DUPLICATE' });
+  assert.equal(f.app.workspace.workspaceVersion, 1);
+  assert.equal(f.edits, 1);
+});
 
 test('LIGHT invalid runtime config still starts actual HTTP/WS and preserves authorized ordinary save',async t=>{
   const f=await fixture(t,'java-maven-21',{completion:false,diagnostics:false},true);

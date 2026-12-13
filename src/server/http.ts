@@ -1571,6 +1571,25 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     return { proposalDuplicate: outcome.duplicate };
   }
 
+  function observeCommittedEdit(command: ClientMessage, document: Readonly<Document>, previousContent: string): void {
+    // A coach observer may fail after commit. Its error belongs to the observer;
+    // the write and its original acknowledgment have already succeeded.
+    try {
+      if (session.noteCommittedEditorPath(document.path)) emit('SESSION_STATE', session.getSession());
+      const { editKind } = command.payload;
+      if (coach?.savedEdit) {
+        coach.savedEdit(document, previousContent, editKind);
+        return;
+      }
+      if (!coach || !canRequestCoachFromEdit(editKind)) return;
+      if (workspace.settings.aiConsent && session.state.aiStatus === 'READY' && session.state.lifecycle === 'READY')
+        session.start(session.state.timer.limitMs, session.state.timer.pauseOnHidden);
+      coach.trigger('EDIT');
+    } catch (error) {
+      emit('ERROR', apiError(error, command.messageId));
+    }
+  }
+
   async function receive(ws:WebSocket,raw:string) {
     const peer=peers.get(ws);if(!peer) return;
     let message:ClientMessage|undefined;
@@ -1623,16 +1642,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             if(startup===admitted&&!closing)emit('ACK',receipt.payload,receipt.messageId);
             if(startup!==admitted||closing||transitioning||!peer.authenticated||
                 peers.get(ws)!==peer||session.state.controlEpoch!==input.controlEpoch)return;
-            // Observer failure cannot retroactively reject a committed write.
-            try {
-              if (session.noteCommittedEditorPath(document.path)) emit('SESSION_STATE', session.getSession());
-              if(coach?.savedEdit)coach.savedEdit(document,previousContent,p.editKind);
-              else if (coach && canRequestCoachFromEdit(p.editKind)) {
-                if (workspace.settings.aiConsent && session.state.aiStatus === 'READY' && session.state.lifecycle === 'READY')
-                  session.start(session.state.timer.limitMs,session.state.timer.pauseOnHidden);
-                coach.trigger('EDIT');
-              }
-            } catch(error) {emit('ERROR',apiError(error,command.messageId));}
+            observeCommittedEdit(command, document, previousContent);
           });
           if(!receipt)throw Error('Missing original committed CODE_CHANGED receipt');
           return receipt;
