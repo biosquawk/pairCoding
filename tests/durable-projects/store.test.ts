@@ -138,6 +138,25 @@ test('model context keeps coach edits without replaying repeated runner state ob
   assert.deepEqual(project.coachContext().notes, []);
 });
 
+test('opening saved observations keeps the useful facts without sending legacy payloads to the model', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'durable-observation-context-'));
+  let project = DurableProjectStore.create(root, 'Training');
+  t.after(() => { project.close(); fs.rmSync(root, {recursive:true, force:true}); });
+  const at = '2026-12-12T20:53:13.000Z';
+  const fact = { kind: 'COACH_STEP_EDIT', at, path: 'Main.java', workspaceVersion: 2 };
+  const legacy = { ...fact, output: 'old output '.repeat(100_000) };
+  project.capture([], null, [legacy]);
+  const file = project.projectFile;
+  const stateFile = path.join(project.desk, 'state.json');
+  const saved = fs.readFileSync(stateFile);
+  project.close();
+  project = DurableProjectStore.open(file);
+  const context = project.coachContext();
+  assert.ok(Buffer.byteLength(JSON.stringify(context)) < 512);
+  assert.deepEqual(context.observations, [fact]);
+  assert.deepEqual(fs.readFileSync(stateFile), saved);
+});
+
 test('unsafe, unknown and model-origin rule updates are rejected; metadata excluded from source/context/snapshots',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'durable-protect-'));
  const p=DurableProjectStore.create(root,'P');t.after(()=>{p.close();fs.rmSync(root,{recursive:true,force:true});});
