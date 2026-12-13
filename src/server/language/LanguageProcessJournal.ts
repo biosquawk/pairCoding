@@ -50,6 +50,11 @@ export interface LanguageReadIO {
 }
 const nativeReadIO: LanguageReadIO = { lstat: p => lstatSync(p, { bigint: true }), realpath: p => realpathSync.native(p),
   open: openSync, stat: fd => fstatSync(fd, { bigint: true }), read: readSync, close: closeSync };
+function verifyRead(path: string, size: number, limit: number, before: BigIntStats, fd: number, io: LanguageReadIO): void {
+  const after = io.stat(fd), final = io.lstat(path);
+  if (size > limit || BigInt(size) !== before.size || !after.isFile() || !final.isFile() || final.isSymbolicLink() ||
+    stamp(after) !== stamp(before) || stamp(final) !== stamp(before)) throw new Error('File changed/oversize during read');
+}
 const stamp = (s: BigIntStats): string => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode, s.nlink].join(':');
 /** Reject EVERY ancestor link/junction and realpath alias, including the filesystem root. */
 export function assertRealDirectory(path: string, io: Pick<LanguageReadIO, 'lstat' | 'realpath'> = nativeReadIO): void {
@@ -84,9 +89,7 @@ export function readRegular(path: string, limit: number, io: LanguageReadIO = na
     // before.size is bounded by the checked safe-integer limit. Keep one EOF/growth sentinel.
     const buffer = Buffer.alloc(Number(before.size) + 1); let size = 0, n: number;
     do { n = io.read(fd, buffer, size, buffer.length - size, null); size += n; } while (n && size < buffer.length);
-    const after = io.stat(fd), final = io.lstat(path);
-    if (size > limit || BigInt(size) !== before.size || !after.isFile() || !final.isFile() || final.isSymbolicLink() ||
-      stamp(after) !== stamp(before) || stamp(final) !== stamp(before)) throw new Error('File changed/oversize during read');
+    verifyRead(path, size, limit, before, fd, io);
     assertRealDirectory(dirname(path), io);
     return buffer.subarray(0, size);
   } finally { io.close(fd); }

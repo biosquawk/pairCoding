@@ -95,6 +95,34 @@ const freeze = <T>(value: T): T => { if (value && typeof value === 'object') { O
 const contains = (parent: string, child: string): boolean => { const p = relative(parent, child); return p === '' || (!isAbsolute(p) && p !== '..' && !p.startsWith(`..${sep}`)); };
 const byPath = (a: ShadowFile, b: ShadowFile): number => a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 
+function verifyCopy(path: string, bytes: Buffer, written: import('node:fs').BigIntStats, kind: string): void {
+  const final = lstatSync(path, { bigint: true });
+  if (!final.isFile() || final.isSymbolicLink() || final.nlink !== 1n || final.dev !== written.dev || final.ino !== written.ino ||
+    !readRegular(path, bytes.length).equals(bytes)) throw new Error(kind + ' copy identity/readback mismatch');
+}
+
+function assertTemporaryIdentity(fd: number, temporary: string): void {
+  const opened = fstatSync(fd, { bigint: true }), entry = lstatSync(temporary, { bigint: true });
+  if (!opened.isFile() || opened.nlink !== 1n || !entry.isFile() || entry.isSymbolicLink() || entry.nlink !== 1n ||
+    opened.dev !== entry.dev || opened.ino !== entry.ino) throw new Error('Async copy FD/path identity changed');
+}
+
+function reconcileClose(closing: number, closingIdentity: import('node:fs').BigIntStats, error: unknown): void {
+  // Reconcile an uncertain close by READ first; retry only a descriptor proven still open.
+  // All IO on it has settled, so a direct final close cannot race a write/fsync callback.
+  let closed = false;
+  try {
+    const actual = fstatSync(closing, { bigint: true });
+    // A close may have completed even if its callback reports an error. An already reused
+    // descriptor is NOT ours to close. Reconcile actual identity, not just integer presence.
+    closed = actual.dev !== closingIdentity.dev || actual.ino !== closingIdentity.ino;
+  } catch (readback) {
+    if ((readback as NodeJS.ErrnoException).code !== 'EBADF') throw new AggregateError([error, readback], 'Cannot reconcile async close');
+    closed = true;
+  }
+  if (!closed) closeSync(closing);
+}
+
 /**
  * Real private copies only. Diagnostic handles can never be refreshed; each generation has fresh siblings.
  * Mutable completion refresh may expose intermediate files to its OWN process; never use it for diagnostics.
@@ -212,13 +240,16 @@ export class LanguageShadowStore {
   private current(authority: LanguageSnapshotAuthority, lease: TrustedLanguageSnapshot): void {
     if (authority.isCurrent(lease) !== true) throw new Error('Stale language snapshot/overlay authority');
   }
-  private captureScope(authority: LanguageSnapshotAuthority): { lease: TrustedLanguageSnapshot; snapshot: TrustedLanguageSnapshot } {
-    const lease = authority.capture(), snapshot = freeze(copy(lease)); this.current(authority, lease);
+  private assertIdentity(snapshot: TrustedLanguageSnapshot): void {
     if (!snapshot.leaseId || snapshot.leaseId.length > 200 || !snapshot.identity || !['jdt', 'pylsp'].includes(snapshot.identity.provider) ||
       !/^sha256:[a-f0-9]{64}$/.test(snapshot.identity.imageId)) throw new Error('Invalid trusted shadow identity');
     for (const key of ['projectId', 'sessionId', 'profileId', 'configurationGeneration', 'providerGeneration', 'shadowGeneration', 'connectionGeneration', 'provider', 'imageId', 'toolchainSha256', 'dependencyManifestSha256', 'analysisSettingsSha256']) if (!Object.hasOwn(snapshot.identity, key)) throw new Error('Incomplete trusted shadow identity');
     for (const [key, value] of Object.entries(snapshot.identity)) if (typeof value !== 'string' || !value.length || value.length > 200 || /[\x00-\x1f\x7f]/.test(value) ||
       (key.endsWith('Sha256') && !hashValid(value))) throw new Error('Invalid trusted shadow identity');
+  }
+  private captureScope(authority: LanguageSnapshotAuthority): { lease: TrustedLanguageSnapshot; snapshot: TrustedLanguageSnapshot } {
+    const lease = authority.capture(), snapshot = freeze(copy(lease)); this.current(authority, lease);
+    this.assertIdentity(snapshot);
     assertRealDirectory(this.ownedRoot);
     const roots = [snapshot.projectRoot, ...(snapshot.dependencies ? [snapshot.dependencies.root] : [])];
     for (const root of roots) { assertRealDirectory(root); if (contains(root, this.ownedRoot) || contains(this.ownedRoot, root)) throw new Error('Language copies must be isolated from sources/dependencies'); }
@@ -281,24 +312,30 @@ export class LanguageShadowStore {
     this.current(authority, lease);
     return { lease, snapshot, source, deps };
   }
+  private assertOverlay(identity: ShadowIdentity, overlay: TrustedLanguageSnapshot['overlays'][number]): void {
+    const { stamp } = overlay;
+    for (const key of ['projectId', 'sessionId', 'profileId', 'configurationGeneration', 'providerGeneration', 'shadowGeneration', 'connectionGeneration'] as const)
+      if (stamp[key] !== identity[key]) throw new Error('Overlay scope mismatch');
+    if (!stamp.modelLifetime || !Number.isSafeInteger(stamp.localModelVersion) || stamp.localModelVersion < 1 ||
+      !Number.isSafeInteger(stamp.baseDocumentVersion) || stamp.baseDocumentVersion < 0 ||
+      (stamp.documentVersion !== null && (!Number.isSafeInteger(stamp.documentVersion) || stamp.documentVersion < stamp.baseDocumentVersion)) ||
+      !Number.isSafeInteger(stamp.controlEpoch) || stamp.controlEpoch < 0 || !Number.isSafeInteger(stamp.requestGeneration) || stamp.requestGeneration < 0 ||
+      typeof overlay.content !== 'string' || overlay.content.length > LANGUAGE_LIMITS.contentUtf16 || this.codec.contentSha256(overlay.content) !== stamp.contentSha256)
+      throw new Error('Invalid overlay stamp/content');
+  }
   private plan(snapshot: TrustedLanguageSnapshot, source: Tree, deps: Tree | null, launchId: string, phase: LanguageShadow['phase']): { manifest: ShadowManifest; contents: Map<string, Buffer> } {
     const contents = new Map(source.contents), files: ShadowManifest['files'][number][] = source.files.map(f => ({ ...f, uri: this.codec.toWorkspaceUri(f.path), origin: 'disk' }));
-    const directories = new Set(source.directories), overlays: DocumentStamp[] = [], seen = new Set<string>();
+    const directories = new Set(source.directories), overlays: DocumentStamp[] = [];
+    const available = new Map(files.map(file => [file.path, file]));
     if (!Array.isArray(snapshot.overlays) || snapshot.overlays.length > 1000) throw new Error('Overlay count limit');
     for (const overlay of snapshot.overlays) {
       const stamp = overlay.stamp; this.path(stamp.path);
-      if (!this.included(stamp.path) || seen.has(stamp.path) || !contents.has(stamp.path)) throw new Error('Overlay not in trusted project inventory/duplicate');
-      seen.add(stamp.path);
-      for (const key of ['projectId', 'sessionId', 'profileId', 'configurationGeneration', 'providerGeneration', 'shadowGeneration', 'connectionGeneration'] as const)
-        if (stamp[key] !== snapshot.identity[key]) throw new Error('Overlay scope mismatch');
-      if (!stamp.modelLifetime || !Number.isSafeInteger(stamp.localModelVersion) || stamp.localModelVersion < 1 ||
-        !Number.isSafeInteger(stamp.baseDocumentVersion) || stamp.baseDocumentVersion < 0 ||
-        (stamp.documentVersion !== null && (!Number.isSafeInteger(stamp.documentVersion) || stamp.documentVersion < stamp.baseDocumentVersion)) ||
-        !Number.isSafeInteger(stamp.controlEpoch) || stamp.controlEpoch < 0 || !Number.isSafeInteger(stamp.requestGeneration) || stamp.requestGeneration < 0 ||
-        typeof overlay.content !== 'string' || overlay.content.length > LANGUAGE_LIMITS.contentUtf16 || this.codec.contentSha256(overlay.content) !== stamp.contentSha256)
-        throw new Error('Invalid overlay stamp/content');
+      const entry = available.get(stamp.path);
+      if (!entry || !this.included(stamp.path) || !contents.has(stamp.path)) throw new Error('Overlay not in trusted project inventory/duplicate');
+      available.delete(stamp.path);
+      this.assertOverlay(snapshot.identity, overlay);
       const bytes = Buffer.from(this.codec.normalizeContent(overlay.content)); contents.set(stamp.path, bytes);
-      const entry = files.find(f => f.path === stamp.path)!; entry.bytes = bytes.length; entry.sha256 = sha256(bytes); entry.origin = 'overlay'; overlays.push(copy(stamp));
+      entry.bytes = bytes.length; entry.sha256 = sha256(bytes); entry.origin = 'overlay'; overlays.push(copy(stamp));
     }
     if (deps) {
       directories.add(DEPENDENCIES);
@@ -325,9 +362,7 @@ export class LanguageShadowStore {
         if (!written.isFile() || written.nlink !== 1n || written.size !== BigInt(bytes.length)) throw new Error('Invalid copy output');
       } finally { closeSync(fd); }
       guard(); assertRealDirectory(dirname(path)); renameSync(temporary, path); if (!deferDirectoryFlush) this.durability.directory(dirname(path)); guard();
-      const final = lstatSync(path, { bigint: true });
-      if (!final.isFile() || final.isSymbolicLink() || final.dev !== written!.dev || final.ino !== written!.ino ||
-        !readRegular(path, bytes.length).equals(bytes)) throw new Error('Language copy identity/readback mismatch');
+      verifyCopy(path, bytes, written, 'Language');
     } catch (error) { try { chmodSync(temporary, 0o600); rmSync(temporary); } catch {} throw error; }
   }
   private writeTree(workspace: string, manifest: ShadowManifest, contents: Map<string, Buffer>, newUnlaunchedTree = false): void {
@@ -366,52 +401,30 @@ export class LanguageShadowStore {
     const guard = (): void => {
       assertRealDirectory(parent); const now = lstatSync(parent, { bigint: true });
       if (now.dev !== directory.dev || now.ino !== directory.ino) throw new Error('Async copy parent replaced');
-      if (fd !== undefined) {
-        const opened = fstatSync(fd, { bigint: true }), entry = lstatSync(temporary, { bigint: true });
-        if (!opened.isFile() || opened.nlink !== 1n || !entry.isFile() || entry.isSymbolicLink() || entry.nlink !== 1n ||
-          opened.dev !== entry.dev || opened.ino !== entry.ino) throw new Error('Async copy FD/path identity changed');
-      }
+      if (fd !== undefined) assertTemporaryIdentity(fd, temporary);
     };
+    // The stage owner removes files only after all pending writes, flushes and closes settle.
+    fd = await this.asyncIO.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+    let operationFailed = false, operationError: unknown;
     try {
-      fd = await this.asyncIO.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
-      let operationFailed = false, operationError: unknown;
-      try {
-        guard(); await this.asyncIO.writeFile(fd, bytes); guard();
-        await this.asyncIO.chmod(fd, 0o444); guard();
-        await this.asyncIO.sync(fd); guard();
-        written = fstatSync(fd, { bigint: true });
-        if (written.size !== BigInt(bytes.length)) throw new Error('Invalid async copy output');
-      } catch (error) { operationFailed = true; operationError = error; } finally {
-        // All native operations on this descriptor have settled before close; pool awaits this too.
-        const closing = fd, closingIdentity = written ?? fstatSync(fd, { bigint: true });
-        try { await this.asyncIO.close(closing); }
-        catch (error) {
-          // Reconcile an uncertain close by READ first; retry only a descriptor proven still open.
-          // All IO on it has settled, so a direct final close cannot race a write/fsync callback.
-          let closed = false;
-          try {
-            const actual = fstatSync(closing, { bigint: true });
-            // A close may have completed even if its callback reports an error. An already reused
-            // descriptor is NOT ours to close. Reconcile actual identity, not just integer presence.
-            closed = actual.dev !== closingIdentity.dev || actual.ino !== closingIdentity.ino;
-          } catch (readback) {
-            if ((readback as NodeJS.ErrnoException).code !== 'EBADF') throw new AggregateError([error, readback], 'Cannot reconcile async close');
-            closed = true;
-          }
-          if (!closed) closeSync(closing);
-          if (operationFailed) throw new AggregateError([operationError, error], 'Async copy operation and close failed');
-          throw error;
-        } finally { fd = undefined; }
-      }
-      if (operationFailed) throw operationError;
-      guard(); renameSync(temporary, path);
-      const final = lstatSync(path, { bigint: true });
-      if (!final.isFile() || final.isSymbolicLink() || final.nlink !== 1n || final.dev !== written!.dev || final.ino !== written!.ino ||
-        !readRegular(path, bytes.length).equals(bytes)) throw new Error('Async copy identity/readback mismatch');
-    } catch (error) {
-      // Removal belongs to stage(), AFTER every other file's pending write/fsync/close is drained.
-      throw error;
+      guard(); await this.asyncIO.writeFile(fd, bytes); guard();
+      await this.asyncIO.chmod(fd, 0o444); guard();
+      await this.asyncIO.sync(fd); guard();
+      written = fstatSync(fd, { bigint: true });
+      if (written.size !== BigInt(bytes.length)) throw new Error('Invalid async copy output');
+    } catch (error) { operationFailed = true; operationError = error; } finally {
+      // All native operations on this descriptor have settled before close; pool awaits this too.
+      const closing = fd, closingIdentity = written ?? fstatSync(fd, { bigint: true });
+      try { await this.asyncIO.close(closing); }
+      catch (error) {
+        reconcileClose(closing, closingIdentity, error);
+        if (operationFailed) throw new AggregateError([operationError, error], 'Async copy operation and close failed');
+        throw error;
+      } finally { fd = undefined; }
     }
+    if (operationFailed) throw operationError;
+    guard(); renameSync(temporary, path);
+    verifyCopy(path, bytes, written!, 'Async');
   }
   async stage(authority: LanguageSnapshotAuthority): Promise<UnlaunchedLanguageStage> {
     const captured = await this.captureStage(authority), launchId = randomUUID(), root = join(this.ownedRoot, launchId);

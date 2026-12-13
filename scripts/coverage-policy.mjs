@@ -104,6 +104,7 @@ export const boundedFiles = [
   'tests/language-adapters/response-projection.test.ts',
   'tests/language-adapters/transport-streams.test.ts',
   'tests/language-adapters/ack-ledger.test.ts',
+  'tests/language-adapters/snapshot-copy.test.ts',
   'tests/executor-unstarted-recovery/absent-admission.test.ts',
   'tests/executor-unstarted-recovery/absent-intent.test.ts',
   'tests/frontend-cutover/live.test.ts',
