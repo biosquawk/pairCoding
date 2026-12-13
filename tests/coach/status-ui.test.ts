@@ -210,6 +210,30 @@ test('opening an archive distinguishes new usage from previous calls and cache, 
   assert.match(restored,/≥ 900 fresh \+ output/);
 });
 
+test('opening credit estimate excludes archived usage and explains delayed measurements after reload', () => {
+  const baseline = {totalTokens:9000,inputTokens:8900,cachedInputTokens:3000,outputTokens:100,calls:8,
+    pending:1,unmeasured:0,missingCreditCalls:1,estimatedCredits:12.5};
+  const atOpen = {measurementId:'session',session:baseline,storageError:false};
+  const settled = {...baseline,totalTokens:9600,inputTokens:9400,cachedInputTokens:3100,outputTokens:200,
+    pending:0,missingCreditCalls:0,estimatedCredits:12.5123};
+  const render = (session: TokenUsageTotals, first:TokenUsageTotals=baseline) => renderToStaticMarkup(createElement(TokenUsageMeter, {
+    locale:'en',exerciseOpen:true,offline:false,atOpen:{...atOpen,session:first},
+    usage:{...atOpen,revision:4,startedAt:'2026-12-01T10:00:00Z',session,project:session,recent:[]}
+  })).split('This session')[0];
+  assert.match(render(settled),/Since opening · 500 fresh \+ output · 100 cached/);
+  assert.match(render(settled),/0 new calls/);
+  assert.match(render(settled),/Estimated credits 0\.0123/);
+  assert.match(render(settled),/already in progress/);
+  assert.doesNotMatch(render(settled,settled),/already in progress/);
+  assert.match(render({...settled,calls:9,missingCreditCalls:1},settled),/Estimated credits ≥ 0/);
+  assert.match(render({...settled,calls:9,missingCreditCalls:1},baseline),/Estimated credits ≥ 0\.0123/);
+  assert.match(render({...settled,calls:9,missingCacheCalls:1,freshInputTokens:6300},settled),/Since opening · ≥ 0 fresh/);
+  assert.match(render({...settled,calls:9,pending:1},settled),/Estimated credits ≥ 0/);
+  assert.match(render({...settled,calls:9,unmeasured:1},settled),/Since opening · ≥ 0 fresh/);
+  assert.doesNotMatch(render({...settled,estimatedCredits:undefined}),/Estimated credits/);
+  assert.doesNotMatch(render({...settled,estimatedCredits:1}),/Estimated credits/);
+});
+
 test('the meter preserves partial subtotals and labels recent reasoning and credits', () => {
   const counts = {totalTokens:1500,inputTokens:1000,cachedInputTokens:200,outputTokens:500,reasoningTokens:40};
   const call:TokenUsageCall = {callId:'partial-call',reason:'CHAT',provider:'CODEX',model:'gpt-6-luna',

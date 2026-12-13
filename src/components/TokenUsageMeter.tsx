@@ -36,7 +36,10 @@ function sessionTokenCounts(usage: SessionReading | undefined, emptyProject: boo
     const count = emptyProject ? 0 : null;
     return { fresh: count, cached: count, lowerBound: false };
   }
-  const { session, storageError } = usage;
+  return measuredTokenCounts(usage);
+}
+
+function measuredTokenCounts({session, storageError}: SessionReading) {
   const freshInput = measuredFreshInput(session);
   const subtotal = session.observedSubtotal;
   const output = subtotal?.outputTokens ?? session.outputTokens ?? 0;
@@ -47,22 +50,42 @@ function sessionTokenCounts(usage: SessionReading | undefined, emptyProject: boo
   };
 }
 
+function newGaps(first: TokenUsageTotals, latest: TokenUsageTotals, field: 'missingCreditCalls'|'missingCacheCalls') {
+  // Pending calls count as missing before they settle. A new gap can replace an old one.
+  return (latest[field] ?? 0) > Math.max(0, (first[field] ?? 0) - first.pending);
+}
+
+function creditIncrease(first: TokenUsageTotals, latest: TokenUsageTotals) {
+  if (latest.estimatedCredits === undefined || first.estimatedCredits === undefined ||
+      latest.estimatedCredits < first.estimatedCredits) return;
+  return latest.estimatedCredits - first.estimatedCredits;
+}
+
+function partialIncrease(first: TokenUsageTotals, latest: TokenUsageTotals, lowerBound: boolean) {
+  // An old missing receipt belongs to both readings. Only new gaps make the increase incomplete.
+  return latest.pending > 0 || latest.unmeasured > first.unmeasured || newGaps(first, latest, 'missingCacheCalls') ||
+    (lowerBound && (!latest.observedSubtotal || latest.freshInputTokens === undefined));
+}
+
 function sinceOpening(usage?: TokenUsageView, atOpen?: SessionReading) {
   if (!usage || !atOpen || usage.measurementId !== atOpen.measurementId) return;
-  const before = sessionTokenCounts(atOpen, false);
-  const now = sessionTokenCounts(usage, false);
-  const fresh = (now.fresh ?? 0) - (before.fresh ?? 0);
-  const cached = (now.cached ?? 0) - (before.cached ?? 0);
+  const before = measuredTokenCounts(atOpen);
+  const now = measuredTokenCounts(usage);
+  const fresh = now.fresh - before.fresh;
+  const cached = now.cached - before.cached;
   const calls = usage.session.calls - atOpen.session.calls;
   if (fresh < 0 || cached < 0 || calls < 0) return;
-  // A historical missing receipt belongs to both readings. Only new gaps
-  // should make this tab's measured increase look incomplete.
   const first = atOpen.session;
   const latest = usage.session;
-  const incomplete = usage.storageError || atOpen.storageError || latest.pending > 0 ||
-    latest.unmeasured > first.unmeasured || (latest.missingCacheCalls ?? 0) > (first.missingCacheCalls ?? 0) ||
-    (now.lowerBound && (!latest.observedSubtotal || latest.freshInputTokens === undefined));
-  return { fresh, cached, calls, incomplete };
+  const incomplete = usage.storageError || atOpen.storageError || partialIncrease(first, latest, now.lowerBound);
+  return { fresh, cached, calls, incomplete, pendingAtOpen:first.pending,
+    credits:creditIncrease(first, latest), partialCredits:incomplete || newGaps(first, latest, 'missingCreditCalls') };
+}
+
+function pendingReason(usage: TokenUsageView | undefined, offline: boolean) {
+  // Recent calls span the project. Only attribute them when all pending calls are in this session.
+  if (offline || !usage || usage.project.pending !== usage.session.pending) return;
+  return usage.recent.find(call => call.status === 'PENDING')?.reason;
 }
 
 export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, locale, projectName, exerciseOpen, offline, receivedAt }: {
@@ -90,10 +113,8 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, lo
     return show(fresh) + ' ' + t('świeże + wyjście', {}, locale) + ' · ' + show(cached) + ' ' + text('cache', 'cached');
   };
   const callLabel = (reason: TokenUsageReason) => text(...reasons[reason]);
-  // The recent calls are project-wide. A reason is attributable only when every pending call belongs to this session.
-  const inFlight = !offline && usage?.project.pending === pending
-    ? usage.recent.find(call => call.status === 'PENDING') : undefined;
-  const inProgress = text('W toku', 'In progress') + (inFlight ? ' · ' + callLabel(inFlight.reason) : '');
+  const inFlight = pendingReason(usage, offline);
+  const inProgress = text('W toku', 'In progress') + (inFlight ? ' · ' + callLabel(inFlight) : '');
   const lastReading = offline && !!usage;
   const status = lastReading ? text('Ostatni odczyt', 'Last reading') : pending > 0 ? inProgress : '';
   const unmeasured = missing ? format(missing)+' '+text('bez pomiaru', 'unmeasured') : '';
@@ -101,6 +122,19 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, lo
     return text('Wejście', 'Input')+' '+format(counts.inputTokens)+' · '+text('z cache', 'cached')+' '+format(counts.cachedInputTokens)+
       ' · '+t('świeże wejście', {}, locale)+' '+format(uncached, partialFreshInput)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens)+
       ' · '+text('w tym rozumowanie', 'including reasoning')+' '+format(counts.reasoningTokens ?? null);
+  }
+  function openingDetails() {
+    if (!delta) return null;
+    return <div>
+      <h3 className="font-semibold">{opened}</h3>
+      <p>{format(delta.calls)} {text('nowych wywołań', 'new calls')}</p>
+      {delta.credits !== undefined && <p>{creditLabel}{' '}{delta.partialCredits && '≥ '}{credits.format(delta.credits)}</p>}
+      {delta.pendingAtOpen > 0 && <p>{text(
+        'Przyrost może obejmować odpowiedzi na pytania wysłane przed otwarciem tej karty.',
+        'This increase may include calls already in progress when the tab opened.')}</p>}
+      <p className="text-zinc-400">{text('Przyrost licznika w tej karcie od otwarcia ćwiczenia lub odświeżenia strony.',
+        'Counter increase in this tab since opening the exercise or reloading the page.')}</p>
+    </div>;
   }
   function renderDetails() {
     return <section id={panel} popover="auto" aria-label={label}
@@ -116,12 +150,7 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, lo
           text('Brak połączenia. Ostatnia synchronizacja', 'Disconnected. Last synced')+' '+(receivedAt ? time.format(receivedAt) : '—')}
       </p>}
       {usage && <div className="mt-2 space-y-3">
-        {delta && <div>
-          <h3 className="font-semibold">{opened}</h3>
-          <p>{format(delta.calls)} {text('nowych wywołań', 'new calls')}</p>
-          <p className="text-zinc-400">{text('Przyrost licznika w tej karcie od otwarcia ćwiczenia lub odświeżenia strony.',
-            'Counter increase in this tab since opening the exercise or reloading the page.')}</p>
-        </div>}
+        {openingDetails()}
         {([[text('Ta sesja','This session'),usage.session],[text('Ten projekt od początku pomiaru','This project since tracking began'),usage.project]] as const).map(([title, total])=>{
           const incomplete = usageIncomplete(total, usage.storageError);
           return <div key={title}>
