@@ -37,3 +37,34 @@ test('UNIT BigInt identities preserve adjacent 2^60 / 2^60+1 and bounded read de
  const io={...fs,readSync:(...args:any[])=>{const n=(fs.readSync as any)(...args);fs.appendFileSync(file,'x');return n;}};
  assert.throws(()=>readPrivate(file,64,io),/changed/);
 });
+
+test('receipt failure leaves the prior proof intact and releases its own temporary file for retry', () => {
+  const root=temp(), output=path.join(root,'out');
+  let fail=false;
+  const io={...fs,writeFileSync(...args:Parameters<typeof fs.writeFileSync>){
+    const [fd,bytes]=args;
+    if (fail && typeof fd==='number' && Buffer.isBuffer(bytes)) { fs.writeSync(fd,bytes.subarray(0,4));throw error('ENOSPC'); }
+    fs.writeFileSync(...args);
+  }};
+  const publish=receiptWriter(output,io);
+  publish({step:1});fail=true;
+  assert.throws(()=>publish({step:2}),/ENOSPC/);
+  assert.equal(fs.existsSync(path.join(output,'receipt.tmp')),false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output,'receipt.json'),'utf8')),{step:1});
+  fail=false;publish({step:2});
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output,'receipt.json'),'utf8')),{step:2});
+});
+test('failed staging preserves an unrelated replacement and refuses to overwrite a foreign first receipt', () => {
+  const root=temp(), output=path.join(root,'out'), tmp=path.join(output,'receipt.tmp');
+  const publish=receiptWriter(output,{...fs,writeFileSync(){
+    fs.renameSync(tmp,tmp+'.detached');
+    fs.writeFileSync(tmp,'unrelated');
+    throw error('EIO');
+  }});
+  assert.throws(()=>publish({step:1}),/EIO/);
+  assert.equal(fs.readFileSync(tmp,'utf8'),'unrelated');
+  const other=path.join(root,'other'),first=receiptWriter(other),name=path.join(other,'receipt.json');
+  fs.writeFileSync(name,'existing');
+  assert.throws(()=>first({step:1}),/changed/);
+  assert.equal(fs.readFileSync(name,'utf8'),'existing');
+});

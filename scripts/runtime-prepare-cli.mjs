@@ -118,16 +118,48 @@ function sourceBytes(plan, relative) {
   check(hash(read.bytes) === entry.sha256 && stamp(read.stat) === entry.identity, 'Selected source/config changed');
   return read.bytes;
 }
+// Only short compiler options are expanded here. Resolve aliases once and
+// reject cycles or repeated substitutions before they can grow the plan.
+function localCompilerValues(props) {
+  const resolved = new Map(), resolving = new Set();
+  function lookup(key) {
+    check(Object.hasOwn(props, key), 'Unresolved source POM property');
+    check(!resolving.has(key), 'Cyclic source POM compiler property');
+    if (!resolved.has(key)) {
+      resolving.add(key);
+      resolved.set(key, expand(props[key]));
+      resolving.delete(key);
+    }
+    return resolved.get(key);
+  }
+  function expand(value) {
+    check(resolving.size < 16 && typeof value === 'string', 'Explicit local POM compiler release/preview required; no parent/network inference in plan');
+    let result = '', offset = 0;
+    for (const match of value.matchAll(/\$\{([^}]+)\}/g)) {
+      result += value.slice(offset, match.index) + lookup(match[1]);
+      check(result.length <= 64, 'TARGET_PROFILE_CONFLICT: invalid compiler value');
+      offset = match.index + match[0].length;
+    }
+    return result + value.slice(offset);
+  }
+  return expand;
+}
+
+function checkSourceCompiler(c, expand) {
+  const fork = value => value !== undefined && expand(value).toLowerCase() === 'true';
+  check(!c.executable && !c.jdkToolchain && !fork(c.fork) && !c['maven.compiler.executable'] &&
+    !fork(c['maven.compiler.fork']) && !c.compilerArgs && !c.compilerArgument &&
+    (!c.compilerId || c.compilerId === 'javac') && (!c['maven.compiler.compilerId'] || c['maven.compiler.compilerId'] === 'javac'),
+    'Unreviewed compiler/toolchain override');
+}
+
 function validateSourcePom(bytes, profile, api) {
   const xml = decode(bytes);
   check(!/<!\s*(?:DOCTYPE|ENTITY)/i.test(xml) && api.XMLValidator.validate(xml) === true, 'Invalid/unsafe selected source POM');
   const p = new api.XMLParser({ ignoreAttributes: false, parseTagValue: false, processEntities: false }).parse(xml).project;
   check(p && !p.modules && !p.profiles, 'Select a single explicit Maven module without conditional profiles; effective POM is independently verified after acquisition');
   const props = p.properties ?? {}, list = v => v === undefined ? [] : Array.isArray(v) ? v : [v];
-  const expand = (s, depth = 0) => {
-    check(depth < 16 && typeof s === 'string', 'Explicit local POM compiler release/preview required; no parent/network inference in plan');
-    return s.replace(/\$\{([^}]+)\}/g, (_, k) => { check(Object.hasOwn(props, k), 'Unresolved source POM property'); return expand(props[k], depth + 1); });
-  };
+  const expand = localCompilerValues(props);
   const plugins = list(p.build?.plugins?.plugin).concat(list(p.build?.pluginManagement?.plugins?.plugin));
   check(!plugins.some(v => v.artifactId === 'maven-toolchains-plugin'), 'Alternate Maven toolchain prohibited');
   const compiler = plugins.filter(v => v.artifactId === 'maven-compiler-plugin');
@@ -138,13 +170,18 @@ function validateSourcePom(bytes, profile, api) {
   for (const v of [props['java.version'], ...['source', 'target', 'testSource', 'testTarget'].flatMap(k => [props['maven.compiler.' + k], ...configs.map(c => c[k])])].filter(v => v !== undefined)) {
     check(expand(v) === targetRelease, 'TARGET_PROFILE_CONFLICT: source POM source/target differs');
   }
-  for (const c of [props, ...configs]) {
-    check(!c.executable && !c.jdkToolchain && c.fork !== 'true' && !c['maven.compiler.executable'] && c['maven.compiler.fork'] !== 'true' && !c.compilerArgs && !c.compilerArgument && (!c.compilerId || c.compilerId === 'javac') && (!c['maven.compiler.compilerId'] || c['maven.compiler.compilerId'] === 'javac'), 'Unreviewed compiler/toolchain override');
-  }
+  for (const c of [props, ...configs]) checkSourceCompiler(c, expand);
   const previews = [props['maven.compiler.enablePreview'], ...configs.map(c => c.enablePreview)].filter(v => v !== undefined);
   check((previews.length ? previews : ['false']).every(v => expand(v) === String(profile.analysis.preview)), 'TARGET_PROFILE_CONFLICT: source POM preview differs');
   return 'SOURCE_CHECKED_EFFECTIVE_POM_PENDING_ACQUISITION';
 }
+function validateNodeSources(plan, prefix, files) {
+  const pkg = JSON.parse(decode(sourceBytes(plan, prefix('package.json'))));
+  check(pkg && typeof pkg === 'object' && !Array.isArray(pkg), 'Invalid selected package.json');
+  if (Object.keys(pkg.dependencies ?? {}).length || Object.keys(pkg.devDependencies ?? {}).length) check(files.has(prefix('package-lock.json')), 'Explicit package-lock.json required for dependencies');
+  if (plan.profile.adapterFamily === 'typescript') sourceBytes(plan, prefix('tsconfig.json'));
+}
+
 async function validateTaskSources(plan, api) {
   const profile = plan.profile, adapter = api.createTaskRuntimeAdapterRegistry().get(profile);
   const prefix = p => plan.workingDirectory === '.' ? p : plan.workingDirectory + '/' + p;
@@ -159,10 +196,7 @@ async function validateTaskSources(plan, api) {
   }
   if (profile.adapterFamily === 'java-maven') plan.pom = validateSourcePom(sourceBytes(plan, prefix('pom.xml')), profile, api);
   if (['node', 'typescript'].includes(profile.adapterFamily)) {
-    const pkg = JSON.parse(decode(sourceBytes(plan, prefix('package.json'))));
-    check(pkg && typeof pkg === 'object' && !Array.isArray(pkg), 'Invalid selected package.json');
-    if (Object.keys(pkg.dependencies ?? {}).length || Object.keys(pkg.devDependencies ?? {}).length) check(files.has(prefix('package-lock.json')), 'Explicit package-lock.json required for dependencies');
-    if (profile.adapterFamily === 'typescript') sourceBytes(plan, prefix('tsconfig.json'));
+    validateNodeSources(plan, prefix, files);
   }
   if (profile.adapterFamily === 'python') check(/^[A-Za-z0-9_.-]+==[^\s]+.*--hash=sha256:/m.test(decode(sourceBytes(plan, prefix('requirements.txt')))), 'Hash-locked requirements.txt including pytest is required');
 }

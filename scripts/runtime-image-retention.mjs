@@ -12,14 +12,30 @@ function engineIdentity(e) {
   check(exact(e, ['ID', 'ServerVersion', 'OSType', 'Architecture']) && Object.values(e).every(v => typeof v === 'string' && v.length > 0 && v.length <= 256) && e.OSType === 'linux' && ['amd64', 'x86_64'].includes(e.Architecture), 'retention engine identity required');
   return e;
 }
-function observed(image, expectedDigest = null) {
-  check(image && sha.test(image.Id) && Array.isArray(image.RepoDigests) && image.RepoDigests.length <= 64 && image.RepoDigests.every(s => typeof s === 'string' && /^[a-z0-9][a-z0-9._/:+-]*@sha256:[a-f0-9]{64}$/.test(s)), 'retention actual immutable image/RepoDigest required');
+function validDigest(value) {
+  return typeof value === 'string' && sha.test(value);
+}
+function descriptorOf(image) {
   const descriptor = image.Descriptor ?? null;
-  if (descriptor !== null) check(descriptor && !Array.isArray(descriptor) && sha.test(descriptor.digest) && Number.isSafeInteger(descriptor.size) && descriptor.size > 0 && media.includes(descriptor.mediaType), 'retention genuine Descriptor malformed');
+  if (descriptor !== null) check(!Array.isArray(descriptor) && validDigest(descriptor.digest) &&
+    Number.isSafeInteger(descriptor.size) && descriptor.size > 0 && media.includes(descriptor.mediaType),
+    'retention genuine Descriptor malformed');
+  return descriptor;
+}
+function validConfig(config) {
+  if (!config || Array.isArray(config) || config.User !== '10001:10001') return false;
+  const entry = config.Entrypoint;
+  return entry === null || entry === undefined || (Array.isArray(entry) && entry.length === 0);
+}
+function observed(image, expectedDigest = null) {
+  check(image && validDigest(image.Id) && Array.isArray(image.RepoDigests) && image.RepoDigests.length <= 64 &&
+    image.RepoDigests.every(s => typeof s === 'string' && /^[a-z0-9][a-z0-9._/:+-]*@sha256:[a-f0-9]{64}$/.test(s)),
+    'retention actual immutable image/RepoDigest required');
+  const descriptor = descriptorOf(image);
   const repoDigests = [...new Set(image.RepoDigests.map(s => s.split('@')[1]))];
   const digest = descriptor?.digest ?? (repoDigests.length === 1 ? repoDigests[0] : null);
   check(digest && (!expectedDigest || digest === expectedDigest) && image.RepoDigests.every(s => s.endsWith('@' + digest)), 'retention genuine manifest/index evidence required; Id is not a digest inference');
-  check(image.Config && !Array.isArray(image.Config) && image.Config.User === '10001:10001' && (image.Config.Entrypoint === null || image.Config.Entrypoint === undefined || Array.isArray(image.Config.Entrypoint) && image.Config.Entrypoint.length === 0), 'retention nonroot/config identity required');
+  check(validConfig(image.Config), 'retention nonroot/config identity required');
   const projection = { Id: image.Id, Descriptor: descriptor, RepoDigests: image.RepoDigests, Config: image.Config };
   check(Buffer.byteLength(JSON.stringify(projection)) <= 65536, 'retention image proof byte bound');
   return { projection, digest };

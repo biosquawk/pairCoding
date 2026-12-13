@@ -93,3 +93,14 @@ test('UNIT no Descriptor: stable genuine digest through own alias growth/removal
  live.RepoDigests=['retained@'+p.manifestDigest];f.c.verifyAll();live.RepoDigests=[];assert.throws(()=>f.c.verifyAll(),/manifest/);
  for(const digests of [[],['a@sha256:'+'a'.repeat(64),'b@sha256:'+'b'.repeat(64)]])assert.throws(()=>imagePin(engine,{...a,RepoDigests:digests},'UNIT ambiguous'),/manifest/);
 });
+
+test('image pin rejects IDs or descriptor digests provided as arrays before deriving a retention tag', () => {
+  for (const change of [
+    value => {value.Id = [value.Id];},
+    value => {value.Descriptor.digest = [value.Descriptor.digest];},
+  ]) {
+    const value = image('old');
+    change(value);
+    assert.throws(() => imagePin(engine,value,'UNIT invalid metadata'),/retention/);
+  }
+});

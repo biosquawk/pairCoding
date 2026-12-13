@@ -140,6 +140,7 @@ export const boundedFiles = [
   'tests/runtime-adapters/prepare-phase.test.ts',
   'tests/runtime-adapters/prepare-portability.test.ts',
   'tests/runtime-adapters/production-assets.test.ts',
+  'tests/runtime-adapters/staging.test.ts',
   'tests/runtime-authority-contract/wire.test.ts',
   'tests/runtime-contract/runtime.test.ts',
   'tests/runtime-contract/language.test.ts',

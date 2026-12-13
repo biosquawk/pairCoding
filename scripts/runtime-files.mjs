@@ -32,6 +32,41 @@ export function readPrivate(file,limit,io=fs) {
     return {bytes:Buffer.from(data.subarray(0,count)),stat:initial};
   } finally { io.closeSync(fd); }
 }
+function checkPreviousReceipt(file,previous,io) {
+  const current=previous ? readPrivate(file,16*1024*1024,io).stat : io.lstatSync(file,{bigint:true,throwIfNoEntry:false});
+  if(previous ? stamp(current)!==stamp(previous) : current!==undefined) throw new Error('Prepare receipt publication changed');
+}
+
+function discardStagingFile(tmp,created,io) {
+  try {
+    const current=io.lstatSync(tmp,{bigint:true,throwIfNoEntry:false});
+    if(created && current?.isFile() && current.nlink===1n && sameIdentity(created,current)) io.unlinkSync(tmp);
+  } catch { /* Preserve the original storage error when ownership is uncertain. */ }
+}
+
+function writeReceipt(tmp,file,bytes,previous,io) {
+  const flags=io.constants.O_WRONLY|io.constants.O_CREAT|io.constants.O_EXCL|(io.constants.O_NOFOLLOW??0);
+  const fd=io.openSync(tmp,flags,0o600);
+  let created, written;
+  try {
+    try {
+      created=io.fstatSync(fd,{bigint:true});
+      io.writeFileSync(fd,bytes);
+      io.fsyncSync(fd);
+      written=io.fstatSync(fd,{bigint:true});
+      if(!written.isFile() || written.nlink!==1n || written.size!==BigInt(bytes.length)) throw new Error('Prepare write changed');
+    } finally { io.closeSync(fd); }
+    const before=readPrivate(tmp,16*1024*1024,io);
+    if(stamp(written)!==stamp(before.stat) || !before.bytes.equals(bytes)) throw new Error('Prepare write readback differs');
+    checkPreviousReceipt(file,previous,io);
+    io.renameSync(tmp,file);
+    return written;
+  } catch(error) {
+    discardStagingFile(tmp,created,io);
+    throw error;
+  }
+}
+
 /** New explicit output only. On Win32 confidentiality trusts inherited ACLs of operator's private parent;
  * POSIX mode is not an ACL assertion. No malicious same-user host process guarantee. */
 export function receiptWriter(output,io=fs,platform=process.platform) {
@@ -42,17 +77,9 @@ export function receiptWriter(output,io=fs,platform=process.platform) {
   return receipt=>{
     canonicalDirectory(output,io);
     if(!sameIdentity(root,io.lstatSync(output,{bigint:true}))) throw new Error('Prepare output identity changed');
-    if(previous && stamp(readPrivate(file,16*1024*1024,io).stat)!==stamp(previous)) throw new Error('Prepare receipt publication changed');
+    checkPreviousReceipt(file,previous,io);
     const bytes=Buffer.from(JSON.stringify(receipt,null,2)); if(bytes.length>16*1024*1024) throw new Error('Prepare receipt limit');
-    const fd=io.openSync(tmp,io.constants.O_WRONLY|io.constants.O_CREAT|io.constants.O_EXCL|(io.constants.O_NOFOLLOW??0),0o600); let written;
-    try {
-      io.writeFileSync(fd,bytes); io.fsyncSync(fd); // All regular-file failures propagate, including Win32 EPERM.
-      written=io.fstatSync(fd,{bigint:true});
-      if(!written.isFile() || written.nlink!==1n || written.size!==BigInt(bytes.length)) throw new Error('Prepare write changed');
-    } finally { io.closeSync(fd); }
-    const before=readPrivate(tmp,16*1024*1024,io);
-    if(stamp(written)!==stamp(before.stat) || !before.bytes.equals(bytes)) throw new Error('Prepare write readback differs');
-    io.renameSync(tmp,file);
+    const written=writeReceipt(tmp,file,bytes,previous,io);
     const final=readPrivate(file,16*1024*1024,io);
     if(!sameIdentity(written,final.stat) || !final.bytes.equals(bytes)) throw new Error('Prepare rename readback differs');
     previous=final.stat; return syncDirectory(output,io,platform);

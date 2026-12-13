@@ -130,6 +130,43 @@ test('profile/source conflict, different per-mode directories, unsafe/private se
   fs.symlinkSync(path.join(g.work, 'main.js'), path.join(g.work, 'link.js')); await assert.rejects(buildPublicPreparePlan(g.argv), /symlink/i);
 });
 
+test('Node dependency changes require a lock in the selected directory and TypeScript needs its project file', async t => {
+  const f = fixture(t);
+  for (const field of ['dependencies','devDependencies']) {
+    put(path.join(f.work,'package.json'),JSON.stringify({[field]:{sample:'1.0.0'}}));
+    await assert.rejects(buildPublicPreparePlan(f.argv),/package-lock/);
+  }
+  put(path.join(f.work,'package-lock.json'),'{}');
+  await buildPublicPreparePlan(f.argv);
+  for (const content of ['null','[]','"invalid"']) {
+    put(path.join(f.work,'package.json'),content);
+    await assert.rejects(buildPublicPreparePlan(f.argv),/package.json/);
+  }
+  const ts = fixture(t,{profile:'typescript-node',example:'typescript-counter'});
+  await buildPublicPreparePlan(ts.argv);
+  fs.unlinkSync(path.join(ts.work,'tsconfig.json'));
+  await assert.rejects(buildPublicPreparePlan(ts.argv), /tsconfig.json/);
+});
+
+test('Java plan resolves local release aliases and rejects a conflicting compiler before acquisition', async t => {
+  const f = fixture(t, { profile: 'java-maven-11', example: 'java-pattern' });
+  const file = path.join(f.work, 'pom.xml'), source = fs.readFileSync(file, 'utf8');
+  const alias = source.replace('<maven.compiler.release>11',
+    '<base>11</base><target.level>${base}</target.level><maven.compiler.release>${target.level}');
+  put(file,alias);
+  assert.match((await buildPublicPreparePlan(f.argv)).pom,/EFFECTIVE_POM_PENDING/);
+  for (const [pom, problem] of [
+    [alias.replace('<base>11</base>','<base>${target.level}</base>'), /[Cc]yclic/],
+    [alias.replace('<base>11</base>','<base>1111111111</base>'), /CONFLICT/],
+    [source.replace('</properties>', '<maven.compiler.fork>True</maven.compiler.fork></properties>'), /compiler/],
+    [source.replace('</properties>', '<alt>TRUE</alt><maven.compiler.fork>${alt}</maven.compiler.fork></properties>'), /compiler/],
+  ]) {
+    put(file,pom);
+    await assert.rejects(buildPublicPreparePlan(f.argv),problem);
+    assert.equal(fs.readFileSync(file,'utf8'),pom);
+  }
+});
+
 test('selected Java JDK independent of source target; preview/unsafe guards retained without rewrite/network', async t => {
   const f = fixture(t, { profile: 'java-maven-11', example: 'java-pattern' });
   const good = await buildPublicPreparePlan(f.argv); assert.match(good.pom, /EFFECTIVE_POM_PENDING/);
