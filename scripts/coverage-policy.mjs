@@ -108,6 +108,7 @@ export const boundedFiles = [
   'tests/language-adapters/artifact-journal.test.ts',
   'tests/language-adapters/configuration.test.ts',
   'tests/language-adapters/registry.test.ts',
+  'tests/language-adapters/session-wire.test.ts',
   'tests/executor-unstarted-recovery/absent-admission.test.ts',
   'tests/executor-unstarted-recovery/absent-intent.test.ts',
   'tests/frontend-cutover/live.test.ts',

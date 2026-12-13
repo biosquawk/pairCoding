@@ -185,6 +185,18 @@ export class LanguageServerSession {
     if (this.shadow.phase === 'diagnostics') return Promise.reject(new Error('Immutable diagnostics never didChange'));
     this.cancelAll(); return this.sendDocument(input, true);
   }
+  private nextDocumentVersion(captured: Readonly<OpenOrChange>, change: boolean): number {
+    const path = captured.stamp.path, prior = this.documents.get(path);
+    if (change && !prior || !change && prior) throw new Error('didOpen/didChange lifecycle mismatch');
+    const activeBytes = [...this.documents.values()].reduce((n, d) => n + d.document.content.length * 2, 0);
+    if (activeBytes - (prior?.document.content.length ?? 0) * 2 + captured.content.length * 2 > 32 * 1024 * 1024) throw new Error('Language document memory bound');
+    if (prior && (captured.stamp.modelLifetime !== prior.document.stamp.modelLifetime ||
+      captured.stamp.localModelVersion <= prior.document.stamp.localModelVersion || captured.stamp.requestGeneration < prior.document.stamp.requestGeneration))
+      throw new Error('Nonmonotonic language model; close old lifetime before reopen');
+    const version = (this.versions.get(path) ?? 0) + 1;
+    if (this.versions.size >= 1000 && !this.versions.has(path) || version >= Number.MAX_SAFE_INTEGER) throw new Error('Language version ledger limit');
+    return version;
+  }
   private sendDocument(input: OpenOrChange, change: boolean): Promise<void> {
     const captured = this.validateDocument(input);
     return this.enqueue(async () => {
@@ -193,15 +205,8 @@ export class LanguageServerSession {
         // Recheck captured source AFTER queued initialize/previous mutation, never read receipt-time latest.
         this.validateDocument(captured);
         if (!this.initialized || !this.rpc) throw new Error('Language session not initialized');
-        const path = captured.stamp.path, prior = this.documents.get(path), uri = this.options.codec.toWorkspaceUri(path);
-        if (change && !prior || !change && prior) throw new Error('didOpen/didChange lifecycle mismatch');
-        const activeBytes = [...this.documents.values()].reduce((n, d) => n + d.document.content.length * 2, 0);
-        if (activeBytes - (prior?.document.content.length ?? 0) * 2 + captured.content.length * 2 > 32 * 1024 * 1024) throw new Error('Language document memory bound');
-        if (prior && (captured.stamp.modelLifetime !== prior.document.stamp.modelLifetime ||
-          captured.stamp.localModelVersion <= prior.document.stamp.localModelVersion || captured.stamp.requestGeneration < prior.document.stamp.requestGeneration))
-          throw new Error('Nonmonotonic language model; close old lifetime before reopen');
-        const version = (this.versions.get(path) ?? 0) + 1;
-        if (this.versions.size >= 1000 && !this.versions.has(path) || version >= Number.MAX_SAFE_INTEGER) throw new Error('Language version ledger limit');
+        const { path } = captured.stamp, uri = this.options.codec.toWorkspaceUri(path);
+        const version = this.nextDocumentVersion(captured, change);
         const source: Readonly<AnalysisSource> = freeze({ sourceStamp: copy(captured.stamp), provenance: this.shadow.phase === 'diagnostics'
           ? { kind: 'IMMUTABLE_GENERATION', launchId: this.launchId, lspVersion: version, inputManifestSha256: this.shadow.inputManifestSha256 }
           : { kind: 'VERSIONED_PUSH', lspVersion: version, inputManifestSha256: this.shadow.inputManifestSha256 } });
@@ -231,12 +236,7 @@ export class LanguageServerSession {
       } catch (error) { this.failure(error); throw error; }
     });
   }
-  async complete(input: CompleteRequest, signal?: AbortSignal): Promise<CompleteResult> {
-    if (!validateCompleteRequest(input) || this.shadow.phase !== 'completion') throw new Error('Invalid completion session/request');
-    const request = freeze(copy(input)), revision = this.documentRevision;
-    if (this.seenRequests.has(request.requestId) || this.seenRequests.size >= 8192) throw new Error('Duplicate/overflow completion request id');
-    this.seenRequests.add(request.requestId);
-    await this.queue; this.current();
+  private completionSource(request: Readonly<CompleteRequest>, revision: number, signal?: AbortSignal) {
     if (revision !== this.documentRevision || this.cancelledRequests.has(request.requestId) || signal?.aborted) throw new Error('Cancelled completion before send');
     const doc = this.documents.get(request.stamp.path);
     if (!this.initialized || !this.rpc || !doc || !same(this.presentation(doc), request.stamp) ||
@@ -244,11 +244,25 @@ export class LanguageServerSession {
     this.validateDocument(doc.document);
     // Validate cursor against exact captured normalized UTF16 content before ANY RPC request.
     projectCompletion(null, { request, content: doc.document.content, workspaceUri: doc.uri }, this.options.codec);
+    return { doc, rpc: this.rpc };
+  }
+  private assertPendingCompletion(entry: SentRequest, revision: number): void {
+    const { request, document, controller, rpcId } = entry;
+    if (revision !== this.documentRevision || controller.signal.aborted || this.requests.get(request.requestId) !== entry ||
+        this.documents.get(request.stamp.path) !== document || !rpcId) throw new Error('Late/replaced completion');
+  }
+  async complete(input: CompleteRequest, signal?: AbortSignal): Promise<CompleteResult> {
+    if (!validateCompleteRequest(input) || this.shadow.phase !== 'completion') throw new Error('Invalid completion session/request');
+    const request = freeze(copy(input)), revision = this.documentRevision;
+    if (this.seenRequests.has(request.requestId) || this.seenRequests.size >= 8192) throw new Error('Duplicate/overflow completion request id');
+    this.seenRequests.add(request.requestId);
+    await this.queue; this.current();
+    const { doc, rpc } = this.completionSource(request, revision, signal);
     const controller = new AbortController(), abort = () => controller.abort();
     if (signal?.aborted) controller.abort(); else signal?.addEventListener('abort', abort, { once: true });
     const entry: SentRequest = { request, document: doc, controller, rpcId: null }; this.requests.set(request.requestId, entry);
     try {
-      const raw = await this.rpc.request('textDocument/completion', { textDocument: { uri: doc.uri },
+      const raw = await rpc.request('textDocument/completion', { textDocument: { uri: doc.uri },
         position: { line: request.position.line - 1, character: request.position.column - 1 },
         context: request.trigger === null ? { triggerKind: 1 } : { triggerKind: 2, triggerCharacter: request.trigger } },
       { signal: controller.signal, timeoutMs: 10000, onSent: id => {
@@ -256,8 +270,7 @@ export class LanguageServerSession {
         entry.rpcId = id;
       } });
       this.current();
-      if (revision !== this.documentRevision || controller.signal.aborted || this.requests.get(request.requestId) !== entry || this.documents.get(request.stamp.path) !== doc || !entry.rpcId)
-        throw new Error('Late/replaced completion');
+      this.assertPendingCompletion(entry, revision);
       const capturedInput = { request: entry.request, content: entry.document.document.content, workspaceUri: entry.document.uri };
       const normalized = this.shadow.manifest.identity.provider === 'pylsp' ? normalizePylspCompletion(raw, capturedInput, this.options.codec) : raw;
       const result = projectCompletion(normalized, capturedInput, this.options.codec);
@@ -275,31 +288,38 @@ export class LanguageServerSession {
       if (!doc || !same(doc.document.stamp, stamp)) return null; this.validateDocument(doc.document); return doc.source; }
     catch { return null; }
   }
+  private providerStatus(params: Record<string, unknown>): void {
+    if (params.type === 'Error') throw new Error('JDT reported startup/index failure');
+    if (params.type !== 'Started') return;
+    this.statusStarted = true;
+    this.verifyJdtImport();
+  }
   private notification = (event: RpcNotification): void => {
     try {
       this.current();
-      if (event.method === 'language/status' && record(event.params)) {
-        if (event.params.type === 'Error') throw new Error('JDT reported startup/index failure');
-        if (event.params.type === 'Started') { this.statusStarted = true; this.verifyJdtImport(); }
-      }
-      if ((event.method === 'window/logMessage' || event.method === 'window/showMessage') && record(event.params) &&
-        typeof event.params.message === 'string' && /non-project|not (?:on|in) (?:the )?class.?path|syntax errors? only/i.test(event.params.message))
+      if (!record(event.params)) return;
+      if (event.method === 'language/status') return this.providerStatus(event.params);
+      if ((event.method === 'window/logMessage' || event.method === 'window/showMessage') &&
+        typeof event.params.message === 'string' && /non-project|not (?:on|in) (?:the )?class.?path|only syntax errors?|syntax errors? only/i.test(event.params.message))
         throw new Error('Provider did not import semantic project');
-      if (event.method === 'textDocument/publishDiagnostics' && this.shadow.manifest.identity.provider === 'jdt' && record(event.params) &&
+      if (event.method !== 'textDocument/publishDiagnostics') return;
+      if (this.shadow.manifest.identity.provider === 'jdt' &&
         Array.isArray(event.params.diagnostics) && event.params.diagnostics.some(d => record(d) && typeof d.message === 'string' &&
           /non-project file|not (?:on|in) (?:the )?class.?path|only syntax errors|syntax errors? only/i.test(d.message))) throw new Error('JDT non-project/classpath diagnostic; semantic import failed');
-      if (event.method !== 'textDocument/publishDiagnostics' || this.shadow.phase !== 'diagnostics' || !record(event.params)) return;
-      const params = event.params; if (typeof params.uri !== 'string') return;
-      let path: string; try { path = this.options.codec.fromWorkspaceUri(params.uri); } catch { return; }
-      const doc = this.documents.get(path);
-      if (!doc || doc.uri !== params.uri || params.version !== undefined && params.version !== null && params.version !== doc.lspVersion) return;
-      const result = projectDiagnostics(params.diagnostics, doc.source, doc.document.content); if (!result) return;
-      // Even unversioned messages retain the ORIGINAL fixed sent launch source/provenance unchanged.
-      this.current(); freeze(result);
-      if (this.shadow.manifest.identity.provider === 'jdt' && !this.started) { this.earlyDiagnostics.set(path, result); return; }
-      this.stateTo('ON'); this.options.onDiagnostics?.(result);
+      this.publishDiagnostics(event.params);
     } catch (error) { this.failure(error); }
   };
+  private publishDiagnostics(params: unknown): void {
+    if (this.shadow.phase !== 'diagnostics' || !record(params) || typeof params.uri !== 'string') return;
+    let path: string; try { path = this.options.codec.fromWorkspaceUri(params.uri); } catch { return; }
+    const doc = this.documents.get(path);
+    if (!doc || doc.uri !== params.uri || params.version !== undefined && params.version !== null && params.version !== doc.lspVersion) return;
+    const result = projectDiagnostics(params.diagnostics, doc.source, doc.document.content); if (!result) return;
+    // Even unversioned messages retain the ORIGINAL fixed sent launch source/provenance unchanged.
+    this.current(); freeze(result);
+    if (this.shadow.manifest.identity.provider === 'jdt' && !this.started) { this.earlyDiagnostics.set(path, result); return; }
+    this.stateTo('ON'); this.options.onDiagnostics?.(result);
+  }
   retire(): Promise<LanguageProcessRetirement> {
     this.invalidate('Language session retiring; process Stop pending');
     if (this.retirement) return this.retirement;
