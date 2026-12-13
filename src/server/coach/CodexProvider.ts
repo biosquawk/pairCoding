@@ -51,6 +51,8 @@ export function codexCoachArgs(schemaPath:string,instructionsPath:string,configu
     'features.plugins=false', 'features.hooks=false', 'features.remote_plugin=false', 'features.skill_search=false', 'features.skill_mcp_dependency_install=false',
     'features.browser_use=false', 'features.computer_use=false', 'features.image_generation=false',
     'features.view_image=false', 'features.multi_agent=false', 'features.memories=false', 'features.sleep_tool=false',
+    // PairCoach applies edits from structured decisions, so the coach needs no agent or code-mode tools.
+    'agents.enabled=false', 'features.code_mode.excluded_tool_namespaces=["functions","collaboration"]',
     'model_reasoning_effort='+JSON.stringify(configuration.reasoning_effort), 'shell_environment_policy.inherit="none"',
     'model_instructions_file='+JSON.stringify(instructionsPath),
   ];

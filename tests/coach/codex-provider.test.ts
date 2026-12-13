@@ -553,6 +553,8 @@ test('Codex fakeCLI success: fixed argv, embedded character instructions, filter
   assert.equal(r.argv[0],'exec');for(const a of ['--skip-git-repo-check','--json'])assert(r.argv.includes(a));
   assert.equal(r.argv[r.argv.indexOf('--sandbox')+1],'read-only');assert.equal(r.argv.at(-1),'-');
   for(const c of ['mcp_servers={}','web_search="disabled"','project_doc_max_bytes=0','skills.include_instructions=false','cli_auth_credentials_store="file"','features.shell_tool=false','features.apps=false','features.plugins=false','features.hooks=false','features.sleep_tool=false'])assert(r.argv.includes(c));
+  assert.ok(r.argv.includes('agents.enabled=false'));
+  assert.ok(r.argv.includes('features.code_mode.excluded_tool_namespaces=["functions","collaboration"]'));
   const sent=JSON.parse(r.input);assert.equal(sent.documents[0].content,context.documents[0].content);assert.equal(sent.recentChat[0].text,context.messages[0].text);assert.equal(sent.lastRun.runId,'run-1');
   for(const privateValue of ['PRIVATE_HTTP_TOKEN','PRIVATE_GEMINI_KEY','PRIVATE_ROOT','PRIVATE_FUTURE','PRIVATE_STDOUT'])assert.equal(JSON.stringify(r.argv).includes(privateValue)||r.input.includes(privateValue)||JSON.stringify(r.env).includes(privateValue),false);
   assert.ok(r.instructions.includes(f.provider.character.files[0].content.toString('utf8')));
