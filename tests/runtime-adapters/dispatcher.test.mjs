@@ -163,3 +163,16 @@ test('dispatch refuses reused artifacts or an existing build before executing a 
   assert.throws(() => runTask(spec), /Build state/);
   assert.equal(results.length,0);
 });
+
+test('Maven reads prepared dependencies from the read-only tail and leaves no copy in the retained run', t => {
+  const {results,child,map,read} = image(t);
+  runTask(task('java-maven',{kind:'TESTS'},'RUN_TESTS'));
+  for (const {exe,args} of results.filter(call => call.exe.endsWith('/mvn'))) {
+    assert.ok(args.includes('--offline'));
+    assert.ok(args.includes('-Dmaven.repo.local=/workspace/.paircoach/runtime/m2'));
+    assert.ok(args.includes('-Dmaven.repo.local.tail=/cache/0/m2'));
+  }
+  child.emit('exit',0);
+  assert.deepEqual(fs.readdirSync(map('/workspace/.paircoach/runtime/m2')),[]);
+  assert.equal(read('/cache/0/m2/dependency'),'ready');
+});

@@ -43,8 +43,13 @@ function pythonCommand(s, cwd, artifact) {
 }
 
 function javaCommand(s, cwd, call, report) {
-  mkdirSync('/workspace/.paircoach/runtime/m2',{recursive:true}); cpSync(`${s.cache}/m2`,'/workspace/.paircoach/runtime/m2',{recursive:true});
-  const mvn = '/usr/share/maven/bin/mvn', options = ['--offline','--batch-mode','--no-transfer-progress','-Dmaven.repo.local=/workspace/.paircoach/runtime/m2','-Dstyle.color=never'];
+  // Keep only new Maven metadata in this run. The prepared repository is
+  // mounted read-only and can otherwise add a full copy to every retained build.
+  const local = '/workspace/.paircoach/runtime/m2';
+  mkdirSync(local);
+  const mvn = '/usr/share/maven/bin/mvn';
+  const options = ['--offline','--batch-mode','--no-transfer-progress','-Dstyle.color=never',
+    '-Dmaven.repo.local=' + local, '-Dmaven.repo.local.tail=' + s.cache + '/m2'];
   // Real effective model, active profiles/inheritance/property interpolation resolved by selected Maven.
   call(mvn,[...options,'org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom','-Doutput=/workspace/.paircoach/runtime/effective-pom.xml']);
   report.effective = inspectEffectivePom(readFileSync('/workspace/.paircoach/runtime/effective-pom.xml','utf8'),s.release,s.preview);
