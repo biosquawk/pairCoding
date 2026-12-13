@@ -145,8 +145,32 @@ test('UNIT genuine absent receipt joins Runner original QUEUED -> explicit same-
     assert.equal(cancelled.testOutcome,'UNKNOWN');assert.equal(cancelled.testCount,null);assert.equal(cancelled.processProblem?.code,'RUN_CANCELLED_UNSTARTED');assert.match(cancelled.processProblem!.message,/name absence/);
     assert.deepEqual(original,accepted,'original accepted result is never replaced by current state');
     const reopened=make(),calls=f.fake.calls.length;
-    reopened.restore({...base,removed:true,cancellation:await f.reopen().readUnstartedCancellation(f.handle),retained});
+    const cancellation=await f.reopen().readUnstartedCancellation(f.handle);
+    reopened.restore({...base,removed:true,cancellation,retained});
     assert.deepEqual(reopened.get('run1'),cancelled);assert.equal(f.fake.calls.length,calls,'startup join performs zero Docker commands');
+    const before=structuredClone(retained);
+    const restore={...base,removed:true,cancellation,retained};
+    for (const mismatch of [
+      {evidenceSha256:[cancellation.evidenceSha256]},
+      {journalSha256:[cancellation.journalSha256]},
+      {confirmedAt:[cancellation.confirmedAt]},
+      {kind:'INVALID',containerId:'a'.repeat(64)},
+      {kind:'CREATED',containerId:['a'.repeat(64)]},
+    ]) {
+      assert.throws(()=>make().restore({...restore,cancellation:{...cancellation,...mismatch} as any,retained:null}),
+        {code:'RUN_INPUT_CHANGED'});
+    }
+    assert.throws(()=>make().restore({...restore,noProcess:true}),{code:'RUN_INPUT_CHANGED'});
+    assert.deepEqual(retained,before,'malformed cancellation receipts cannot overwrite the last confirmed state');
+    const undispatched=make();
+    undispatched.restore({...base,noProcess:true,removed:false,handle:null,retained:null});
+    const result=undispatched.get('run1');
+    assert.equal(result.status,'CANCELLED');
+    assert.equal(result.processProblem?.code,'RUN_NOT_DISPATCHED');
+    assert.equal(result.startedAt,null);
+    assert.equal(result.testOutcome,'UNKNOWN');
+    assert.equal(result.testCount,null);
+    assert.equal(f.fake.calls.length,calls);
     const r=await f.journal.read('run1'),c=r.unstartedCancellation!,e=JSON.parse(await fs.readFile(c.evidencePath,'utf8'));e.target='foreign';await fs.writeFile(c.evidencePath,canonicalJson(e));
     await assert.rejects(f.reopen().readUnstartedCancellation(f.handle),/mismatch/);
   }finally{await f.cleanup();}
@@ -160,4 +184,24 @@ test('UNIT original absent intent after refused Stop still requires native revoc
     assert.equal((await f.reopen().recoverUnstarted(f.handle)).confirmed,true);
     assert.equal((await f.journal.read('run1')).exit,null);assert.equal(f.fake.calls.some(a=>['create','start','stop','rm','logs'].includes(a[0])),false);
   }finally{await f.cleanup();}
+});
+
+test('malformed inspect identity after lost create leaves intent untouched until the exact container is confirmed',async()=>{
+  const f=await createdFixture();
+  try {
+    const correct=f.fake.v.Id;
+    f.fake.v.Id=[correct];
+    const before=await f.journal.read(f.handle.runId);
+    const failed=await f.reopen().recoverUnstarted(f.handle);
+    assert.equal(failed.confirmed,false);
+    assert.deepEqual(await f.journal.read(f.handle.runId),before);
+    assert.equal(f.fake.calls.some(call=>['logs','start','rm'].includes(call[0])),false);
+    f.fake.v.Id=correct;
+    const verified=await f.reopen().recoverUnstarted(f.handle);
+    assert.ok(verified.confirmed);
+    assert.equal(verified.receipt.containerId,correct);
+    assert.deepEqual(f.fake.calls.filter(call=>call[0]==='rm'),[['rm',correct]]);
+    assert.equal((await f.reopen().recoverUnstarted(f.handle)).confirmed,true);
+    assert.equal(f.fake.calls.filter(call=>call[0]==='rm').length,1);
+  } finally {await f.cleanup();}
 });

@@ -206,7 +206,8 @@ export class DockerExecutor implements ExecutionPort {
     const data=JSON.parse(reply.stdout);
     requireThat(Array.isArray(data)&&data.length===1,'Invalid inspect');
     const v=data[0] as Inspection,o=r.ownership;
-    requireThat(/^([a-f0-9]{64})$/.test(v.Id)&&v.Name==='/'+o.containerName&&v.Image===o.imageId&&(!r.containerId||r.containerId===v.Id),'Container identity mismatch');
+    requireThat(typeof v?.Id==='string' && /^[a-f0-9]{64}$/.test(v.Id) && v.Name==='/'+o.containerName &&
+      v.Image===o.imageId && (r.containerId===null || r.containerId===v.Id),'Container identity mismatch');
     const labels=v.Config?.Labels??{
     };
     for(const [k,value]of Object.entries({
@@ -729,15 +730,17 @@ export class DockerExecutor implements ExecutionPort {
     return this.confirmUnstartedRemoval(r, save);
   }
 
+  private async stageCreatedCancellation(r: JournalRecord, observed: Inspection | null, save: () => Promise<void>) {
+    this.requireUnstarted(r, observed);
+    if (r.containerId !== null) requireThat(r.containerId === observed.Id, 'Unstarted container ID changed');
+    r.containerId = observed.Id;
+    if (r.startDispatch === 'NOT_DISPATCHED') { r.startDispatch = 'REVOKED'; await save(); }
+    if (!r.unstartedCancellation) { r.unstartedCancellation = await this.collectUnstarted(r, observed); await save(); }
+  }
+
   private async recoverCreatedUnstarted(r: JournalRecord, observed: Inspection | null, save: () => Promise<void>) {
     requireThat(r.unstartedCancellation?.kind !== 'ABSENT_INTENT', 'Container appeared after absent intent revocation');
-    if (!r.unstartedCancellation || observed) {
-      this.requireUnstarted(r, observed);
-      if (r.containerId) requireThat(r.containerId === observed.Id, 'Unstarted container ID changed');
-      r.containerId = observed.Id;
-      if (r.startDispatch === 'NOT_DISPATCHED') { r.startDispatch = 'REVOKED'; await save(); }
-      if (!r.unstartedCancellation) { r.unstartedCancellation = await this.collectUnstarted(r, observed); await save(); }
-    }
+    if (!r.unstartedCancellation || observed) await this.stageCreatedCancellation(r, observed, save);
     // Missing containers are reconciled from the persisted cancellation intent.
     await this.verifyUnstartedEvidence(r);
     if (observed) {

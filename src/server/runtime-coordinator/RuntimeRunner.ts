@@ -43,6 +43,26 @@ type Job = {
   unsubscribe?: () => void; waitAbort: AbortController;
   stopAttempt?: Promise<void>; settlement?: Promise<void>;
 };
+type RestoredRun = { sessionId:string; original:RunV2; plan:ExecutionPlan; adapter:TaskRuntimeAdapter;
+    handle:ExecutionHandle|null; exit:ExecutionExit|null; collection:CollectedArtifacts|null;
+    outcome:AdapterOutcome|null; removed:boolean; noProcess:boolean; cancellation?:DurableUnstartedCancellationReceipt|null;
+    retained:{run:RunV2;requested:'USER'|'TIMEOUT'|null}|null };
+const hexDigest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+function validCancellationEvidence(receipt: DurableUnstartedCancellationReceipt) {
+  if (!hexDigest(receipt.evidenceSha256) || !hexDigest(receipt.journalSha256) ||
+      typeof receipt.confirmedAt !== 'string' || !Number.isFinite(Date.parse(receipt.confirmedAt))) return false;
+  if (receipt.kind === 'ABSENT_INTENT') return receipt.containerId === null;
+  return (receipt.kind === undefined || receipt.kind === 'CREATED') && hexDigest(receipt.containerId);
+}
+
+function checkRetainedCancellation(run: RunV2, receipt: DurableUnstartedCancellationReceipt) {
+  if (!run.finishedAt) return;
+  requireThat(run.status === 'CANCELLED' && run.finishedAt === receipt.confirmedAt && run.exitCode === null &&
+    run.testOutcome === (run.mode === 'RUN_TESTS' ? 'UNKNOWN' : 'NOT_APPLICABLE') && run.testCount === null &&
+    run.processProblem?.code === 'RUN_CANCELLED_UNSTARTED', 'Retained cancellation differs from durable receipt');
+}
+
 const snapshot = <T>(value: T): T => structuredClone(value);
 const sameHandle = (a: ExecutionHandle, b: ExecutionHandle) => a.runId === b.runId && a.opaqueId === b.opaqueId;
 const same = (a: unknown, b: unknown): boolean => {
@@ -138,10 +158,7 @@ export class RuntimeRunner {
 
   /** Trusted startup join only. Does not call start/subscribe/wait/Stop/collect/cleanup.
    * Unconfirmed owners remain separately retained until explicit same-owner Stop. */
-  restore(input: { sessionId:string; original:RunV2; plan:ExecutionPlan; adapter:TaskRuntimeAdapter;
-    handle:ExecutionHandle|null; exit:ExecutionExit|null; collection:CollectedArtifacts|null;
-    outcome:AdapterOutcome|null; removed:boolean; noProcess:boolean; cancellation?:DurableUnstartedCancellationReceipt|null;
-    retained:{run:RunV2;requested:'USER'|'TIMEOUT'|null}|null }):void {
+  restore(input: RestoredRun):void {
     const r={...snapshot({...input,adapter:undefined}),adapter:input.adapter}, run=r.retained?.run ?? r.original;
     requireThat(!this.jobs.has(run.runId) && validateRunV2(run) && run.runId===r.plan.ownership.runId &&
       r.plan.input.sessionId===r.sessionId && r.adapter.family===r.plan.profile.adapterFamily,'Invalid restored Run owner');
@@ -149,28 +166,13 @@ export class RuntimeRunner {
       collection:r.collection,outcome:r.outcome,receipt:null,attemptedStart:!r.noProcess,starting:false,
       requested:r.retained?.requested??null,outputSeq:0,waitAbort:new AbortController()};
     if(r.noProcess) {
-      // The composition has durably revoked positive original-admission NOT_DISPATCHED
-      // authority under native exclusion. Executor-file absence alone proves nothing.
-      job.run.status='CANCELLED';job.run.finishedAt ??=new Date(this.now()).toISOString();
-      job.run.processProblem=problem('RUN_NOT_DISPATCHED','Original accepted Run has positively revoked pre-effect dispatch authority; no process effect was dispatched.');
-      this.options.retainState?.(snapshot(job.plan!),snapshot(job.run),job.requested);
+      this.restoreUndispatched(job,r);
     } else if(r.cancellation) {
       requireThat(r.removed && r.handle && same(r.handle,r.cancellation.handle) && !r.exit && !r.collection && !r.outcome,
         'Cancellation is not a process exit/collection');
-      this.applyCancellation(job,input.cancellation!);
+      this.applyCancellation(job,r.cancellation);
     } else if(r.removed) {
-      requireThat(r.handle && r.exit && r.collection && r.outcome,'Removed Run lacks durable terminal facts');
-      const terminal=r.retained?.run;
-      const facts=this.terminalFacts(job,r.exit,r.outcome);
-      if(terminal?.finishedAt) {
-        requireThat(terminal.exitCode===facts.exitCode && terminal.status===facts.status &&
-          terminal.testOutcome===facts.testOutcome && terminal.testCount===facts.testCount && same(terminal.processProblem,facts.processProblem),
-          'Retained terminal Run differs from executor journal');
-      } else {
-        Object.assign(job.run,facts,{finishedAt:r.exit.exitedAt});
-      }
-      job.run.serviceReadiness=null;
-      this.options.retainState?.(snapshot(job.plan!),snapshot(job.run),job.requested);
+      this.restoreRemoved(job,r);
     } else {
       requireThat(!run.finishedAt,'Public terminal state cannot precede executor removal');
       job.run.status='PROCESS_STOP_UNCONFIRMED';job.run.finishedAt=null;job.run.serviceReadiness=null;
@@ -179,6 +181,30 @@ export class RuntimeRunner {
     }
     requireThat(validateRunV2(job.run),'Recovered Run violates V2');
     this.jobs.set(run.runId,job);
+  }
+  private restoreUndispatched(job: Job, r: RestoredRun) {
+    requireThat(!r.handle && !r.exit && !r.collection && !r.outcome && !r.cancellation && !r.removed &&
+      job.run.startedAt === null && job.run.exitCode === null,
+      'Undispatched Run contradicts executor or cancellation evidence');
+    // The composition has durably revoked positive original-admission NOT_DISPATCHED
+    // authority under native exclusion. Executor-file absence alone proves nothing.
+    job.run.status='CANCELLED';job.run.finishedAt ??=new Date(this.now()).toISOString();
+    job.run.processProblem=problem('RUN_NOT_DISPATCHED','Original accepted Run has positively revoked pre-effect dispatch authority; no process effect was dispatched.');
+    this.options.retainState?.(snapshot(job.plan!),snapshot(job.run),job.requested);
+  }
+  private restoreRemoved(job: Job, r: RestoredRun) {
+    requireThat(r.handle && r.exit && r.collection && r.outcome,'Removed Run lacks durable terminal facts');
+    const terminal=r.retained?.run;
+    const facts=this.terminalFacts(job,r.exit,r.outcome);
+    if(terminal?.finishedAt) {
+      requireThat(terminal.exitCode===facts.exitCode && terminal.status===facts.status &&
+        terminal.testOutcome===facts.testOutcome && terminal.testCount===facts.testCount && same(terminal.processProblem,facts.processProblem),
+        'Retained terminal Run differs from executor journal');
+    } else {
+      Object.assign(job.run,facts,{finishedAt:r.exit.exitedAt});
+    }
+    job.run.serviceReadiness=null;
+    this.options.retainState?.(snapshot(job.plan!),snapshot(job.run),job.requested);
   }
   private checkContext(context: PlanContext, request: RunRequestV2, profile: RuntimeProfile, runId: string, projectId: string): void {
     const input: AcknowledgedRunInput=context.input;
@@ -271,12 +297,9 @@ export class RuntimeRunner {
   private applyCancellation(job:Job,receipt:DurableUnstartedCancellationReceipt):void {
     requireThat(job.handle && job.plan && sameHandle(job.handle,receipt.handle) && same(job.plan.ownership,receipt.ownership) &&
       receipt.inputManifestSha256===job.plan.input.identity.manifestSha256 && job.run.startedAt===null && !job.exit && !job.collection && !job.outcome &&
-      (receipt.kind==='ABSENT_INTENT' ? receipt.containerId===null : /^[a-f0-9]{64}$/.test(receipt.containerId)) && receipt.planSha256===sha256(canonicalJson(job.plan)) && /^[a-f0-9]{64}$/.test(receipt.evidenceSha256) &&
-      /^[a-f0-9]{64}$/.test(receipt.journalSha256) && Number.isFinite(Date.parse(receipt.confirmedAt)),
+      validCancellationEvidence(receipt) && receipt.planSha256===sha256(canonicalJson(job.plan)),
     'Cancellation receipt differs from original no-process Run');
-    if(job.run.finishedAt)requireThat(job.run.status==='CANCELLED' && job.run.finishedAt===receipt.confirmedAt && job.run.exitCode===null &&
-      job.run.testOutcome===(job.run.mode==='RUN_TESTS'?'UNKNOWN':'NOT_APPLICABLE') && job.run.testCount===null && job.run.processProblem?.code==='RUN_CANCELLED_UNSTARTED',
-    'Retained cancellation differs from durable receipt');
+    checkRetainedCancellation(job.run,receipt);
     job.run.status='CANCELLED';job.run.startedAt=null;job.run.exitCode=null;job.run.finishedAt=receipt.confirmedAt;
     job.run.testOutcome=job.run.mode==='RUN_TESTS'?'UNKNOWN':'NOT_APPLICABLE';job.run.testCount=null;job.run.serviceReadiness=null;
     job.run.processProblem=problem('RUN_CANCELLED_UNSTARTED',receipt.kind==='ABSENT_INTENT' ?
