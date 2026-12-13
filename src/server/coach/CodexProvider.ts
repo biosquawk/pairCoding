@@ -83,6 +83,16 @@ export class CodexFailure extends Error {
   }
 }
 
+function isReconnecting(message: unknown): boolean {
+  // exec --json uses the same event type for terminal errors and stream retries.
+  return typeof message === 'string' && /^Reconnecting\.\.\. [1-9]\d*\/[1-9]\d*(?: \([^\r\n]*\))?$/.test(message);
+}
+
+function exerciseThreadId(id: unknown, previous: string | undefined, expected: string | undefined): string {
+  if (previous || typeof id !== 'string' || !id || (expected && id !== expected)) throw Error('COACH_CODEX_INVALID_RESPONSE');
+  return id;
+}
+
 type ExerciseThread = {
   id?: string;
   model: string;
@@ -161,6 +171,10 @@ function configuredExecutable(): string {
   return '';
 }
 
+function childExited(child: ChildProcessWithoutNullStreams): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 function killWindowsCodexTree(child: ChildProcessWithoutNullStreams, pid: number): Promise<void> {
   return new Promise<void>(done => {
     const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
@@ -177,7 +191,7 @@ function killCodexChild(child: ChildProcessWithoutNullStreams): Promise<void> {
   if (!pid) return Promise.resolve();
   if (process.platform === 'win32') {
     // An exited PID is no longer a safe taskkill tree root.
-    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    if (childExited(child)) return Promise.resolve();
     return killWindowsCodexTree(child, pid);
   }
   // The leader may have exited while descendants still hold this group's pipes.
@@ -330,6 +344,15 @@ export class CodexCoachProvider implements CoachProvider {
       return wrapper.markdown;
     }, signal, undefined, 'REPORT', reason, measurementId, undefined, undefined, routeCodex(this.configuration,undefined,tier)) as string;
   }
+  private startUsageAudit(details: { provider: 'CODEX'; model: string; reason: TokenUsageReason },
+      usage?: ReturnType<ModelBudget['start']>) {
+    if (!this.budget?.auditDirectory || !usage?.measurementId) return;
+    try {
+      return journalCodexCall(this.budget.auditDirectory, { ...details, callId: usage.callId,
+        measurementId: usage.measurementId, startedAt: new Date().toISOString() });
+    } catch { throw new CodexFailure('COACH_CODEX_AUDIT_FAILED'); }
+  }
+
   private async invoke(input: string, schema: unknown, instruction: string, parse: (wrapper:any)=>unknown, signal: AbortSignal,
     native: NativeCoachSession | undefined, purpose: 'COACH' | 'EDITOR' | 'REPORT', reason: TokenUsageReason, measurementId?: string,
     thread?: ExerciseThread, checkpoint?: (usage: NativeUsage | undefined) => void, route = this.configuration): Promise<unknown> {
@@ -350,12 +373,7 @@ export class CodexCoachProvider implements CoachProvider {
       native?.enter?.();entered=true;
       const details = { provider: 'CODEX' as const, model: route.model, reason };
       const recordUsage = this.budget?.start(details, measurementId);
-      if (this.budget?.auditDirectory && recordUsage?.measurementId) {
-        try {
-          audit = journalCodexCall(this.budget.auditDirectory, { ...details, callId: recordUsage.callId,
-            measurementId: recordUsage.measurementId, startedAt: new Date().toISOString() });
-        } catch { throw new CodexFailure('COACH_CODEX_AUDIT_FAILED'); }
-      }
+      audit = this.startUsageAudit(details, recordUsage);
       credentialHome = await acquireCodexHome(signal);
       audit?.waited(credentialHome.authWaitMs);
       const codexHome=credentialHome.directory;
@@ -433,9 +451,7 @@ export class CodexCoachProvider implements CoachProvider {
             if(!event||typeof event!=='object')throw Error();
             audit?.event(event.type, event.item?.type);
             if (event.type === 'thread.started') {
-              if (thread && (threadId || typeof event.thread_id !== 'string' || !event.thread_id ||
-                  resumeId && resumeId!==event.thread_id)) throw Error();
-              threadId = event.thread_id;
+              threadId = thread ? exerciseThreadId(event.thread_id, threadId, resumeId) : event.thread_id;
               if (threadId) audit?.thread(threadId);
               return;
             }
@@ -447,9 +463,7 @@ export class CodexCoachProvider implements CoachProvider {
               return;
             }
             if (['item.started','item.updated','item.completed'].includes(event.type)) return handleItem(event.type, event.item);
-            // exec --json uses the same event type for terminal errors and stream retries.
-            if (event.type === 'error' && !completed && typeof event.message === 'string' &&
-                /^Reconnecting\.\.\. [1-9]\d*\/[1-9]\d*(?: \([^\r\n]*\))?$/.test(event.message)) return;
+            if (event.type === 'error' && !completed && isReconnecting(event.message)) return;
             if (event.type === 'error' || event.type === 'turn.failed') {
               diagnostic ??= classifyCodexFailure(event.error?.message ?? event.message);
               stop(diagnostic ?? 'COACH_CODEX_INCOMPLETE');

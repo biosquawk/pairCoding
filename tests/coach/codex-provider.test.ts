@@ -58,6 +58,7 @@ test('Codex accepts informational errors and planning items', async t => {
 for (const { event, diagnostic, started } of [
   { event: { type: 'item.started', item: { type: 'command_execution' } }, diagnostic: 'COACH_CODEX_TOOL_EVENT', started: true },
   { event: { type: 'future.event' }, diagnostic: 'COACH_CODEX_UNEXPECTED_EVENT', started: false },
+  { event: { type: 'thread.started', thread_id: 'synthetic' }, diagnostic: 'COACH_CODEX_INVALID_RESPONSE', started: false },
 ]) {
   test(`a resumed ${diagnostic} without turn.started never sends the same request again`, async t => {
     const f = await fake(t, `
@@ -80,6 +81,20 @@ for (const { event, diagnostic, started } of [
     assert.equal(await fs.readFile(f.record+'.attempts', 'utf8'), 'fresh\nresume\nfresh\n');
   });
 }
+
+test('a different thread on resume is rejected without sending the question twice', async t => {
+  const f = await fake(t, `
+    fs.appendFileSync(record+'.attempts',argv.includes('resume')?'resume\\n':'fresh\\n');
+    if(argv.includes('resume')){
+      emit({type:'thread.started',thread_id:'unrelated'});
+    }else{${success}}
+  `);
+  const signal = new AbortController().signal;
+  await f.provider.decide(context, signal);
+  await assert.rejects(f.provider.decide(context, signal), {message:'COACH_CODEX_INVALID_RESPONSE',requestStarted:false});
+  await f.provider.decide(context, signal);
+  assert.equal(await fs.readFile(f.record+'.attempts','utf8'),'fresh\nresume\nfresh\n');
+});
 
 test('a resumed turn that has already started is accounted for and is not automatically sent again', async t => {
   const f = await fake(t, `
