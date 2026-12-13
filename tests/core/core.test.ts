@@ -463,6 +463,7 @@ test('Settings validation is atomic; no timers/watchers remain after idempotent 
       timeoutMs: 1000, testReportFormat: 'NONE' as const, testReportGlob: null };
     assert.throws(() => f.workspace.updateSettings({ ...settings, taskFilePath: '../bad' }), error('UNSAFE_PATH', 403));
     assert.throws(() => f.workspace.updateSettings({ ...settings, runProfiles: [{ ...approvedMain, timeoutMs: 999 }] }), error('INVALID_SETTINGS', 400));
+    assert.throws(() => f.workspace.updateSettings({ ...settings, runProfiles: [{ ...approvedMain, args: ['\0'] }] }), error('INVALID_SETTINGS', 400));
     assert.throws(() => f.workspace.updateSettings({ ...settings, runProfiles: [approvedMain, approvedMain] }), error('INVALID_SETTINGS', 400));
     assert.deepEqual(f.workspace.settings, settings);
     assert.equal(f.workspace.workspaceVersion, 0);

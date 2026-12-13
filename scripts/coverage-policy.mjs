@@ -69,6 +69,7 @@ export const boundedFiles = [
   'tests/client/proposal-unknown.test.ts',
   'tests/client/real.test.ts',
   'tests/client/report-history-p2.test.ts',
+  'tests/client/settings.test.ts',
   'tests/client/selection-publication-p2-2.test.ts',
   'tests/client/simulator.test.ts',
   'tests/client-v2/components.test.ts',

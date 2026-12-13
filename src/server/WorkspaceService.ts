@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { Document, FileEntry, Project, Settings, Snapshot } from '../shared/protocol';
+import { legacyRunProfileIssue } from '../shared/legacy-run-profile';
 import type { MutationAuth } from './WriteGate';
 import { drainSteps, drainStepsAsync } from './SnapshotSteps';
 import { AppError } from './errors';
@@ -51,16 +52,7 @@ function validLegacySettings(settings: Settings | null | undefined): settings is
 }
 
 function validLegacyRunProfile(profile: Settings['runProfiles'][number] | null | undefined): boolean {
-  if (!profile || !['RUN_MAIN', 'RUN_TESTS'].includes(profile.kind)) return false;
-  const { executable, args, cwd, timeoutMs, testReportFormat, testReportGlob } = profile;
-  const validCommand = boundedText(executable, 1024) && !/[\0\r\n]/.test(executable) &&
-    boundedText(cwd, 1024) && !cwd.includes('\0') &&
-    Array.isArray(args) && args.length <= 100 &&
-    args.every(arg => typeof arg === 'string' && arg.length <= 4096 && !arg.includes('\0'));
-  const validTimeout = Number.isInteger(timeoutMs) && timeoutMs >= 1000 && timeoutMs <= 300000;
-  const validReport = ['NONE', 'JUNIT_XML'].includes(testReportFormat) &&
-    (testReportGlob === null || boundedText(testReportGlob, 1024));
-  return validCommand && validTimeout && validReport;
+  return !!profile && ['RUN_MAIN', 'RUN_TESTS'].includes(profile.kind) && legacyRunProfileIssue(profile) === null;
 }
 
 function validPathComponent(component: string, lowercase: string): boolean {

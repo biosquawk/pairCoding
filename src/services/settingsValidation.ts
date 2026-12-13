@@ -1,4 +1,12 @@
 import type { RunProfile } from '../shared/protocol';
+import { legacyRunProfileIssue } from '../shared/legacy-run-profile';
+const profileErrors = {
+  COMMAND: 'executable i cwd muszą być niepustymi tekstami do 1024 znaków bez znaków NUL. executable nie może zawierać końca linii.',
+  ARGUMENTS: 'args musi być listą do 100 tekstowych argumentów bez znaków NUL (do 4096 znaków każdy).',
+  TIMEOUT: 'timeoutMs: liczba całkowita 1000–300000.',
+  REPORT_FORMAT: 'testReportFormat: NONE lub JUNIT_XML.',
+  REPORT_GLOB: 'testReportGlob: null lub niepusty tekst do 1024 znaków.',
+};
 const fail = (message: string): never => { throw new Error(message); };
 function parse(source: string, label: string): unknown {
   try { return JSON.parse(source); } catch { return fail(`${label}: niepoprawny JSON. Użyj podwójnych cudzysłowów.`); }
@@ -16,11 +24,8 @@ export function parseRunProfiles(source: string): RunProfile[] {
     if (Object.keys(p).length !== keys.length || Object.keys(p).some(key => !keys.includes(key))) fail(prefix + 'wymagane dokładnie pola kind, executable, args, cwd, timeoutMs, testReportFormat, testReportGlob.');
     if (p.kind !== 'RUN_MAIN' && p.kind !== 'RUN_TESTS') fail(prefix + 'kind to RUN_MAIN lub RUN_TESTS.');
     if (seen.has(p.kind as string)) fail(prefix + 'zduplikowany rodzaj profilu.'); seen.add(p.kind as string);
-    if (!text(p.executable, 1024) || !text(p.cwd, 1024)) fail(prefix + 'executable i cwd muszą być niepustymi tekstami do 1024 znaków.');
-    if (!Array.isArray(p.args) || p.args.length > 100 || p.args.some(arg => typeof arg !== 'string' || arg.length > 4096)) fail(prefix + 'args musi być listą do 100 tekstowych argumentów (do 4096 znaków każdy).');
-    if (!Number.isInteger(p.timeoutMs) || (p.timeoutMs as number) < 1000 || (p.timeoutMs as number) > 300000) fail(prefix + 'timeoutMs: liczba całkowita 1000–300000.');
-    if (p.testReportFormat !== 'NONE' && p.testReportFormat !== 'JUNIT_XML') fail(prefix + 'testReportFormat: NONE lub JUNIT_XML.');
-    if (p.testReportGlob !== null && !text(p.testReportGlob, 1024)) fail(prefix + 'testReportGlob: null lub niepusty tekst do 1024 znaków.');
+    const issue = legacyRunProfileIssue(p);
+    if (issue) fail(prefix + profileErrors[issue]);
   }
   return values as RunProfile[];
 }
