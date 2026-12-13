@@ -21,15 +21,46 @@ function failureDetail(run: RunV2, file: Document, en: boolean) {
     : 'Test ' + method + ' oczekiwał ' + expected + ', a dostał ' + actual + '. Prześledź dane ręcznie. W którym kroku wyniki zaczynają się różnić?' };
 }
 
-/** A local, dismissible cue from a live test result. Never append it to the AI conversation. */
+const compilation = /^\[ERROR\][ \t]+([^\r\n]{1,1024}\.java):\[(\d{1,7}),\d{1,7}\][ \t]+([^\r\n]{1,256})/gm;
+const compilerGuidance = [
+  ["';' expected", 'Sprawdź, gdzie kończy się ta instrukcja. Czy brakuje średnika w tej lub poprzedniej linii?', 'Where does this statement end? Check this line and the previous one for a missing semicolon.'],
+  ['cannot find symbol', 'Porównaj pisownię nazwy z deklaracją. Czy deklaracja jest widoczna w tym miejscu?', 'Compare the name with its declaration. Is it in scope here?'],
+  ['missing return statement', 'Prześledź każdą gałąź metody. Którą drogą można dojść do końca bez zwrócenia wartości?', 'Trace each branch. Can any path reach the end of the method without returning a value?'],
+  ['incompatible types', 'Porównaj typ wyniku wyrażenia z typem wymaganym w tym miejscu.', 'Compare the type of the expression with the type required here.'],
+  ['reached end of file while parsing', 'Sprawdź pary nawiasów od końca pliku. Który blok pozostał otwarty?', 'Match braces from the end of the file. Which block is still open?'],
+] as const;
+
+function compilerDetail(run: RunV2, file: Document, en: boolean) {
+  if (!file.path.endsWith('.java')) return null;
+  for (const [, path, row, message] of run.outputTail.matchAll(compilation)) {
+    if (path !== file.path && !path.endsWith('/' + file.path)) continue;
+    const line = Number(row);
+    if (line < 1 || line > file.content.split('\n').length) return null;
+    const guidance = compilerGuidance.find(([prefix]) => message.startsWith(prefix));
+    const problem = en ? 'Check this line and the preceding statement.' : 'Sprawdź tę linię oraz poprzednią instrukcję.';
+    const label = en ? 'Compiler' : 'Kompilator';
+    return { line, text: label + ' · ' + (en ? 'line ' : 'wiersz ') + line + ' · ' + (guidance?.[en ? 2 : 1] ?? problem) };
+  }
+  return null;
+}
+
+function localDetail(run: RunV2, file: Document, en: boolean) {
+  const compiler = compilerDetail(run, file, en);
+  if (compiler) return compiler;
+  if (run.mode !== 'RUN_TESTS' || run.testOutcome !== 'FAILED') return null;
+  const { line, text } = failureDetail(run, file, en);
+  return { line, text: (en ? 'Local test result · ' : 'Lokalny wynik testów · ') + text };
+}
+
+/** A local, dismissible cue from a live result. Never append it to the AI conversation. */
 export function testFailureHint(run: RunV2, session: Session, file: Document, locale: string): CoachHintBubble | null {
-  if (!run.finishedAt || run.mode !== 'RUN_TESTS' || run.testOutcome !== 'FAILED' || run.status !== 'FAILED' ||
+  if (!run.finishedAt || run.status !== 'FAILED' || run.testOutcome === 'PASSED' ||
       run.workspaceChangedDuringRun || run.workspaceVersionAtStart !== session.workspaceVersion) return null;
   // The learner ran tests explicitly. Pausing the clock does not mute local feedback.
   if (session.coachMode !== 'ACTIVE_WATCHING' || session.aiStatus !== 'READY' || session.writeOwner !== 'STUDENT' ||
       session.presence !== 'FOCUSED' || session.lifecycle === 'FINISHED') return null;
-  const en = locale === 'en';
-  const { line, text } = failureDetail(run, file, en);
-  return { id: 'test-' + run.runId, severity: 'NEUTRAL', path: file.path, documentVersion: file.version, line,
-    createdAt: Date.now(), text: (en ? 'Local test result · ' : 'Lokalny wynik testów · ') + text };
+  const detail = localDetail(run, file, locale === 'en');
+  if (!detail) return null;
+  return { id: 'test-' + run.runId, severity: 'NEUTRAL', path: file.path, documentVersion: file.version,
+    createdAt: Date.now(), ...detail };
 }

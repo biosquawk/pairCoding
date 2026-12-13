@@ -38,6 +38,36 @@ test('local failure hint connects the current JUnit assertion to the open file w
     assert.equal(testFailureHint(run,{...session,...change},file,'pl'),null);
 });
 
+test('local compiler guidance follows the active Java file without displaying paths or source text', () => {
+  const file = {path:'src/demo/Example.java', version:7, content:'class Example {\n  int x\n}'} as Document;
+  const session = {workspaceVersion:10, coachMode:'ACTIVE_WATCHING', aiStatus:'READY',
+    writeOwner:'STUDENT', presence:'FOCUSED', lifecycle:'READY'} as Session;
+  const diagnostic = (row:number, message:string) => '[ERROR] /workspace/private/' + file.path + ':[' + row + ',8] ' + message;
+  const run = { runId:'run', finishedAt:'now', mode:'RUN_TESTS', testOutcome:'UNKNOWN', status:'FAILED',
+    workspaceChangedDuringRun:false, workspaceVersionAtStart:10,
+    outputTail:'[ERROR] /workspace/other/Example.java:[1,1] cannot find symbol\r\n' + diagnostic(2, "';' expected") } as RunV2;
+  const hint = testFailureHint(run, session, file, 'pl')!;
+  assert.equal(hint.line,2);
+  assert.equal(hint.documentVersion,7);
+  assert.match(hint.text,/wiersz 2.*średnika/);
+  assert.doesNotMatch(hint.text,/workspace|private|Example/);
+  for (const [message, advice] of [
+    ['cannot find symbol', /scope/], ['missing return statement', /return/], ['incompatible types', /type/],
+    ['reached end of file while parsing', /braces/], ['private compiler output', /preceding/],
+  ] as const) {
+    const main = {...run, mode:'RUN_MAIN', testOutcome:'NOT_APPLICABLE', outputTail:diagnostic(2, message)} as RunV2;
+    const result = testFailureHint(main, session, file, 'en')!;
+    assert.match(result.text,advice);
+    assert.doesNotMatch(result.text,/private/);
+  }
+  for (const outputTail of [diagnostic(0,'wrong'), diagnostic(4,'wrong'), 'plain output',
+    '[ERROR] /workspace/fakesrc/demo/Example.java:[2,8] cannot find symbol']) {
+    assert.equal(testFailureHint({...run,outputTail}, session, file, 'pl'),null);
+  }
+  assert.equal(testFailureHint({...run,workspaceChangedDuringRun:true}, session, file, 'pl'),null);
+  assert.equal(testFailureHint(run,{...session,coachMode:'MUTED_MANUAL'},file,'pl'),null);
+});
+
 import { TokenUsageMeter } from '../../src/components/TokenUsageMeter';
 import { estimateTokenCredits, type TokenUsageCall, type TokenUsageTotals } from '../../src/shared/token-usage';
 const context: CoachStatusContext = { consent: true, offline: false, exerciseOpen: true, presence: 'FOCUSED' };
