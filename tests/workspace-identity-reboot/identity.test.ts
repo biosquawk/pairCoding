@@ -13,6 +13,7 @@ import { DurableMutationJournal } from '../../src/server/runtime-coordinator/Mut
 import { JournalLease } from '../../src/server/runtime-coordinator/JournalLease';
 import { canonical, sha256 } from '../../src/server/runtime-coordinator/storage';
 import { deviceSeam } from './dev-seam';
+import { seedBaseline } from './fixture-child';
 const OLD_DEV = 1000000001n;
 function fixture(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-reboot-'));
@@ -23,14 +24,17 @@ function fixture(t: TestContext) {
   return { root, open, file: (p: string) => path.join(root, p), anchor: path.join(root, '.paircoach/workspace-v1.json') };
 }
 async function seed(root: string, mode = 'lazy', dev = OLD_DEV) {
+  if (mode !== 'pending') {
+    const evidence = await seedBaseline(root, mode, dev);
+    assert.equal(fs.existsSync(path.join(root, '.paircoach/workspace-v1.json')), mode === 'signed', 'genuine e982 lazy vs signed fixture');
+    return evidence;
+  }
   const c = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('./fixture-child.ts', import.meta.url)), root, mode, String(dev)], { stdio: ['ignore','pipe','pipe'] });
   let out = '', err = ''; c.stdout.on('data', b => out += b); c.stderr.on('data', b => err += b);
   const result = await new Promise<{code: number|null; signal: string|null}>((resolve, reject) => { c.once('error', reject); c.once('exit', (code, signal) => resolve({code, signal})); });
-  if (mode === 'pending') assert.equal(result.signal, 'SIGKILL', err);
-  else assert.equal(result.code, 0, err);
-  const evidence = JSON.parse(out.trim());
-  assert.equal(fs.existsSync(path.join(root, '.paircoach/workspace-v1.json')), mode !== 'lazy', 'genuine e982 lazy vs signed fixture');
-  return evidence;
+  assert.equal(result.signal, 'SIGKILL', err);
+  assert.ok(fs.existsSync(path.join(root, '.paircoach/workspace-v1.json')));
+  return JSON.parse(out.trim());
 }
 function raw(root: string): Record<string, string> {
   const result: Record<string, string> = {};

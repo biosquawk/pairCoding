@@ -46,7 +46,7 @@ function forbiddenModule(name: string): boolean {
 }
 interface Edge { node: ts.Node; spec?: string; target?: string; typeOnly: boolean }
 
-export function inspectArchitecture(sources: Sources, roots = [...sources.keys()].filter(isProtectedFile)): Finding[] {
+export function inspectArchitecture(sources: Sources, roots = [...sources.keys()].filter(isProtectedFile), reached?: Set<string>): Finding[] {
   const files = new Map([...sources].map(([file, text]) => [slash(file), text]));
   const prefix = slash(path.resolve('tests/runtime-architecture/.virtual')) + '/';
   // TypeScript 7 publishes its parser/checker through the bundled native API, not
@@ -260,7 +260,7 @@ export function inspectArchitecture(sources: Sources, roots = [...sources.keys()
         findings.push({ root, file, line: pos.line + 1, column: pos.character + 1, rule, detail, chain });
       };
       function walk(file: string, chain: string[]) {
-        if (visited.has(file)) return; visited.add(file);
+        if (visited.has(file)) return; visited.add(file); reached?.add(file);
         if (file.endsWith('.json')) return; // parsed JSON data is not a runtime code edge
 
         for (const edge of edges.get(file) ?? []) {

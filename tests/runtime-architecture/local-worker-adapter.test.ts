@@ -16,12 +16,18 @@ const lineOf = (text: string, fragment: string) => {
   assert.ok(fragment && text.includes(fragment), `Missing injected source: ${fragment}`);
   return text.slice(0, text.indexOf(fragment)).split('\n').length;
 };
+// Resolve the unmodified adapter against the entire repository once. Unrelated
+// modules cannot affect the injected probes, which only add their own local inputs.
+const reached = new Set<string>();
+const baseline = inspectArchitecture(new Map([...actual, [gui, entry]]), [gui], reached);
+const dependencies = [...actual].filter(([file]) => reached.has(file));
 function scan(text = source, extra: Record<string, string> = {}, root = gui) {
-  return inspectArchitecture(new Map([...actual, [gui, entry], [adapter, text], ...Object.entries(extra)]), [root]);
+  return inspectArchitecture(new Map([...dependencies, [gui, entry], [adapter, text], ...Object.entries(extra)]), [root]);
 }
 
 test('actual adapter JS/TS Monaco getters are local editor configuration through a GUI runtime edge', () => {
-  assert.deepEqual(scan(), []);
+  assert.ok(reached.has(adapter));
+  assert.deepEqual(baseline, []);
 });
 
 // Each injection coexists with the permitted getter in the SAME adapter. Checking
