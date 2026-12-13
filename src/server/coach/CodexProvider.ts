@@ -38,7 +38,7 @@ function providerSchema(value: unknown): any {
 }
 export const CODEX_COACH_SCHEMA={type:'object',properties:{decision:providerSchema(COACH_DECISION_SCHEMA)},required:['decision'],additionalProperties:false};
 const OUTPUT_INSTRUCTION = '\nZwróć wyłącznie JSON zgodny z output-schema. Nie uruchamiaj narzędzi, sieci, aplikacji ani powłoki.';
-const COMPACT_EVIDENCE_INSTRUCTION = '\nFor HINT, evidenceIndices may contain only supplied evidence.index values. Use null when no citation is needed.';
+const COMPACT_EVIDENCE_INSTRUCTION = '\nFor HINT citations, evidence.source names the field, and evidence.offset selects its zero-based entry. Return only matching evidence.index values in evidenceIndices. Use null when no citation is needed.';
 const COMPACT_RUN_INSTRUCTION = '\nWhen lastRunMatchesWorkspace is present, use the supplied lastRun or the previously supplied result. False means it describes an earlier workspace. A null lastRun clears the result. Distinguish current source, verified edits and measured test outcomes.';
 const COMPACT_CHAT_INSTRUCTION = '\nAnswer the current request.text using a decision from the schema. Recent chat is history. Avoid repeating answers or greetings. Attribute edits to the coach only within the committed spans in recentCoachEdits for this request. A span can include unchanged lines between changes. An entry with current=false describes an older file version. MUTE requires an explicit current request. If the exercise backup is absent, explain its absence in REPLY. File history is separate from exercise backups. The application confirms any change.';
 const COMPACT_SNAPSHOT_INSTRUCTION = '\nUse the latest snapshots array for zero-based snapshotIndex. Omission retains the previously supplied array and [] clears it. pathCount counts the permitted files. If paths is shorter it shows examples. The app resolves restore paths and asks for user approval.';
@@ -248,13 +248,14 @@ export class CodexCoachProvider implements CoachProvider {
         const resuming = !!thread.id;
         const turn = exerciseTurn(turnContext, thread.context);
         const rules = applicationTurnRules + (turn.input.view?.selectionFromActiveFile ? COMPACT_SELECTION_INSTRUCTION : '');
+        const visibleEvidence = new Set(turn.input.evidence?.map(item => item.index));
         try {
           return await this.invoke(JSON.stringify({ ...turn.input, applicationTurnRules: rules }), schema, instruction, wrapper => {
             if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper) ||
                 Object.keys(wrapper).some(key => key !== 'decision' && (key !== 'memoryNote' || !native)) ||
                 !Object.hasOwn(wrapper, 'decision') ||
                 (native && (typeof wrapper.memoryNote !== 'string' || wrapper.memoryNote.length > 2000))) throw Error();
-            const decision = contract.parse(wrapper.decision);
+            const decision = contract.parse(wrapper.decision, visibleEvidence);
             if (context.trigger?.reason === 'CHAT' && decision.kind === 'SILENT') throw Error();
             return decision;
           }, signal, native, editor ? 'EDITOR' : 'COACH', coachTokenReason(context), undefined, thread, (usage) => {

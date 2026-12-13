@@ -131,10 +131,11 @@ export function codexDecisionContract(context: Readonly<CoachContext>) {
     validateCompact = compactAjv.compile(schema);
     compactValidators.set(key, validateCompact);
   }
-  return { schema, usesFileHistory, parse(value: any): CoachDecision {
+  return { schema, usesFileHistory, parse(value: any, visibleEvidence?: ReadonlySet<number>): CoachDecision {
     if (!validateCompact(value)) throw Error('COACH_INVALID_COMPACT_DECISION');
     if (value.kind === 'HINT') {
-      const evidenceIds = (value.evidenceIndices ?? []).map((index: number) => context.allowedEvidenceIds?.[index]);
+      const evidenceIds = (value.evidenceIndices ?? []).map((index: number) =>
+        visibleEvidence && !visibleEvidence.has(index) ? undefined : context.allowedEvidenceIds?.[index]);
       if (evidenceIds.some((id: string | undefined) => !id)) throw Error('COACH_INVALID_EVIDENCE');
       return parseCoachDecision({ kind: 'HINT', severity: 'NEUTRAL', text: value.text, path: null,
         documentVersion: null, range: null, showPointer: false, evidenceIds });

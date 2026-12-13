@@ -433,7 +433,7 @@ test('Codex receives instructions and choices matching its compact chat contract
   const { instructions, schema, input } = await f.read();
   const fields = JSON.parse(input);
   assert.deepEqual(fields.snapshots,[{label:'Backup',pathCount:1,paths:['main.py']}]);
-  assert.deepEqual(fields.evidence,[{index:0,id:'student-1'}]);
+  assert.deepEqual(fields.evidence,[{index:0,source:'request'}]);
   assert.match(instructions,/evidenceIndices/);
   assert.match(instructions+fields.applicationTurnRules,/request\.text/);
   assert.match(instructions,/lastRunMatchesWorkspace.+earlier workspace/);

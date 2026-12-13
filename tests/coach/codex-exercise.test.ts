@@ -247,6 +247,27 @@ test('identical compact schemas still bind hints to the evidence of each turn', 
   assert.throws(() => codexDecisionContract(context).parse(decision), /COACH_INVALID_EVIDENCE/);
 });
 
+test('compact citations identify only facts supplied for this request or retained as current facts', () => {
+  const messages = Array.from({length:7}, (_, index) => ({messageId:`message-${index}`, author:'STUDENT' as const,
+    text:`Question ${index}`, createdAt:'2026-01-01T10:00:00Z'}));
+  const chat: CoachContext = {...context, messages, lastRun:failed,
+    trigger:{reason:'CHAT',messageId:'message-6'}, allowedEvidenceIds:[...messages.map(message => message.messageId),failed.runId]};
+  const fresh = exerciseTurn(chat);
+  assert.deepEqual(fresh.input.evidence, [
+    {index:2, source:'recentChat', offset:0}, {index:3, source:'recentChat', offset:1},
+    {index:4, source:'recentChat', offset:2}, {index:5, source:'recentChat', offset:3},
+    {index:6, source:'request'}, {index:7, source:'lastRun'},
+  ]);
+  assert.deepEqual(exerciseTurn(chat,fresh.state).input.evidence,[{index:6,source:'request'}, {index:7,source:'lastRun'}]);
+
+  const indices = new Set(fresh.input.evidence?.map(item => item.index));
+  const decision = {kind:'HINT',text:'Question 2 and the last check.',evidenceIndices:[2,7]};
+  const contract = codexDecisionContract(chat);
+  assert.deepEqual(contract.parse(decision,indices), {kind:'HINT',severity:'NEUTRAL',text:decision.text,
+    path:null,documentVersion:null,range:null,showPointer:false,evidenceIds:['message-2',failed.runId]});
+  assert.throws(() => contract.parse({...decision,evidenceIndices:[0]},indices), /COACH_INVALID_EVIDENCE/);
+});
+
 test('line patches insert and delete at document boundaries, including a UTF-16 end column', () => {
   const source = 'first\n😀last';
   const ctx = { ...context, documents: [{ path: 'main.py', version: 1, content: source }] };
@@ -468,13 +489,13 @@ test('a simple comment omits unrelated failed-run history until a turn asks for 
   assert.equal(comment.input.lastRun, undefined);
   assert.equal(comment.state.runId, null);
   assert.equal(comment.state.sent.has('tests/test_main.py'), false);
-  assert.deepEqual(comment.input.evidence, [{ index: 0, id: 'question' }]);
+  assert.deepEqual(comment.input.evidence, []);
 
   const asksAboutTests = { ...editorRequest, text: 'Dodaj komentarz wyjaśniający wynik testu' };
   const followup = exerciseTurn({ ...exercise, editorRequest: asksAboutTests }, comment.state);
   assert.equal(followup.input.lastRun?.runId, failed.runId);
   assert.equal(followup.state.sent.has('tests/test_main.py'), true);
-  assert.deepEqual(followup.input.evidence, [{ index: 0, id: 'question' }, { index: 1, id: failed.runId }]);
+  assert.deepEqual(followup.input.evidence, [{ index: 1, source: 'lastRun' }]);
 });
 
 test('a large selection already available in the active source is sent once', () => {

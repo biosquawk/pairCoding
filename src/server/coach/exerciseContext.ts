@@ -283,6 +283,22 @@ function historyProjection(history: CoachContext['fileHistory'], document: Docum
   return { ...history, preview: delta };
 }
 
+type EvidenceLocation = { source: 'request' | 'lastRun' } | { source: 'recentChat' | 'sprint.sources'; offset: number };
+
+function exerciseEvidence(context: Readonly<CoachContext>, message: CoachContext['messages'][number] | undefined,
+    recentChat: CoachContext['messages'], run: CoachContext['lastRun']) {
+  if (!context.allowedEvidenceIds) return undefined;
+  const locations = new Map<string, EvidenceLocation>();
+  for (const [offset, entry] of recentChat.entries()) locations.set(entry.messageId, { source: 'recentChat', offset });
+  for (const [offset, entry] of (context.sprint?.sources ?? []).entries()) locations.set(entry.id, { source: 'sprint.sources', offset });
+  if (message) locations.set(message.messageId, { source: 'request' });
+  if (run) locations.set(run.runId, { source: 'lastRun' });
+  return context.allowedEvidenceIds.flatMap((id, index) => {
+    const location = locations.get(id);
+    return location ? [{ index, ...location }] : [];
+  });
+}
+
 export function exerciseTurn(context: Readonly<CoachContext>, previous?: ExerciseContext) {
   const observed = new Map(context.documents.map(document => [document.path, document]));
   const active = observed.get(context.editorRequest?.path ?? context.activeFilePath ?? '');
@@ -290,6 +306,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     (context.trigger?.reason === 'CHAT' ? context.messages.at(-1) : undefined);
   const request = context.editorRequest ?? (message ? { text: message.text } : undefined);
   const requestText = request?.text ?? '';
+  const recentChat = previous ? [] : context.messages.filter(entry => entry.messageId !== message?.messageId).slice(-4);
   const mentionsTests = /\b(?:tests?|test(?:u|y|ów|em|ami)|junit|pytest|asercj\w*)\b/iu.test(requestText);
   const includeRun = context.editorRequest?.intent !== 'COMMENT' || mentionsTests ||
     /\b(?:run|output|error|fail\w*|log|uruchomi\w*)\b|błąd|wyjątek/iu.test(requestText);
@@ -311,8 +328,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     fileHistory: historyProjection(context.fileHistory, active),
     recentCoachEdits: recentCoachEdits(context, observed),
     sprint: sprint.snapshot,
-    evidence: context.allowedEvidenceIds?.flatMap((id, index) =>
-      !includeRun && id === context.lastRun?.runId ? [] : [{ index, id }]),
+    evidence: exerciseEvidence(context, context.editorRequest ? undefined : message, recentChat, run),
     // Keep every server-side index. The model picks a snapshot, and the decision
     // parser resolves its full authoritative path list after selection.
     snapshots: snapshots.snapshot?.map(({label,pathCount,paths}) => ({label,pathCount,paths})),
@@ -332,8 +348,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
       taskMode: context.taskMode,
       ...workspaceInventory(observed.keys(), context.omittedPaths),
       documents: [...targets.values()].filter(document => document.path !== representedPath),
-      recentChat: context.messages.filter(entry => entry.messageId !== message?.messageId).slice(-4)
-        .map(recentChatExcerpt),
+      recentChat: recentChat.map(recentChatExcerpt),
       ...turn,
     },
     state: { ...state, sent: targets },
