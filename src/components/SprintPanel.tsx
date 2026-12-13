@@ -53,20 +53,13 @@ export function SprintPanel({client,state}:PanelProps) {
   const elapsed=s?.status==='ACTIVE'?Math.max(s.elapsedMs,state.elapsedMs):s?.elapsedMs??0;
   const passed=hasCurrentSprintPass(a,state.workspaceVersion);
   const blocked=busy||state.isOffline;
-  const why:Record<string,string>={NO_EASIER_HINT_AVAILABLE:text('Brak prostszego wariantu — skorzystaj z przykładu.','No easier task — try an example.'),
-    BUDGET_SUMMARY_OR_CONTINUE:text('Budżet wyczerpany: podsumuj lub świadomie wydłuż sprint.','Budget exhausted: summarize or explicitly extend.'),
-    NO_AVAILABLE_TASK:text('Brak kolejnego dostępnego zadania.','No next available task.'),EASIER:text('Prostszy wariant','Easier variant'),
-    HARDER:text('Trudniejszy wariant','Harder variant'),PASSED_NEXT:text('Świeże PASSED — następne zadanie','Fresh PASSED — next task'),
-    AVAILABLE_IN_SELECTED_TOPICS:text('Dobór z wybranych tematów','Selected topics'),START:text('Poziom startowy','Starting level')};
   return <section aria-label={text('Sprint nauki','Learning sprint')} className="pc-sprint p-2 text-xs border-b border-zinc-700 space-y-2 min-h-0 overflow-y-auto" aria-busy={busy}>
     {!view?<p>{text('Wczytywanie sprintu…','Loading sprint…')}</p>:!s||startNew?<>
       <SprintSetup view={view} text={text} busy={blocked} action={action} cancel={()=>setStartNew(false)} />
     </>:<>
       <strong>{task?.title}</strong>
-      <p>{view.pack.topics.find(t=>t.id===task?.topicId)?.title} · {text('trudność','difficulty')} {task?.difficulty}/5 · {Math.max(0,Math.ceil(s.budgetMinutes-elapsed/60000))} min</p>
-      {recommendation&&<p>{why[recommendation.reason]??recommendation.reason}</p>}
-      <p>{text('Rozwiązane','Test-confirmed')}: {s.attempts.filter(x=>x.outcome==='TESTED').length} · {text('z pomocą','with help')}: {s.attempts.filter(x=>x.outcome==='ASSISTED').length} · {text('pominięte','skipped')}: {s.attempts.filter(x=>x.outcome==='DECLARED_SKIP').length} · {text('do powtórki','review')}: {s.attempts.filter(x=>x.outcome==='REVIEW').length}</p>
-      {s.budgetMinutes*60000<=elapsed&&s.status==='ACTIVE'&&<p>{text('Podsumowanie: użyj Zakończ, lub','Summary: use Finish, or')} <button disabled={blocked||s.budgetMinutes>=1440} onClick={()=>void action('extend',{budgetMinutes:Math.min(1440,s.budgetMinutes+15)})}>{text('Kontynuuj +15 min','Continue +15 min')}</button></p>}
+      <SprintProgress sprint={s} view={view} text={text} busy={blocked} action={action} elapsed={elapsed}
+        topicId={task?.topicId} difficulty={task?.difficulty} recommendation={recommendation} />
       {s.status==='SUSPENDED'?<button disabled={blocked} onClick={()=>void action('resume')}>{text('Wznów sprint','Resume sprint')}</button>:s.status==='FINISHED'?<button onClick={()=>setStartNew(true)}>{text('Nowy sprint','New sprint')}</button>:<>
         <AttemptControls key={s.activeAttemptId} view={view} sprint={s} text={text} busy={blocked}
           passed={passed} action={action} />
@@ -84,6 +77,23 @@ type SprintControls = {
   view:SprintView; text:(pl:string,en:string)=>string; busy:boolean;
   action:(kind:SprintAction,extra?:object)=>Promise<void>;
 };
+
+function SprintProgress({sprint:s,view,topicId,difficulty,recommendation,elapsed,text,busy,action}: SprintControls & {
+  sprint:NonNullable<SprintView['sprint']>; topicId?:string; difficulty?:number; elapsed:number;
+  recommendation?:NonNullable<SprintView['sprint']>['recommendation'];
+}) {
+  const why:Record<string,string>={NO_EASIER_HINT_AVAILABLE:text('Brak prostszego wariantu — skorzystaj z przykładu.','No easier task — try an example.'),
+    BUDGET_SUMMARY_OR_CONTINUE:text('Budżet wyczerpany: podsumuj lub świadomie wydłuż sprint.','Budget exhausted: summarize or explicitly extend.'),
+    NO_AVAILABLE_TASK:text('Brak kolejnego dostępnego zadania.','No next available task.'),EASIER:text('Prostszy wariant','Easier variant'),
+    HARDER:text('Trudniejszy wariant','Harder variant'),PASSED_NEXT:text('Świeże PASSED — następne zadanie','Fresh PASSED — next task'),
+    AVAILABLE_IN_SELECTED_TOPICS:text('Dobór z wybranych tematów','Selected topics'),START:text('Poziom startowy','Starting level')};
+  return <>
+      <p>{view.pack.topics.find(t=>t.id===topicId)?.title} · {text('trudność','difficulty')} {difficulty}/5 · {Math.max(0,Math.ceil(s.budgetMinutes-elapsed/60000))} min</p>
+      {recommendation&&<p>{why[recommendation.reason]??recommendation.reason}</p>}
+      <p>{text('Rozwiązane','Test-confirmed')}: {s.attempts.filter(x=>x.outcome==='TESTED').length} · {text('z pomocą','with help')}: {s.attempts.filter(x=>x.outcome==='ASSISTED').length} · {text('pominięte','skipped')}: {s.attempts.filter(x=>x.outcome==='DECLARED_SKIP').length} · {text('do powtórki','review')}: {s.attempts.filter(x=>x.outcome==='REVIEW').length}</p>
+      {s.budgetMinutes*60000<=elapsed&&s.status==='ACTIVE'&&<p>{text('Podsumowanie: użyj Zakończ, lub','Summary: use Finish, or')} <button disabled={busy||s.budgetMinutes>=1440} onClick={()=>void action('extend',{budgetMinutes:Math.min(1440,s.budgetMinutes+15)})}>{text('Kontynuuj +15 min','Continue +15 min')}</button></p>}
+  </>;
+}
 
 function AttemptControls({view,sprint:s,text,busy,passed,action}: SprintControls & {
   sprint:NonNullable<SprintView['sprint']>; passed:boolean;

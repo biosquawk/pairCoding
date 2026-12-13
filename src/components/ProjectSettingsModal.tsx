@@ -22,6 +22,89 @@ interface ProjectSettingsModalProps {
   onRestoreSnapshot?: (id: string) => void;
 }
 
+function ExerciseFolder({rootPath,disabled,opening,setOpening,onOpenProject,onClose}: {
+  rootPath?: string; disabled:boolean; opening:boolean; setOpening:(busy:boolean)=>void;
+  onOpenProject:(rootPath:string)=>Promise<boolean>; onClose:()=>void;
+}) {
+  const input=useRef<HTMLInputElement>(null);
+  const [folderPath,setFolderPath]=useState(rootPath ?? '');
+  const [folderError,setFolderError]=useState('');
+  useEffect(()=>{ if(folderError && !opening) input.current?.focus(); },[folderError,opening]);
+  const openFolder=async (event:React.FormEvent) => {
+    event.preventDefault();
+    if(disabled)return;
+    const directory=folderPath.trim();
+    if(!directory){setFolderError(t("Podaj ścieżkę lokalnego folderu."));return;}
+    setOpening(true); setFolderError('');
+    try {
+      const opened=await onOpenProject(directory);
+      if(!input.current)return;
+      if(opened)onClose();
+      else setFolderError(t("Nie otwarto folderu. Sprawdź błąd połączenia lub rozstrzygnij draft."));
+    } catch (error) {
+      setFolderError(error instanceof Error ? error.message : t("Nie otwarto folderu. Sprawdź błąd połączenia lub rozstrzygnij draft."));
+    } finally {setOpening(false);}
+  };
+  return <form onSubmit={openFolder} className="pt-4 text-xs">
+    <fieldset disabled={disabled} className="p-3 rounded bg-zinc-950 border border-zinc-800 space-y-2">
+      <label htmlFor="project-folder" className="block font-semibold">{t("Lokalny folder zadania")}</label>
+      <input id="project-folder" ref={input} value={folderPath} onChange={event => setFolderPath(event.target.value)} className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1" placeholder="C:/Zadania/kata" />
+      <p className="text-zinc-400">{t("Podaj ścieżkę folderu na komputerze serwera. W nowym ćwiczeniu AI jest domyślnie włączone. Przy zmianie folderu najpierw potwierdzimy zapis.")}</p>
+      <button type="submit" className="px-3 py-1.5 bg-blue-700 rounded">
+        {opening ? t("Otwieranie…") : t("Otwórz wskazany folder")}
+      </button>
+      {folderError && <p role="alert" className="text-amber-300">{problemText(folderError)}</p>}
+    </fieldset>
+  </form>;
+}
+
+function RecoverySnapshots({snapshots, snapshotsError, onRestoreSnapshot, onClose}:
+  Pick<ProjectSettingsModalProps, 'snapshotsError' | 'onRestoreSnapshot' | 'onClose'> & {snapshots: SnapshotItem[]}) {
+  return (
+    <div className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 space-y-2">
+      <div className="flex items-center justify-between">
+        <label className="font-semibold text-zinc-200 flex items-center gap-1.5">
+          <RotateCcw className="w-3.5 h-3.5 text-blue-400" />
+          <span>{t("Kopie odzyskiwania (Snapshots)")}</span>
+        </label>
+        <span className="text-[10px] text-zinc-500 font-mono">
+          {snapshots.length} {snapshots.length === 1 ? t("kopia") : t("kopii")}
+        </span>
+      </div>
+
+      {snapshotsError && <p role="alert" className="text-amber-300">{t("Nie można pobrać kopii:")}{' '}{problemText(snapshotsError)}</p>}
+      {snapshots.length === 0 ? (
+        <p className="text-[11px] text-zinc-500 italic">{t("Brak zapisanych migawek stanu projektu.")}</p>
+      ) : (
+        <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+          {snapshots.map((snap) => (
+            <div
+              key={snap.id}
+              className="flex items-center justify-between p-2 rounded bg-zinc-900/90 border border-zinc-800/80 text-[11px] hover:border-zinc-700 transition-colors"
+            >
+              <div className="min-w-0 flex-1 pr-2">
+                <div className="font-medium text-zinc-200 truncate">{snap.label}</div>
+                <div className="text-[10px] text-zinc-500 font-mono">
+                  {new Date(snap.timestamp).toLocaleTimeString()} · {snap.files.length} {' '}{t("plików")}{' '}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onRestoreSnapshot?.(snap.id);
+                  onClose(); // Actual restore requires a server proposal and explicit confirmation.
+                }}
+                className="px-2.5 py-1 rounded text-xs font-semibold shrink-0 bg-zinc-800 hover:bg-blue-600 text-zinc-200 border border-zinc-700"
+              >
+                <RotateCcw className="w-3 h-3" />
+                {t("Poproś o przywrócenie")}{' '}</button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   settingsVersion=0,connected=true,canSave=true,onOpenRuntimeSettings,
   isOpen,
@@ -35,16 +118,13 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   onRestoreSnapshot,
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
-  const [folderPath, setFolderPath] = useState(rootPath ?? '');
   const [opening, setOpening] = useState(false);
-  const [folderError, setFolderError] = useState('');
   const [profilesJson, setProfilesJson] = useState(() => JSON.stringify(settings.wireRunProfiles ?? [], null, 2));
   const [patternsJson, setPatternsJson] = useState(() => JSON.stringify(settings.contextPatterns ?? [], null, 2));
   const [settingsError, setSettingsError] = useState('');
   const [openingVersion, setOpeningVersion] = useState<number | null>(isOpen && connected ? settingsVersion : null);
   const [saving, setSaving] = useState(false);
   const busy = saving || opening;
-  useEffect(() => { if (isOpen) { setFolderPath(rootPath ?? ''); setFolderError(''); } }, [isOpen, rootPath]);
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!isOpen || !dialog) return;
@@ -93,7 +173,8 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   }, [isOpen, connected, settings, settingsVersion, openingVersion]);
 
   if (!isOpen) return null;
-  const canSubmit = connected && canSave && openingVersion === settingsVersion && !busy;
+  const available = connected && canSave && openingVersion === settingsVersion;
+  const canSubmit = available && !busy;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault(); setSettingsError('');
@@ -123,20 +204,11 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
         </div>
 
         {openingVersion === null ? <p className="py-4 text-xs" role="status">{t("Oczekiwanie na ustawienia z sesji…")}</p> :
+        <>
+        {onOpenProject && <ExerciseFolder key={rootPath} rootPath={rootPath} disabled={!canSubmit} opening={opening}
+          setOpening={setOpening} onOpenProject={onOpenProject} onClose={onClose} />}
         <form onSubmit={handleSubmit} className="py-4 text-xs">
         <fieldset disabled={busy} className="min-w-0 space-y-4">
-          {onOpenProject && <fieldset disabled={!canSubmit} className="p-3 rounded bg-zinc-950 border border-zinc-800 space-y-2">
-            <label htmlFor="project-folder" className="block font-semibold">{t("Lokalny folder zadania")}</label>
-            <input id="project-folder" value={folderPath} onChange={event => setFolderPath(event.target.value)} className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1" placeholder="C:/Zadania/kata" />
-            <p className="text-zinc-400">{t("Podaj ścieżkę folderu na komputerze serwera. W nowym ćwiczeniu AI jest domyślnie włączone. Przy zmianie folderu najpierw potwierdzimy zapis.")}</p>
-            <button type="button" className="px-3 py-1.5 bg-blue-700 rounded" onClick={async () => {
-              if (!folderPath.trim()) { setFolderError(t("Podaj ścieżkę lokalnego folderu.")); return; }
-              setOpening(true); setFolderError('');
-              try { if (await onOpenProject(folderPath.trim())) onClose(); else setFolderError(t("Nie otwarto folderu. Sprawdź błąd połączenia lub rozstrzygnij draft.")); }
-              finally { setOpening(false); }
-            }}>{opening ? t("Otwieranie…") : t("Otwórz wskazany folder")}</button>
-            {folderError && <p role="alert" className="text-amber-300">{problemText(folderError)}</p>}
-          </fieldset>}
           {/* AI Consent */}
           <div className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 space-y-2">
             <div className="flex items-center justify-between">
@@ -238,50 +310,10 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
           </details>
           {settingsError && <p role="alert" className="text-amber-300">{problemText(settingsError)}</p>}
 
-          {/* Kopie odzyskiwania (Snapshots) */}
-          <div className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="font-semibold text-zinc-200 flex items-center gap-1.5">
-                <RotateCcw className="w-3.5 h-3.5 text-blue-400" />
-                <span>{t("Kopie odzyskiwania (Snapshots)")}</span>
-              </label>
-              <span className="text-[10px] text-zinc-500 font-mono">
-                {snapshots.length} {snapshots.length === 1 ? t("kopia") : t("kopii")}
-              </span>
-            </div>
+          <RecoverySnapshots snapshots={snapshots} snapshotsError={snapshotsError}
+            onRestoreSnapshot={onRestoreSnapshot} onClose={onClose} />
 
-            {snapshotsError && <p role="alert" className="text-amber-300">{t("Nie można pobrać kopii:")}{' '}{problemText(snapshotsError)}</p>}
-            {snapshots.length === 0 ? (
-              <p className="text-[11px] text-zinc-500 italic">{t("Brak zapisanych migawek stanu projektu.")}</p>
-            ) : (
-              <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
-                {snapshots.map((snap) => (
-                  <div
-                    key={snap.id}
-                    className="flex items-center justify-between p-2 rounded bg-zinc-900/90 border border-zinc-800/80 text-[11px] hover:border-zinc-700 transition-colors"
-                  >
-                    <div className="min-w-0 flex-1 pr-2">
-                      <div className="font-medium text-zinc-200 truncate">{snap.label}</div>
-                      <div className="text-[10px] text-zinc-500 font-mono">
-                        {new Date(snap.timestamp).toLocaleTimeString()} · {snap.files.length} {' '}{t("plików")}{' '}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onRestoreSnapshot?.(snap.id);
-                        onClose(); // Actual restore requires a server proposal and explicit confirmation.
-                      }}
-                      className="px-2.5 py-1 rounded text-xs font-semibold shrink-0 bg-zinc-800 hover:bg-blue-600 text-zinc-200 border border-zinc-700"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      {t("Poproś o przywrócenie")}{' '}</button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {(!connected || !canSave || openingVersion!==settingsVersion) && <p role="alert">{t("Zapis niedostępny: offline, brak uprawnienia lub konflikt wersji. Zachowano formularz; skopiuj pola przed odświeżeniem.")}</p>}
+          {!available && <p role="alert">{t("Zapis niedostępny: offline, brak uprawnienia lub konflikt wersji. Zachowano formularz; skopiuj pola przed odświeżeniem.")}</p>}
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-800">
             <button
               type="button"
@@ -298,7 +330,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
             </button>
           </div>
         </fieldset>
-        </form>}
+        </form></>}
       </div>
     </div>
   );

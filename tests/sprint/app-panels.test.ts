@@ -31,7 +31,7 @@ test('App keeps one current sprint and Next action across repeated task/environm
   const pack=readLearningPack(), ids=['get-item','create-item','update-item'];
   const javaPack=readLearningPack(path.resolve('learning-packs/java-concurrency'));
   const simulated=new MockBackendSimulator().getFullState();
-  const initial={...simulated,transportMode:'LIVE_BACKEND',locale:'pl',
+  const initial={...simulated,transportMode:'LIVE_BACKEND',coachSessionLifecycle:'READY',locale:'pl',
     pendingPaths:[],taskReadError:null,connectionError:null,storageError:null,chatEntries:[],workspaceVersion:1,
     files:simulated.files.map(file=>file.path===simulated.scenario.taskFilePath
       ? {...file,content:'# Long task\n\n'+Array.from({length:100},(_,i)=>'Task paragraph '+i+' with instructions.').join('\n\n')} : file),
@@ -51,8 +51,8 @@ test('App keeps one current sprint and Next action across repeated task/environm
     let state={...${JSON.stringify(initial)},durableProject:{id:'project',name:'Fixture',
       projectFile:'/fixture/project.paircoding.json',exercisePath:'/fixture/'+ids[0],
       workspace:{openTabs:[],activePath:null,sidebarTab:'task',bottomTab:'console'},sprint:view().sprint}};
-    const listeners=new Set(),actions=[],messages=[];
-    let settingsGate, resolveSettings;
+    const listeners=new Set(),actions=[],messages=[],requestedFolders=[];
+    let settingsGate, resolveSettings, rejectSettings=false;
     const notify=()=>{for(const listener of listeners)listener(state);};
     const publish=()=>{state={...state,durableProject:{...state.durableProject,
       exercisePath:'/fixture/'+ids[taskIndex],sprint:view().sprint,workspace:{...state.durableProject.workspace,sidebarTab:'files'}}};for(const listener of listeners)listener(state);};
@@ -64,7 +64,9 @@ test('App keeps one current sprint and Next action across repeated task/environm
         taskIndex=(taskIndex+1)%ids.length;publish();return view();},
       updateProjectSettings:async settings=>{
         await settingsGate;
+        if(rejectSettings)return false;
         state={...state,projectSettings:settings,workspaceVersion:state.workspaceVersion+1};notify();return true;},
+      openProject:async root=>{requestedFolders.push(root);return false;},
       selectFile:path=>{state={...state,activePath:path};notify();},
       sendChatMessage:async message=>{messages.push(message);return true;},
       saveProjectWorkspace:async()=>true,sendWindowState:()=>{},getEditorLanguageBinding:()=>null,getReportHistoryScope:()=>null};
@@ -127,6 +129,8 @@ test('App keeps one current sprint and Next action across repeated task/environm
         state={...state,isOffline,projectSettings:{...state.projectSettings,aiConsent}};notify();
       },
       holdSettings:()=>{settingsGate=new Promise(resolve=>{resolveSettings=resolve;});},
+      refuseSettings:()=>{rejectSettings=true;},
+      requestedFolders:()=>requestedFolders,
       confirmSettings:()=>{resolveSettings();settingsGate=undefined;},
       unread:()=>{state={...state,chatEntries:[{id:'automatic',sender:'COACH',message:'Fixture automatic hint',timestamp:0}]};notify();},
       state:()=>({activePath:state.activePath,files:state.files.map(f=>f.path),aiConsent:state.projectSettings.aiConsent,
@@ -462,6 +466,30 @@ test('App keeps one current sprint and Next action across repeated task/environm
   await panel.getByRole('button',{name:'Anuluj'}).click();
   await expect(panel.getByRole('button',{name:'Nowy sprint'})).toBeVisible();
   assert.equal(await page.evaluate(()=>(window as any).__appPanels.exampleCalls()),1);
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator('#sidebar-tab-files').click();
+  await expect(settingsButton).toBeVisible();
+  await settingsButton.click();
+  const folder=dialog.getByLabel('Lokalny folder zadania');
+  await expect(folder).toBeEnabled();
+  await folder.fill('   ');
+  await folder.press('Enter');
+  await expect(dialog.getByText('Podaj ścieżkę lokalnego folderu.')).toBeVisible();
+  assert.deepEqual(await page.evaluate(()=>(window as any).__appPanels.requestedFolders()),[]);
+  await folder.fill('  /fixture/missing  ');
+  const unchanged=await page.evaluate(()=>(window as any).__appPanels.state());
+  await folder.press('Enter');
+  await expect.poll(()=>page.evaluate(()=>(window as any).__appPanels.requestedFolders()),{timeout:3000}).toEqual(['/fixture/missing']);
+  await expect(dialog.getByText('Nie otwarto folderu.',{exact:false})).toBeVisible();
+  assert.deepEqual(await page.evaluate(()=>(window as any).__appPanels.state()),unchanged);
+  await expect(folder).toBeFocused();
+  await page.evaluate(()=>(window as any).__appPanels.refuseSettings());
+  await consent.check();
+  await saveSettings.click();
+  await expect(dialog.getByText('Serwer nie potwierdził ustawień.',{exact:false})).toBeVisible();
+  await expect(consent).toBeChecked();
+  await expect(dialog).toHaveAttribute('aria-busy','false');
+  await cancelSettings.click();
   await page.evaluate(()=>(window as any).__appPanels.close());
   assert.deepEqual(errors,[],'no duplicate-key, reconciliation, or React warnings');
   assert.deepEqual(external,[],'fixture requests stay on the loopback origin');
