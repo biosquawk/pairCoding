@@ -123,6 +123,33 @@ test('TEST010/011 veto stops old steps synchronously, permits protected local dr
   const veto = f.ws.sent.find(m => m.type === 'VETO_ESCAPE'); f.ack(veto, 2, { controlEpoch: 3, documentVersion: null });
   assert.equal(f.client.getState().controlEpoch, 3); assert.equal(f.changes().length, 0, 'conflict must not autosave over disk');
 });
+for (const timing of ['before render', 'before typing', 'after cutoff']) {
+  test(`Veto ${timing} preserves typing against a committed but unrendered edit`, {timeout:3000}, async t => {
+    const f = await fixture(); t.after(() => f.client.close());
+    f.receive('CONTROL_STATE', { writeOwner: 'COACH', controlEpoch: 2, coachMode: 'INTERVENING', cooldownAfterVeto: false, interventionId: 'old', purpose: 'demo' });
+    const remote = document('coach', 2);
+    f.setRemote(remote);
+    const commit = () => f.receive('COACH_STEP_EDIT', { stepId: 'step', interventionId: 'old', controlEpoch: 2,
+      path: remote.path, baseVersion: 1, version: 2, workspaceVersion: 2,
+      range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 6 }, textBlock: 'coach', contentHash: remote.contentHash });
+    if (timing === 'before render') {
+      const offered = new Promise<CoachEditStep>(resolve => f.client.subscribe('step', resolve));
+      commit();
+      await offered;
+    }
+    f.client.triggerVeto();
+    if (timing !== 'before render') commit();
+    const cutoff = () => f.ack(f.ws.sent.find(m => m.type === 'VETO_ESCAPE'), 2, { controlEpoch: 3, documentVersion: null });
+    if (timing === 'after cutoff') cutoff();
+    f.client.saveFileContent(remote.path, 'mine');
+    await pause(20);
+    if (timing !== 'after cutoff') cutoff();
+    await pause(200);
+    assert.equal(f.changes().length, 0);
+    assert.equal(f.ws.sent.some(m => m.type === 'STEP_RENDERED'), false);
+    assert.deepEqual(f.client.getState().fileConflict, {path: remote.path, localDraftContent: 'mine', diskContent: 'coach'});
+  });
+}
 test('STEP_RENDERED only after renderer callback; coach content never echoes CODE_CHANGED', {timeout:3000}, async t => {
   const f = await fixture(); t.after(() => f.client.close());
   f.receive('CONTROL_STATE', { writeOwner: 'COACH', controlEpoch: 2, coachMode: 'INTERVENING', cooldownAfterVeto: false, interventionId: 'intervention', purpose: 'demo' });

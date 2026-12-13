@@ -90,7 +90,7 @@ type SaveScope = { projectId: string; sessionId: string; generation: number; con
 type ProjectCommand = 'create' | 'open' | 'close';
 type Flight = { messageId: string; content: string; scope: SaveScope; baseVersion: number; baseWorkspaceVersion: number;
   timer: ReturnType<typeof setTimeout> };
-type Save = { draft: Draft; flight?: Flight; timer?: ReturnType<typeof setTimeout>; conflict: boolean; pasted?: boolean; recovering?: boolean };
+type Save = { draft: Draft; flight?: Flight; timer?: ReturnType<typeof setTimeout>; conflict: boolean; pasted?: boolean; recovering?: boolean; readAfterVeto?: boolean };
 
 type SaveAckDecision = { kind: 'PRESERVE' } | { kind: 'READ_BACK' } |
   { kind: 'RECOVER_EPOCH'; scope: SaveScope; previous: Wire.Document } |
@@ -156,6 +156,7 @@ export class LiveBackend {
   private state: ClientState = emptyLiveState();
   private listeners = new Map<string, Set<(value: any) => void>>();
   private documents = new Map<string, Wire.Document>();
+  private readonly unrenderedVersions = new WeakMap<Wire.Document, number>();
   private loadErrors = new Map<string, string>();
   private saves = new Map<string, Save>();
   private readonly inactiveDrafts = new Map<string, Map<string, Save>>();
@@ -895,6 +896,7 @@ export class LiveBackend {
       clearTimeout(save.flight?.timer);
       save.flight = undefined;
       save.timer = undefined;
+      save.readAfterVeto = false;
       // Replaying a draft on a new connection restores the file, not its earlier coach request.
       if (hello) save.recovering = true;
     });
@@ -1352,7 +1354,13 @@ export class LiveBackend {
     }
     this.state.controlEpoch = ack.controlEpoch;
     this.wiring.authoritativeState(ack.controlEpoch);
-    this.saves.forEach((_, path) => this.schedule(path));
+    this.resumeVetoSaves();
+  }
+  private resumeVetoSaves() {
+    this.saves.forEach((save, path) => {
+      if (save.readAfterVeto) this.checkDraftVersion(path);
+      this.schedule(path);
+    });
   }
   private settleSaveAck(ack: AutosaveAckEnvelope, verified: boolean, error: Wire.ApiError | null): boolean {
     for (const [path, save] of this.saves) {
@@ -1439,16 +1447,23 @@ export class LiveBackend {
     else this.saves.set(path, { draft: { content, baseVersion: doc!.version }, conflict: false });
     this.state.activePointer = null; this.state.activeHintBubble = null;
     if (this.state.fileConflict?.path === path) this.state.fileConflict = { ...this.state.fileConflict, localDraftContent: content };
+    if (!current) this.checkDraftVersion(path);
+    this.projectState(this.project!); this.persist(); this.schedule(path); this.publish();
+  }
+  private checkDraftVersion(path: string) {
+    const doc = this.documents.get(path), save = this.saves.get(path);
     // A post-Veto metadata read may expose a committed disk version whose step
     // was never rendered. Keep typing as a protected draft, not a silent rebase
     // of the old cached bytes. Only the existing explicit conflict choice may
     // authorize replacement after an authenticated document read.
-    const diskVersion = this.project?.files.find(file => file.path === path)?.version;
-    if (!current && doc && typeof diskVersion === 'number' && diskVersion > doc.version) {
-      this.saves.get(path)!.conflict = true;
+    const diskVersion = doc && this.requiredDocumentVersion(doc);
+    if (save && doc && diskVersion !== undefined && diskVersion > doc.version) {
+      save.conflict = true;
       this.invalidateEditorView();
+      save.readAfterVeto = !!this.vetoPending;
+      if (save.readAfterVeto) return;
       const scope = this.getEditorViewScope(), epoch = this.session?.controlEpoch;
-      const project = JSON.stringify(this.project), save = this.saves.get(path);
+      const project = JSON.stringify(this.project);
       // Further typing may update this same protected draft. A different source,
       // connection, ownership or save object cannot borrow its document read.
       const accepts = () => !!scope && scope === this.getEditorViewScope() && epoch === this.session?.controlEpoch &&
@@ -1456,16 +1471,39 @@ export class LiveBackend {
         this.session?.writeOwner === 'STUDENT' && !this.preparing && !this.vetoPending && !!save?.conflict && !save.flight;
       void this.loadFile(path, true, { version: diskVersion, current: accepts }).catch(error => this.fail(error));
     }
-    this.projectState(this.project!); this.persist(); this.schedule(path); this.publish();
+  }
+  private requiredDocumentVersion(doc: Wire.Document) {
+    const listed = this.project?.files.find(entry => entry.path === doc.path)?.version;
+    return typeof listed === 'number' ? Math.max(listed, this.unrenderedVersions.get(doc) ?? 0) : undefined;
+  }
+  private currentConflictDocument(doc?: Wire.Document): doc is Wire.Document {
+    return !!doc && doc.version >= (this.requiredDocumentVersion(doc) ?? Infinity);
   }
   private ownsCoachStep(p: ServerPayloads['COACH_STEP_EDIT']) {
     return this.synced && !this.vetoPending && !this.invalidInterventions.has(p.interventionId) &&
       this.session?.writeOwner === 'COACH' && this.session.controlEpoch === p.controlEpoch &&
       this.session.interventionId === p.interventionId;
   }
+  private protectUnrenderedStep(step: ServerPayloads['COACH_STEP_EDIT']) {
+    const doc = this.documents.get(step.path);
+    if (!doc || doc.version >= step.version) return;
+    // The disk write preceded Veto. Protect both an existing draft and typing
+    // that starts after the step arrives, before the document GET completes.
+    if (this.invalidInterventions.has(step.interventionId)) {
+      this.unrenderedVersions.set(doc, Math.max(this.unrenderedVersions.get(doc) ?? 0, step.version));
+    }
+    const save = this.saves.get(step.path);
+    if (!save) return;
+    save.conflict = true;
+    this.invalidateEditorView();
+    void this.loadFile(step.path, true).catch(error => {
+      this.fail(error);
+      this.resync();
+    });
+  }
   private async coachStep(p: ServerPayloads['COACH_STEP_EDIT']) {
     if (!this.ownsCoachStep(p)) {
-      if (this.saves.has(p.path)) void this.loadFile(p.path, true).catch(e => this.fail(e));
+      this.protectUnrenderedStep(p);
       return;
     }
     const doc = this.documents.get(p.path);
@@ -1474,7 +1512,8 @@ export class LiveBackend {
       const content = applyWireEdit(doc.content, p.range, p.textBlock);
       const generation = this.generation;
       const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content)))].map(n => n.toString(16).padStart(2, '0')).join('');
-      if (generation !== this.generation || !this.ownsCoachStep(p)) return;
+      if (generation !== this.generation || this.stopped) return;
+      if (!this.ownsCoachStep(p)) return this.protectUnrenderedStep(p);
       if (!this.hasLiveCoachAnchor(p.path, p.baseVersion) || this.pendingSteps.size) { this.resync(); return; }
       if (hash !== p.contentHash) throw new Error('Niezgodny hash kroku. Wymagana synchronizacja.');
       this.invalidateEditorView();
@@ -1507,6 +1546,7 @@ export class LiveBackend {
     this.wiring.invalidate('VETO');
     if (this.vetoPending || !this.session) return;
     if (this.session.interventionId) this.invalidInterventions.add(this.session.interventionId);
+    for (const { step } of this.pendingSteps.values()) this.protectUnrenderedStep(step);
     this.pendingSteps.clear(); this.preparing = null;
     const messageId = id(), payload = { controlEpoch: this.session.controlEpoch, activeInterventionId: this.session.interventionId, lastAppliedSeq: this.lastSeq };
     const sessionId = this.session.sessionId;
@@ -1518,7 +1558,10 @@ export class LiveBackend {
       try {
         const session = await this.http<Wire.Session>('/api/session/veto', 'POST', this.commandBody(payload, messageId));
         if (!current() || session.sessionId !== sessionId) return;
-        this.sessionState(session); this.vetoPending = null; this.vetoCutoff = null; this.saves.forEach((_, path) => this.schedule(path)); this.publish();
+        // HTTP can overtake a committed WebSocket step. Reconcile the files
+        // with that newer workspace before allowing autosave to resume.
+        if (session.workspaceVersion > (this.project?.workspaceVersion ?? 0)) return this.resync();
+        this.sessionState(session); this.vetoPending = null; this.vetoCutoff = null; this.resumeVetoSaves(); this.publish();
       } catch (error) { if (current()) this.fail(error); }
     };
     try { this.send('VETO_ESCAPE', payload, messageId); this.vetoTimer = setTimeout(() => void fallback(), 500); }
@@ -1548,7 +1591,7 @@ export class LiveBackend {
         const doc = this.documents.get(path), entry = this.project?.files.find(file => file.path === path);
         // A protected draft is not proof that this cached document is current.
         // Reselecting a tab must not turn a pending/failed read into authority.
-        this.state.fileConflict = (deletedDraft && !entry) || (doc && typeof entry?.version === 'number' && doc.version >= entry.version)
+        this.state.fileConflict = (deletedDraft && !entry) || this.currentConflictDocument(doc)
           ? { path, localDraftContent: save.draft.content, diskContent: doc?.content ?? '', diskDeleted: deletedDraft } : null;
       }
       if (this.synced && !deletedDraft) this.observePathOnly(true); this.publish();
@@ -2618,7 +2661,7 @@ export class LiveBackend {
     const entry = this.project?.files.find(file => file.path === conflict.path);
     // An authenticated file GET can be newer than Project.files (e.g. a committed
     // late coach step). Metadata is a lower bound, never grounds to use older bytes.
-    if (conflict.diskDeleted ? !!doc || !!entry : !doc || typeof entry?.version !== 'number' || doc.version < entry.version || doc.content !== conflict.diskContent) {
+    if (conflict.diskDeleted ? !!doc || !!entry : !this.currentConflictDocument(doc) || doc.content !== conflict.diskContent) {
       this.state.fileConflict = null;
       this.fail(new Error('Brak potwierdzonej bieżącej treści pliku. Draft zachowany; połącz ponownie, aby odczytać stan.')); return;
     }

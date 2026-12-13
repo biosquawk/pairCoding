@@ -19,7 +19,7 @@ async function until(condition: () => boolean, label: string) {
 /** Real HTTP/WS/gate/disk. The relay delays genuine frames only, in their original seq order.
  * The deterministic coordinator is NOT Gemini; the renderer callback is NOT Monaco/browser proof.
  */
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, delay?: 'FILE' | 'VETO_WS') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paircoach-ac011-'));
   const root = path.join(dir, 'project'); fs.mkdirSync(root);
   const seed = 'value = 0\n';
@@ -39,21 +39,35 @@ async function fixture(t: TestContext) {
       return { trigger() {}, controlReady() {}, stepRendered() {}, abort() {}, close() {} };
     },
   });
-  const sent: any[] = [], received: any[] = [], held: { frame: any; event: any }[] = [];
+  const sent: any[] = [], received: any[] = [], held: { frame: any; deliver: () => void }[] = [];
   const stored = new Map<string, string>();
-  let holding = false;
-  let proxy: any;
+  let holding = false, sockets = 0;
+  let readingConflict = false, httpVeto = false;
+  let releaseRead!: () => void;
+  const fileGate = new Promise<void>(resolve => { releaseRead = resolve; });
+  t.after(() => releaseRead());
   const port = await app.listen();
   const client = new LiveBackend({ baseUrl: `http://127.0.0.1:${port}`, clientId: 'ac011-tab',
+    fetch: async (url, init) => {
+      const response = await fetch(url, init);
+      if (String(url).endsWith('/api/session/veto') && response.ok) httpVeto = true;
+      if (delay === 'FILE' && String(url).includes('/api/file?') && sent.some(f => f.type === 'VETO_ESCAPE')) {
+        readingConflict = true;
+        await fileGate;
+      }
+      return response;
+    },
     storage: { getItem: k => stored.get(k) ?? null, setItem: (k,v) => { stored.set(k,v); }, removeItem: k => { stored.delete(k); } },
     socket: url => {
+      const firstConnection = ++sockets === 1;
       const ws = new WebSocket(url);
-      proxy = { get readyState() { return ws.readyState; }, send(raw: string) { sent.push(JSON.parse(raw)); ws.send(raw); },
+      const proxy: any = { get readyState() { return ws.readyState; }, send(raw: string) { sent.push(JSON.parse(raw)); ws.send(raw); },
         close: () => ws.close(), onopen: null, onmessage: null, onerror: null, onclose: null };
       ws.addEventListener('open', event => proxy.onopen?.(event));
       ws.addEventListener('message', event => {
         const frame = JSON.parse(String(event.data)); received.push(frame);
-        if (holding) held.push({ frame, event }); else proxy.onmessage?.(event);
+        if (holding && firstConnection) held.push({ frame, deliver: () => proxy.onmessage?.(event) });
+        else proxy.onmessage?.(event);
       });
       ws.addEventListener('error', event => proxy.onerror?.(event));
       ws.addEventListener('close', event => proxy.onclose?.(event));
@@ -92,7 +106,7 @@ async function fixture(t: TestContext) {
   commitStep('# coach_step_2\n');
   await until(() => held.some(h => h.frame.type === 'COACH_STEP_EDIT'), 'pre-cutoff second commit held in real WS');
   const diskAtCutoff = disk();
-  function release() { holding = false; for (const h of held.splice(0)) proxy.onmessage?.(h.event); }
+  function release() { holding = false; for (const h of held.splice(0)) h.deliver(); }
   function recovery(local: string) {
     return [...stored].some(([key, value]) => {
       if (!key.includes(':conflict:main.py:')) return false;
@@ -111,7 +125,18 @@ async function fixture(t: TestContext) {
     assert.throws(() => context.gate.write({ clientId: 'ac011-tab', sessionId: context.session.state.sessionId,
       actor: 'COACH', controlEpoch: epoch, path: 'main.py', baseVersion: context.workspace.getDocument('main.py').version,
       content: 'STALE SHOULD NEVER WRITE' }), (e: any) => e.code === 'STALE_EPOCH');
+    if (delay === 'VETO_WS') {
+      await until(() => httpVeto, 'HTTP confirms the cutoff ahead of the coach step');
+      await pause(300);
+      assert.equal(changes().length, 0, 'HTTP cutoff alone cannot authorize an obsolete draft');
+    }
     release();
+    if (delay === 'FILE') {
+      await until(() => readingConflict && client.getState().controlEpoch > epoch, 'veto confirmed with file read in flight');
+      await pause(300);
+      assert.equal(changes().length, 0, 'autosave must wait while the committed document is loading');
+      releaseRead();
+    }
     await until(() => !!client.getState().fileConflict, 'late committed step produces protected conflict');
     await until(() => client.getState().controlEpoch > epoch, 'actual veto ACK delivered');
     // Let the original autosave expire WHILE conflicted; no silent overwrite is permitted.
@@ -125,6 +150,18 @@ async function fixture(t: TestContext) {
     return local;
   }
   return { client, app, sent, received, changes, matchedACK, disk, diskAtCutoff, recovery, vetoAndType, stored };
+}
+
+for (const delay of ['FILE', 'VETO_WS'] as const) {
+  test(`AC011 delayed ${delay} protects the draft before sending a write`, async t => {
+    const f = await fixture(t, delay);
+    const local = await f.vetoAndType(true);
+    await f.client.resolveConflict('KEEP_LOCAL');
+    await until(() => f.changes().some(w => f.matchedACK(w)), 'explicit save after conflict');
+    assert.equal(f.changes().length, 1);
+    assert.equal(f.disk(), local);
+    assert.ok(f.recovery(local));
+  });
 }
 
 for (const multipleEdits of [true, false]) {
