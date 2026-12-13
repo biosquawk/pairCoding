@@ -4,6 +4,8 @@ import { closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkd
 import { join } from 'node:path';
 import { snapshotFixture } from './snapshot-fixture';
 import { readLanguageFilesBounded } from '../../src/server/language/LanguageBoundedRead';
+import { Worker } from 'node:worker_threads';
+import { once } from 'node:events';
 import { planLanguageShadowDelta } from '../../src/server/language/LanguageShadowDeltaPlan';
 import { LanguageShadowStore } from '../../src/server/language/LanguageShadowStore';
 import { readRegular } from '../../src/server/language/LanguageProcessJournal';
@@ -97,6 +99,7 @@ test('bounded reads account for reservations, close on error and honour cancella
   const job = { path: disk, limit: 6 };
   await assert.rejects(readLanguageFilesBounded([job], { workers: 0 }), /options/);
   await assert.rejects(readLanguageFilesBounded([job, job], { maxTotalBytes: 11 }), /budget/);
+  await assert.rejects(readLanguageFilesBounded(Array(1)), /Invalid bounded language read request/);
   await assert.rejects(readLanguageFilesBounded([job], { signal: AbortSignal.abort() }), { name: 'AbortError' });
   assert.deepEqual(await readLanguageFilesBounded([]), []);
   const controller = new AbortController();
@@ -164,4 +167,27 @@ test('source changes during staging or a failed atomic refresh invalidate the in
   assert.throws(() => unstable.assertIntegrity(shadow));
   assert.equal(readFileSync(path, 'utf8'), 'updated');
   assert.equal(readFileSync(join(shadow.workspaceDirectory, 'helper.py'), 'utf8'), 'y = 1\n');
+});
+
+test('private reader rejects invalid job identifiers and still serves the next matching request',async t=>{
+  const {disk}=snapshotFixture(t);
+  const worker=new Worker(new URL('../../src/server/language/LanguageBoundedRead.worker.mjs',import.meta.url),{execArgv:[]});
+  t.after(async()=>{await worker.terminate();});
+  const read=async(id:number,path=disk)=>{
+    const message=once(worker,'message');
+    worker.postMessage({type:'READ',id,path,limit:6});
+    return (await message)[0];
+  };
+  for (const id of [-1,0.5,16000]) {
+    const reply=await read(id);
+    assert.equal(reply.data,undefined);
+    assert.match(reply.error.message,/Invalid private read job/);
+  }
+  assert.equal((await read(0,disk+'.missing')).error.code,'ENOENT');
+  const reply=await read(1);
+  assert.equal(reply.id,1);
+  assert.equal(reply.data.byteLength,reply.bytes+1);
+  assert.equal(Buffer.from(reply.data,reply.offset,reply.bytes).toString(),'x = 0\n');
+  const done=once(worker,'exit');worker.postMessage({type:'STOP'});
+  assert.deepEqual(await done,[0]);
 });

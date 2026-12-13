@@ -12,9 +12,11 @@ function diagnosticOffset(value: number | undefined): value is number {
   return Number.isSafeInteger(value) && value! >= 0;
 }
 
-function diagnosticMessage(value: M.typescript.Diagnostic['messageText']): string {
+function diagnosticMessage(value: M.typescript.Diagnostic['messageText']): string | undefined {
   if (typeof value === 'string') return value;
-  return [value.messageText, ...(value.next ?? []).map(diagnosticMessage)].join('\n');
+  if (typeof value?.messageText !== 'string') return;
+  const details = Array.isArray(value.next) ? value.next.map(diagnosticMessage).filter(Boolean) : [];
+  return [value.messageText,...details].join('\n');
 }
 
 function diagnosticSeverity({Error, Warning, Info}: typeof M.MarkerSeverity, category: number) {
@@ -22,13 +24,16 @@ function diagnosticSeverity({Error, Warning, Info}: typeof M.MarkerSeverity, cat
 }
 
 function diagnosticMarker(model: M.editor.ITextModel, monaco: typeof M, diagnostic: M.typescript.Diagnostic): M.editor.IMarkerData[] {
+  if (!diagnostic || !Number.isSafeInteger(diagnostic.code)) return [];
   const {start, length, category, code, messageText} = diagnostic;
   if (!diagnosticOffset(start) || !diagnosticOffset(length) || start + length > model.getValueLength()) return [];
+  const message = diagnosticMessage(messageText);
+  if (!message) return [];
   const from = model.getPositionAt(start), to = model.getPositionAt(start + length);
   const severity = diagnosticSeverity(monaco.MarkerSeverity,category);
   return [{
     startLineNumber: from.lineNumber, startColumn: from.column, endLineNumber: to.lineNumber, endColumn: to.column,
-    message: diagnosticMessage(messageText), severity, code: String(code),
+    message, severity, code: String(code),
   }];
 }
 
@@ -64,7 +69,12 @@ export function createBuiltinLanguageRegistry(monaco:typeof M):LocalBuiltinProvi
       const worker=workers.get(model.getLanguageId());if(!worker)return null;
       const proxy=await worker(model),uri=model.uri.toString();
       const diagnostics=[...await proxy.getSyntacticDiagnostics(uri),...await proxy.getSemanticDiagnostics(uri)];
-      return diagnostics.slice(0,500).flatMap(d=>diagnosticMarker(model,monaco,d));
+      const markers:M.editor.IMarkerData[]=[];
+      for (const diagnostic of diagnostics) {
+        markers.push(...diagnosticMarker(model,monaco,diagnostic));
+        if (markers.length === 500) break;
+      }
+      return markers;
     },
   });
 }

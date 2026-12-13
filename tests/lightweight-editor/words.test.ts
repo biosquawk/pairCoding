@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCurrentDocumentWordsProvider } from '../../src/services/editor-language/currentDocumentWords';
 import { build } from 'esbuild';
+import { registerHooks } from 'node:module';
+import { createBuiltinLanguageRegistry as sourceRegistry } from '../../src/services/builtinLanguageRegistry';
 // This Node unit controls only the browser-only lazy mode. Registry, mirror and
 // provider logic stay real; ordering of that dependency has its own regression.
 const output=await build({entryPoints:['src/services/builtinLanguageRegistry.ts'],bundle:true,write:false,
@@ -106,4 +108,23 @@ test('local worker preserves nested messages and rejects impossible ranges witho
   const items=await registry.diagnostics!(model('text','typescript'));
   assert.deepEqual(items?.map(item=>[item.startColumn,item.endColumn,item.message,item.severity,item.code]),
     [[2,5,'first\ndetail',8,'101'],[5,5,'extra',4,'101'],[5,5,'extra',2,'101']]);
+});
+
+test('a malformed local diagnostic does not hide a valid explanation later in the same response',async t=>{
+  const hook=registerHooks({resolve(specifier,context,next){
+    if(specifier==='monaco-editor/esm/vs/language/typescript/tsMode.js')
+      return {url:'data:text/javascript,export {};',shortCircuit:true};
+    return next(specifier,context);
+  }});
+  t.after(()=>hook.deregister());
+  const mode={modeConfiguration:{},setModeConfiguration(){}};
+  const item={start:0,length:1,messageText:'unknown name',category:1,code:101};
+  const worker={
+    getSyntacticDiagnostics:async()=>[null,{...item,messageText:{next:1}},{...item,messageText:null},{...item,code:[101]},...Array(500).fill({...item,start:-1})],
+    getSemanticDiagnostics:async()=>[item,{...item,messageText:{messageText:'extra',next:[null,{messageText:'nested'}]}}],
+  };
+  const registry=sourceRegistry({typescript:{typescriptDefaults:mode,javascriptDefaults:mode,
+    getTypeScriptWorker:async()=>async()=>worker},MarkerSeverity:{Error:8,Warning:4,Info:2}} as any);
+  const items=await registry.diagnostics!(model('x','typescript'));
+  assert.deepEqual(items?.map(x=>[x.message,x.code]),[['unknown name','101'],['extra\nnested','101']]);
 });

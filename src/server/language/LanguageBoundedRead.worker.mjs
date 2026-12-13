@@ -7,7 +7,8 @@ if (!parentPort) throw new Error('Private language read worker requires a parent
 parentPort.on('message', message => {
   if (message?.type === 'STOP') { parentPort.close(); return; }
   try {
-    if (message?.type !== 'READ' || !Number.isSafeInteger(message.id)) throw new Error('Invalid private read job');
+    if (message?.type !== 'READ' || !Number.isSafeInteger(message.id) || message.id < 0 || message.id >= 16000)
+      throw new Error('Invalid private read job');
     // Native DEFAULT IO, including both ALL-prefix guards and finally-close.
     const bytes = readRegular(message.path, message.limit);
     // readRegular allocates its OWN checked-size + one sentinel buffer, never a pooled slab.

@@ -21,7 +21,8 @@ export async function readLanguageFilesBounded(requests: readonly Request[], opt
       !Number.isSafeInteger(budget) || budget < 0 || budget > 256 * MiB ||
       !Array.isArray(requests) || requests.length > 16000) throw new Error('Invalid bounded language read options');
   let reserved = 0;
-  const jobs = requests.map(request => {
+  // Array.from visits holes too. Reject missing entries before starting a reader.
+  const jobs = Array.from(requests, request => {
     if (!request || typeof request.path !== 'string' || request.path.length > 32768 || request.path.includes('\0') ||
         !isAbsolute(request.path) || resolve(request.path) !== request.path ||
         !Number.isSafeInteger(request.limit) || request.limit < 0 || request.limit > 64 * MiB) throw new Error('Invalid bounded language read request');
