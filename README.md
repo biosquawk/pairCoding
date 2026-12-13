@@ -115,7 +115,10 @@ Ponowne połączenie bez odświeżania zachowuje punkt początkowy. Kliknij licz
 aby zobaczyć liczbę nowych wywołań i osobne sumy sesji oraz projektu.
 
 Trener sieciowy uruchamia się po pytaniu na czacie lub po zapisaniu prośby
-w komentarzu w edytorze. Automatyczny zapis odzyskanego draftu po odświeżeniu
+w komentarzu w edytorze. Gdy zaczynasz komentarz od `AI:` i jeszcze piszesz,
+trener czeka 3,5 s od ostatniej zmiany prośby bez końcowej interpunkcji.
+Znak zapytania skraca ten czas do 1,2 s. Usunięcie pytania przed wysłaniem
+anuluje oczekiwanie. Automatyczny zapis odzyskanego draftu po odświeżeniu
 lub ponownym połączeniu nie wysyła prośby do trenera. Zwykła edycja, Run/Test
 i zegar działają lokalnie. IDE wysyła ograniczony kontekst projektu. Przy
 wznowieniu Codex wykorzystuje historię wątku, a PairCoach przekazuje zmiany

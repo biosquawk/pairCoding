@@ -208,7 +208,7 @@ export class CoachAdapter {
       else this.abort();
     }
     if (!request) {
-      if (previous !== undefined) this.editorRequest = undefined;
+      if (previous !== undefined) this.clearDeferredEditorRequest();
       return ordinarySave;
     }
 
@@ -280,17 +280,34 @@ export class CoachAdapter {
     if ((reason === 'EDIT' || !this.editorRequest) && this.editTimer) { clearTimeout(this.editTimer); this.editTimer = null; }
     if (!this.options.workspace.settings.aiConsent) { this.abort(); this.setStatus('OFF'); return; }
     if (!this.providerReadyForTrigger(explicit, explicitChat ? message : undefined)) return;
-    const enqueue = () => {
-      if (reason === 'EDIT') this.editTimer = null;
-      // Keep explicit authorization while edits arrive during its active provider
-      // call. The stale call will finish before this queued CHAT rereads context.
-      const activeChat = this.activeRequest?.reason === 'CHAT' ? this.activeRequest : null;
-      if (reason === 'CHAT' || (this.pending?.reason !== 'CHAT' && !activeChat))
-        this.pending = activeChat ?? { reason, message };
-      void this.pump();
-    };
-    if (reason === 'EDIT') this.editTimer = setTimeout(enqueue, explicitEditor ? this.options.editorRequestDebounceMs ?? 350 : 350);
-    else enqueue();
+    if (reason !== 'EDIT') return this.enqueueRequest({ reason, message });
+    const delay = this.editorDelay();
+    this.editTimer = setTimeout(() => {
+      this.editTimer = null;
+      // The question itself is already queued. Never leave a second, generic
+      // EDIT behind it when the question is removed or another turn is busy.
+      if (this.explicitOnly) {
+        if (this.editorRequest) void this.pump();
+      } else this.enqueueRequest({ reason, message });
+    }, delay);
+  }
+
+  private editorDelay(): number {
+    const request = this.editorRequest;
+    if (!request) return 350;
+    const delay = this.options.editorRequestDebounceMs ?? 350;
+    // A brief pause after "AI: how" is usually mid-sentence. A finished
+    // question keeps the normal delay. Unpunctuated prompts still get a turn.
+    if (/^ai\s*:/iu.test(request.text) && !/[.!?…»”"']$/u.test(request.text))
+      return Math.max(3500, delay);
+    return delay;
+  }
+
+  private enqueueRequest(request: Pending): void {
+    const activeChat = this.activeRequest?.reason === 'CHAT' ? this.activeRequest : null;
+    if (request.reason === 'CHAT' || (this.pending?.reason !== 'CHAT' && !activeChat))
+      this.pending = activeChat ?? request;
+    void this.pump();
   }
 
   /** K calls with a real, completed Run, not arbitrary model claims. */

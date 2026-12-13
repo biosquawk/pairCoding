@@ -65,6 +65,69 @@ function fixture(t: { after(fn: () => void): void }, provider: CoachProvider, fi
   return { root: task, workspace, session, gate, adapter, events, proposals, controls, studentWrite };
 }
 
+for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' never turns a deleted question into paid passive analysis', async t => {
+  const calls:string[] = [];
+  const f = fixture(t, {name:'revoked prompt',mode,async decide(ctx) {
+    calls.push(ctx.trigger?.reason ?? 'unknown');
+    return {kind:'SILENT',reason:'No request left.'};
+  }});
+  f.session.noteCommittedEditorPath('main.py');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const before = f.workspace.getDocument('main.py').content;
+  const question = before + '# AI: How does this work?';
+  f.adapter.savedEdit(f.studentWrite(question),before,'TYPING');
+  t.mock.timers.tick(250);
+  f.adapter.savedEdit(f.studentWrite(before),question,'TYPING');
+  t.mock.timers.tick(5000);
+  assert.deepEqual(calls, []);
+  assert.equal(f.session.state.aiStatus, 'READY');
+});
+
+test('brief thinking pauses in an AI comment send only the final question, even before ordinary saves', async t => {
+  const calls: string[] = [];
+  const f = fixture(t, {name:'draft question',mode:'CODEX',async decide(ctx) {
+    calls.push(ctx.editorRequest!.text);
+    return {kind:'REPLY',text:'Compare the current index.'};
+  }});
+  f.session.noteCommittedEditorPath('main.py');
+  t.mock.timers.enable({apis:['setTimeout']});
+  let before = f.workspace.getDocument('main.py').content;
+  const type = (suffix: string) => {
+    const text = before + suffix;
+    f.adapter.savedEdit(f.studentWrite(text),before,'TYPING');
+    before = text;
+  };
+  for (const fragment of ['# AI: j','ak',' sprawdzić',' czy ten']) {
+    type(fragment);
+    t.mock.timers.tick(1500);
+    assert.deepEqual(calls, [], fragment);
+  }
+  type(' indeks jest poprawny?');
+  t.mock.timers.tick(300);
+  type('\nindex = 1\n');
+  t.mock.timers.tick(50);
+  assert.deepEqual(calls, ['AI: jak sprawdzić czy ten indeks jest poprawny?']);
+  await Promise.resolve();
+  t.mock.timers.tick(5000);
+  assert.equal(calls.length, 1);
+});
+
+test('a short editor prompt without punctuation still reaches the coach once after the longer pause', async t => {
+  const calls: string[] = [];
+  const f = fixture(t, {name:'short question',mode:'CODEX',async decide(ctx) {
+    calls.push(ctx.editorRequest!.text);
+    return {kind:'REPLY',text:'Check the test.'};
+  }});
+  f.session.noteCommittedEditorPath('main.py');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const before = f.workspace.getDocument('main.py').content;
+  f.adapter.savedEdit(f.studentWrite(before+'# AI: pomóż'),before,'TYPING');
+  t.mock.timers.tick(1500);
+  assert.equal(calls.length,0);
+  t.mock.timers.tick(2500);
+  assert.deepEqual(calls, ['AI: pomóż']);
+});
+
 test('ordinary saves move a pending editor comment without extending its debounce', async t => {
   const calls: Readonly<CoachContext>[] = [];
   const f = fixture(t, { name: 'editor debounce fixture', mode: 'CODEX', async decide(context) {
