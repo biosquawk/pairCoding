@@ -4,6 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as tick} from 'node:timers/promises';
 import {LiveBackend} from '../../src/services/LiveBackend';
+import {LanguageClientV2} from '../../src/services/LanguageClientV2';
+import {authority,hash,diagnostics} from '../client-v2/fixtures';
 import {MonacoLspBridge,toModelUri} from '../../src/services/monacoLspBridge';
 import {URI} from 'monaco-editor/esm/vs/base/common/uri.js';
 import {harness,Model} from '../../tests/editor-language/harness';
@@ -183,4 +185,35 @@ test('neutral snapshot still projects timer/chat/runtime readiness and run while
  assert.equal(state.chatEntries[0].message,'Still here.');assert.equal(state.capabilities.canRunTests,false);
  assert.equal(state.activeRun?.runId,'run1');assert.equal(f.calls[0].signal.aborted,false);assert.equal(f.calls.length,1);
  f.resolve();await pending;assert.equal(f.shown(),1);
+});
+
+test('retired language client clears stale UI without dispatching or accepting any remote work',()=>{
+ const state=authority(), {stamp,content}=state;
+ let connectionGeneration=stamp.connectionGeneration;
+ const reasons:string[]=[],cleared:string[]=[];
+ const client=new LanguageClientV2({
+   identity:()=>({sessionId:stamp.sessionId,clientId:'c1',connectionGeneration}),
+   current:()=>state,contentSha256:hash,invalidate:reason=>reasons.push(reason),
+   messageId:()=>assert.fail('remote request ID'),send:()=>assert.fail('remote frame'),
+   verifyDiagnostics:()=>assert.fail('unsolicited diagnostics'),
+ });
+ client.subscribe(event=>{
+   assert.equal(event.type,'clear');
+   cleared.push(event.reason);
+ });
+ assert.equal(client.open({stamp,content,reason:'OPEN'}),false);
+ assert.equal(client.change({stamp,content:content+'x',reason:'TYPING'}),false);
+ assert.equal(client.change({stamp,content,reason:'TYPING'}),false);
+ assert.equal(client.complete({stamp,requestId:'req1',position:{line:1,column:6},trigger:'.'}),false);
+ const envelope={protocolVersion:'3.0',sessionId:stamp.sessionId,messageId:'resp1',seq:1};
+ assert.equal(client.receive({...envelope,type:'COMPLETE_RESULT',payload:{requestId:'req1',stamp,items:[],isIncomplete:false}}),false);
+ assert.equal(client.receive({...envelope,seq:2,messageId:'resp2',type:'DIAGNOSTICS',payload:diagnostics()}),false);
+ client.cancel();
+ connectionGeneration='conn2';
+ assert.equal(client.receive(null),false);
+ assert.equal(client.open({stamp,content,reason:'OPEN'}),false);
+ assert.equal(client.close(stamp),false);
+ client.dispose();
+ assert.deepEqual(reasons,['CONNECTION_CHANGED','MODEL_CHANGED','MODEL_CHANGED','CONNECTION_CHANGED','MODEL_CLOSED','DISPOSED']);
+ assert.deepEqual(cleared,reasons);
 });
