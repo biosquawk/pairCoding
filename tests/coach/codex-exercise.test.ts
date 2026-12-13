@@ -166,6 +166,32 @@ test('distinct chat questions reuse identical numbered source only for the same 
   assert.equal(third.input.activeFileLinesUnchanged, undefined);
 });
 
+test('a hint between chat requests keeps the known numbered source until the file changes', () => {
+  const path = 'main.py';
+  const content = 'current_value = 1\n'.repeat(1600);
+  const chat: CoachContext = { ...context, documents: [{ path, content, version: 3 }],
+    trigger: { reason: 'CHAT', messageId: 'question' },
+    messages: [{ messageId: 'question', text: 'Explain this file.', author: 'STUDENT', createdAt: '2026-01-01T10:00:00Z' }] };
+  const editorRequest = { intent: 'HINT' as const, path, documentVersion: 3, line: 1, text: 'What does this line do?' };
+  const editorTurn: CoachContext = { ...chat, trigger: { reason: 'EDITOR_REQUEST', messageId: null }, editorRequest };
+  const first = exerciseTurn(chat);
+  assert.ok(Buffer.byteLength(JSON.stringify(first.input.activeFileLines)) > 30_000);
+
+  const hint = exerciseTurn(editorTurn, first.state);
+  assert.equal(hint.input.activeFileLines, undefined);
+  const resumedChat = exerciseTurn(chat, hint.state);
+  assert.equal(resumedChat.input.activeFileLines, undefined);
+  assert.equal(resumedChat.input.activeFileLinesUnchanged, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(resumedChat.input)) < 1024);
+
+  const updated = { path, content: content + '# End of source\n', version: 4 };
+  const editDuringHint = exerciseTurn({ ...editorTurn, documents: [updated],
+    editorRequest: { ...editorRequest, documentVersion: 4 } }, first.state);
+  const afterEdit = exerciseTurn({ ...chat, documents: [updated] }, editDuringHint.state);
+  assert.ok(afterEdit.input.activeFileLines?.length);
+  assert.equal(afterEdit.input.activeFileLinesUnchanged, undefined);
+});
+
 test('history follow-up reuses the current source on resume and retains both versions on a fresh thread', () => {
   const path = 'main.py';
   const content = 'current_value = 1\n'.repeat(1600);

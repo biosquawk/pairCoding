@@ -188,8 +188,8 @@ function activeSourceView(context: Readonly<CoachContext>, active?: Document, pr
     (context.trigger?.reason === 'CHAT' && !active.readOnly && isCoachWriteAllowed(active.path, context));
   if (!showLineNumbers) return undefined;
   const { lines, complete } = numberedLines(active.content, context.editorRequest?.line ?? context.view?.cursor?.line ?? 1);
-  const fingerprint = createHash('sha256').update(JSON.stringify([active.path, lines])).digest('hex');
-  // An unchanged excerpt is reusable only when the thread also has this exact full source.
+  // An excerpt only matches the original full source, including edits outside its visible lines.
+  const fingerprint = createHash('sha256').update(JSON.stringify([active.path, lines])).update('\0').update(active.content).digest('hex');
   const unchanged = fingerprint === previous?.numberedSourceFingerprint && previous.sent.get(active.path)?.content === active.content;
   return { lines: unchanged ? undefined : lines, complete, fingerprint, unchanged: unchanged || undefined };
 }
@@ -363,7 +363,8 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   };
   const state = { observed, ...lastRun.state, projectFingerprint: memory.fingerprint, sprintFingerprint: sprint.fingerprint,
     snapshotFingerprint: snapshots.fingerprint, inventoryFingerprint,
-    numberedSourceFingerprint: numbered?.fingerprint, contextScopeFingerprint: context.contextScopeFingerprint };
+    numberedSourceFingerprint: numbered?.fingerprint ?? previous?.numberedSourceFingerprint,
+    contextScopeFingerprint: context.contextScopeFingerprint };
   if (previous) {
     addChangedObservedDocuments(targets, observed, previous);
     const sent = new Map(previous.sent);

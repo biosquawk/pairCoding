@@ -215,6 +215,12 @@ test('a saved exercise resumes without resending project memory, numbered source
   assert.match(project.snapshot().exerciseThread?.checkpoint.numberedSourceFingerprint ?? '', /^[a-f0-9]{64}$/);
   assert.match(project.snapshot().exerciseThread?.checkpoint.snapshotFingerprint ?? '', /^[a-f0-9]{64}$/);
   assert.match(project.snapshot().exerciseThread?.checkpoint.inventoryFingerprint ?? '', /^[a-f0-9]{64}$/);
+  await ask({ trigger: { reason: 'EDITOR_REQUEST', messageId: null },
+    editorRequest: { intent: 'HINT', path: 'main.py', documentVersion: 2, line: 2, text: 'Why does this subtract?' } });
+  const hint = await f.read();
+  assert.ok(hint.argv.includes('resume'));
+  assert.equal(Object.hasOwn(JSON.parse(hint.input), 'activeFileLines'), false);
+
   const file = project.projectFile;
   project.close();
   project = DurableProjectStore.open(file);
