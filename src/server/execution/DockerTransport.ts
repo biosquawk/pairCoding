@@ -41,31 +41,33 @@ export class DockerCliTransport implements DockerTransport {
         },stdio:['ignore','pipe','pipe'],windowsHide:true
       });
       const stdout:Buffer[]=[],stderr:Buffer[]=[];
-      let size=0,failure:Error|null=null;
-      const fail=(e:Error)=>{
-        if(!failure){
-          failure=e;
-          child.kill('SIGKILL');
-        }
+      let size=0,settled=false;
+      const fail=(error:Error)=>{
+        if(settled)return;
+        settled=true;
+        clearTimeout(timer);
+        // A descendant can retain a pipe after the CLI has exited. The deadline must
+        // still release the caller so it can reconcile the container by inspection.
+        child.stdout.destroy();
+        child.stderr.destroy();
+        reject(error);
+        child.kill('SIGKILL');
       };
       const timer=setTimeout(()=>fail(new Error('Docker CLI timeout; operation outcome UNKNOWN, reconcile by inspect')),timeout);
-      child.stdout.on('data',(b:Buffer)=>{
-        size+=b.length;
+      const collect=(target:Buffer[])=>(chunk:Buffer)=>{
+        if(settled)return;
+        size+=chunk.length;
         if(size>max)fail(new Error('Docker CLI output limit; operation outcome UNKNOWN'));
-        else stdout.push(b);
-      });
-      child.stderr.on('data',(b:Buffer)=>{
-        size+=b.length;
-        if(size>max)fail(new Error('Docker CLI output limit; operation outcome UNKNOWN'));
-        else stderr.push(b);
-      });
-      child.on('error',e=>{
-        failure=e;
-      });
+        else target.push(chunk);
+      };
+      child.stdout.on('error',fail).on('data',collect(stdout));
+      child.stderr.on('error',fail).on('data',collect(stderr));
+      child.on('error',fail);
       child.on('close',code=>{
+        if(settled)return;
+        settled=true;
         clearTimeout(timer);
-        if(failure)reject(failure);
-        else resolve({
+        resolve({
           exitCode:code??-1,stdout:Buffer.concat(stdout).toString('utf8'),stderr:Buffer.concat(stderr).toString('utf8')
         });
       });

@@ -2,6 +2,12 @@ import {
   test
 } from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
+import { PassThrough } from 'node:stream';
+import { tmpdir } from 'node:os';
+import { createRuntimeDockerTransport } from '../../src/server/runtime-coordinator/RuntimeDockerTransport';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
@@ -132,6 +138,62 @@ test('UNIT CLI transport uses explicit env (no inherited secret), shell:false ar
     await f.cleanup();
   }
 });
+test('CLI deadline and combined output limit release both pipes without waiting for close', async t => {
+  const config = await fs.mkdtemp(path.join(tmpdir(), 'cli-pipes-'));
+  t.after(() => fs.rm(config, { recursive: true, force: true }));
+  const cli = new DockerCliTransport(process.execPath, { DOCKER_CONFIG: config });
+  const streams = () => Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(), stderr: new PassThrough(), kill: t.mock.fn(() => false),
+  });
+  let child = streams();
+  t.mock.method(childProcess, 'spawn', () => {
+    // The parent has exited but another process still holds a copy of the output pipes.
+    const handle = child;
+    queueMicrotask(() => {
+      handle.stdout.write('abc');
+      handle.stderr.write('de');
+      handle.emit('exit', 0);
+    });
+    return handle;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  for (const [maxBytes, reason] of [[4, /output limit.*UNKNOWN/], [5, /timeout.*UNKNOWN/]] as const) {
+    child = streams();
+    const watchdog = setTimeout(() => child.emit('close', 0), 1000);
+    try {
+      await assert.rejects(cli.run(['info'], { timeoutMs: 25, maxBytes }), reason);
+      assert.equal(child.kill.mock.callCount(), 1);
+      assert.equal(child.stdout.destroyed, true);
+      assert.equal(child.stderr.destroyed, true);
+      child.emit('close', 0);
+    } finally { clearTimeout(watchdog); }
+  }
+});
+
+test('runtime Docker client uses the dedicated local endpoint and preserves unexpected configuration', async t => {
+  const stateDirectory = await fs.mkdtemp(path.join(tmpdir(), 'cli-env-'));
+  t.after(() => fs.rm(stateDirectory, { recursive: true, force: true }));
+  const create = (executable?: string) => createRuntimeDockerTransport({ stateDirectory, executable });
+  for (const executable of ['relative', process.execPath + '\n']) assert.throws(() => create(executable), /absolute/);
+  const unavailable = /Configured local Docker/;
+  await assert.rejects(create(stateDirectory).run(['info']), unavailable);
+  await assert.rejects(create(path.join(stateDirectory, 'missing')).run(['info']), unavailable);
+  const cli = create(process.execPath);
+  const output = await cli.run(['-e', 'console.log(JSON.stringify(process.env));console.error("err");process.exitCode=2']);
+  assert.equal(output.exitCode, 2);
+  assert.equal(output.stderr.trim(), 'err');
+  const env = JSON.parse(output.stdout);
+  assert.equal(env.DOCKER_CONFIG, path.join(stateDirectory, 'docker-config'));
+  assert.equal(env.DOCKER_HOST, process.platform === 'win32' ? 'npipe:////./pipe/docker_engine' : 'unix:///var/run/docker.sock');
+  assert.equal(env.HOME, undefined);
+  const unexpected = path.join(env.DOCKER_CONFIG, 'config.json');
+  await fs.writeFile(unexpected, 'preserved');
+  await assert.rejects(cli.run(['info']), unavailable);
+  assert.throws(() => create(), /credential-free/);
+  assert.equal(await fs.readFile(unexpected, 'utf8'), 'preserved');
+});
+
 test('UNIT readiness: missing approved cache requires explicit prepare, no image pull or create',async()=>{
   const f=await fixture();
   try{
