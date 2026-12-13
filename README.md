@@ -135,8 +135,9 @@ takiej jak `"How does this work?"` lub `"Delete class"` nie uruchamia trenera.
 W starszych ćwiczeniach można nadal ręcznie wpisać w tekście bezpośrednią
 prośbę o pomoc, np. `"Proszę o wskazówkę"`. Zmianę kodu zleć w komentarzu
 lub na czacie. Wklejone literały tekstowe pozostają danymi. Gdy wklejasz
-kilka linii kodu razem z pytaniem, oznacz prośbę komentarzem
-`// AI: ...` lub `# AI: ...`. Zwykła edycja, Run/Test
+kod razem z pytaniem, nawet w jednym wierszu, oznacz prośbę komentarzem
+`// AI: ...` lub `# AI: ...`. Samo pytanie wklejone do komentarza
+przy istniejącym kodzie działa też bez tego oznaczenia. Zwykła edycja, Run/Test
 i zegar działają lokalnie. IDE wysyła ograniczony kontekst projektu. Przy
 wznowieniu Codex wykorzystuje historię wątku, a PairCoach przekazuje zmiany
 kontekstu. Zmiana modelu lub 10 minut od ostatniego zmierzonego wywołania

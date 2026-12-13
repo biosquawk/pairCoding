@@ -92,6 +92,18 @@ test('a pasted literal is data, a pasted question in a comment is still a reques
   assert.equal(request('x = 0\n','x = 0\n# How does this work?\n',undefined,true,true),'How does this work?');
 });
 
+test('a pasted line of code with an example prompt needs an AI marker, standalone comments still work', () => {
+  const paste = (before:string, after:string, python=false) => request(before,after,undefined,python,true);
+  assert.equal(paste('', 'int count = 0; // TODO: add a test'), undefined);
+  assert.equal(paste('', '/* How does this work? */ int count = 0;'), undefined);
+  assert.equal(paste('', 'count = 0 # Why is this value negative?', true), undefined);
+  assert.equal(paste('', 'int count = 0; // AI: Why is this value negative?'), 'AI: Why is this value negative?');
+  assert.equal(paste('int count = 0;', 'int count = 0; // How does this work?'), 'How does this work?');
+  assert.equal(paste('count = 0 # ', 'count = 0 # How does this work?', true), 'How does this work?');
+  assert.equal(paste('', '/* How does this work? */'), 'How does this work?');
+  assert.equal(paste('', 'String input = "// AI: How does this work?";'), undefined);
+});
+
 test('only a quoted value is treated as literal after a bare comment command', () => {
   for (const request of [
     'Dodaj komentarz: wyjaśnij działanie tej metody.',

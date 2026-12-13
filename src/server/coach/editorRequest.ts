@@ -146,15 +146,22 @@ function changedLines(before: string, after: string) {
     beforeEnd--;
     afterEnd--;
   }
-  return {first, afterEnd, afterLines};
+  return {first, beforeEnd, afterEnd, beforeLines, afterLines};
 }
 
-// Pasted code may contain example questions and instructions from a previous exercise.
+function codeOutsideComments(lines: string[], python: boolean) {
+  // Use the same scanner as the request classifier so quotes containing // or # remain data.
+  return lines.join('\n').replace(python ? pythonTokens : sourceTokens, token =>
+    token.startsWith('//') || token.startsWith('/*') || token.startsWith('#') ? '' : token).trim();
+}
+
+// Pasting an instruction into an existing comment is deliberate. When the paste
+// also introduces code, even on a single line, require an explicit AI marker.
 function pasteScope(before: string, after: string, python: boolean): RequestScope {
-  const {first, afterEnd, afterLines} = changedLines(before, after);
-  const lines = afterLines.slice(first,afterEnd).filter(line => line.trim());
-  const comment = python ? /^\s*#/ : /^\s*(?:\/\/|\/\*|\*)/;
-  return lines.length > 1 && lines.some(line => !comment.test(line)) ? 'MARKED_COMMENT' : 'COMMENT';
+  const {first, beforeEnd, afterEnd, beforeLines, afterLines} = changedLines(before, after);
+  const code = codeOutsideComments(afterLines.slice(first, afterEnd), python);
+  if (!code || code === codeOutsideComments(beforeLines.slice(first, beforeEnd), python)) return 'COMMENT';
+  return 'MARKED_COMMENT';
 }
 
 export function committedEditorRequest(before: string, after: string, previous: string | undefined,

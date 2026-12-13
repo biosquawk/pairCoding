@@ -124,6 +124,8 @@ for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' pasted program exa
     t.mock.timers.tick(5000);
   };
   paste('label = "How does this work?"\n');
+  paste('idx = 0  # TODO: add a test\n');
+  paste('total = 1  # Why does this fail?\n');
   paste('def prompt():\n    # TODO: add a comment above this method\n    return "Could you explain why it fails?"\n');
   assert.deepEqual(calls, []);
   paste('# AI: Why is this index negative?\nprint("How does this change the sign?")\n');
