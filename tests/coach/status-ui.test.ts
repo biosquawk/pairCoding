@@ -172,6 +172,23 @@ test('the offline meter distinguishes the last received total from live usage', 
   assert.doesNotMatch(offline, /In progress/);
 });
 
+test('the session meter does not attach a different session’s pending report to the current call', () => {
+  const startedAt = '2026-12-01T10:00:00Z';
+  const session: TokenUsageTotals = { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0,
+    outputTokens: 0, calls: 1, pending: 1, unmeasured: 0 };
+  const current: TokenUsageCall = { callId: 'editor', reason: 'EDITOR', provider: 'CODEX', model: 'gpt-6-luna',
+    startedAt, status: 'PENDING', counts: null };
+  const report: TokenUsageCall = { ...current, callId: 'old-report', reason: 'REPORT_RETRY' };
+  const html = renderToStaticMarkup(createElement(TokenUsageMeter, {
+    locale: 'en', exerciseOpen: true, offline: false,
+    usage: { measurementId: 'measurement', revision: 3, startedAt, storageError: false,
+      session, project: { ...session, calls: 2, pending: 2 }, recent: [report, current] },
+  }));
+  const [button, details] = html.split('</button>');
+  assert.match(button, /aria-label="[^"]*, In progress"/);
+  assert.match(details, /Report retry/);
+});
+
 test('the meter labels credits as incomplete when storage failed and shows pending usage without a recent call', () => {
   const totals: TokenUsageTotals = { totalTokens: 110, inputTokens: 100, cachedInputTokens: 60,
     outputTokens: 10, calls: 2, pending: 1, unmeasured: 0, estimatedCredits: 1.25, missingCreditCalls: 0 };

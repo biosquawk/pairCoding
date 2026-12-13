@@ -66,7 +66,9 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, locale, pr
     return show(fresh) + ' ' + t('świeże + wyjście', {}, locale) + ' · ' + show(cached) + ' ' + text('cache', 'cached');
   };
   const callLabel = (reason: TokenUsageReason) => text(...reasons[reason]);
-  const inFlight = offline ? undefined : usage?.recent.find(call=>call.status === 'PENDING');
+  // The recent calls are project-wide. A reason is attributable only when every pending call belongs to this session.
+  const inFlight = !offline && usage?.project.pending === pending
+    ? usage.recent.find(call => call.status === 'PENDING') : undefined;
   const inProgress = text('W toku', 'In progress') + (inFlight ? ' · ' + callLabel(inFlight.reason) : '');
   const lastReading = offline && !!usage;
   const status = lastReading ? text('Ostatni odczyt', 'Last reading') : pending > 0 ? inProgress : '';
