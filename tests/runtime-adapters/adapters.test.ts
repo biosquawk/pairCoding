@@ -127,6 +127,15 @@ test('image dispatcher independent guard rejects injected commands/data mismatch
 test('explicit prepare requires all pins, safe inventories/hash, no arbitrary Docker/env/commands',()=>{
  const files=[{path:'main.js',sha256:H}],req={schemaVersion:1,workingDirectory:'.',installationId:'fixture',family:'node',key:'node',imageTag:'paircoach/runtime-node:fixture',baseImage:'fixture/base@'+I,nodeImage:'fixture/node@'+I,tools:{root:'/fixture/tools',files:[{path:'node_modules/fast-xml-parser/package.json',sha256:H}]},project:{root:'/fixture/project',files},expectedTools:[{name:'node',version:'fixture'}],dependencySha256:dependencyHash(files),outputRoot:'/fixture/output'};
  assert.equal(validatePrepareRequest(req).key,'node');
+ for (const change of [
+   (r:any)=>r.installationId=[r.installationId],(r:any)=>r.imageTag=[r.imageTag],(r:any)=>r.key=[r.key],
+   (r:any)=>r.expectedTools[0].version=['fixture'],(r:any)=>r.tools.files[0].sha256=[H],
+   (r:any)=>r.expectedTools=[null],(r:any)=>r.tools.files=[null],(r:any)=>r.outputRoot=null,
+   (r:any)=>r.tools.root=null,(r:any)=>r.project.files[0].path='.paircoding/private',
+ ]) {
+   const copy=structuredClone(req); change(copy);
+   assert.throws(()=>validatePrepareRequest(copy),/NOTREADY/);
+ }
  for(const mutate of [(r:any)=>r.baseImage='node:latest',(r:any)=>r.env={TOKEN:'x'},(r:any)=>r.tools.files[0].path='../escape',(r:any)=>r.project.files[0].path='.env',(r:any)=>r.expectedTools=[],(r:any)=>r.dependencySha256='b'.repeat(64)]) {const r=structuredClone(req);mutate(r);assert.throws(()=>validatePrepareRequest(r));}
 });
 

@@ -43,7 +43,7 @@ test('single producer identity reads installed dispatcher bytes, validates produ
 });
 test('UNIT fake Docker producer preserves actual engine/manifest/tools/cache evidence and refuses absent/switched/mismatched engines',()=>{
  const r=spawnSync(process.execPath,['tests/runtime-adapters/prepare-engine-counter.mjs',path.resolve('scripts/runtime-prepare.mjs')],{encoding:'utf8',env:{...process.env},maxBuffer:1024*1024});
- assert.equal(r.status,0,r.stdout+r.stderr);const result=JSON.parse(r.stdout);assert.equal(result.success,1);assert.equal(result.negatives,5);assert.equal(result.scope,'UNIT_FAKE_DOCKER_NOT_RUNTIME_PROOF');
+ assert.equal(r.status,0,r.stdout+r.stderr);const result=JSON.parse(r.stdout);assert.equal(result.success,1);assert.equal(result.negatives,8);assert.equal(result.scope,'UNIT_FAKE_DOCKER_NOT_RUNTIME_PROOF');
 });
 
 test('UNIT exact operator PREPARE_ONLY executes nine injected preparation jobs without retired language images or offline execution',()=>{

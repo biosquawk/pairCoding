@@ -76,8 +76,11 @@ export function dockerModel(actualEngine=engine) {
     const imageId=args[script-2],installation=args[args.indexOf('--label')+1].split('=')[1];assert.ok(images.has(imageId));
     const state={Id:hash(name),Config:{Image:imageId,Labels:{'paircoach.installation':installation,'paircoach.role':'prepare'}},State:{Running:false,ExitCode:0}};containers.set(name,state);return ok(state.Id);
    }
-   if(args[0]==='start'||args[0]==='logs')return ok('UNIT');
-   if(args[0]==='inspect'){const c=containers.get(args[1]);assert.ok(c,'UNIT known created container');return ok([c]);}
+   if(['start','logs','inspect'].includes(args[0])){
+    const c=[...containers.values()].find(c=>c.Id===args.at(-1));
+    assert.ok(c,'UNIT exact created container ID');
+    return args[0]==='inspect'?ok([c]):ok('UNIT');
+   }
    if(args[0]==='rm'){const entry=[...containers].find(([,c])=>c.Id===args[1]);assert.ok(entry);containers.delete(entry[0]);return ok(args[1]);}
    throw new Error('Unexpected UNIT operation '+JSON.stringify(args));
   },
