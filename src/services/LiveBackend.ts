@@ -30,6 +30,9 @@ const localizedCoachOutput: ReadonlySet<ServerMessage['type']> = new Set([
 ]);
 const transientCoachErrors = new Set<string>([...coachFailureCodes, 'COACH_ANALYSIS_TIMEOUT']);
 const durableProjectOpenTimeoutMs = 20_000;
+// Authenticated reads that return measured execution readiness can spend up to
+// 120s each on execution, Main and Tests, plus the normal HTTP response margin.
+const measuredProjectReadTimeoutMs = 3 * 120_000 + 5_000;
 const reconnectDelays = [500, 1000, 2000];
 const localReconnectDelays = [...reconnectDelays, 4000, 8000];
 
@@ -297,10 +300,8 @@ export class LiveBackend {
       // Same semantic authority as the POST lifecycle, with the original hard guards.
       const current=()=>this.servicePreparationAuthorityMatches(authority);
       // Only a confirmed original PREPARED reaches this refresh. Bootstrap/HELLO stay cheap;
-      // PREPARED itself is not runtime readiness. The measured endpoint can spend the schema
-      // maximum 120s in EACH of three sequential phases (execution, Main probe, Tests probe).
-      // Allow those phases plus a 5s response margin, only for this authenticated read.
-      const value=await this.http<import('../shared/runtime-v2').ProjectV2>('/api/project?readiness=actual','GET',undefined,true,undefined,3*120000+5000);
+      // PREPARED itself is not runtime readiness.
+      const value=await this.http<import('../shared/runtime-v2').ProjectV2>('/api/project?readiness=actual','GET',undefined,true,undefined,measuredProjectReadTimeoutMs);
       if(!current()||!validateV2WireShape('Project',value)||
         value.projectId!==authority.projectId||value.sessionId!==authority.sessionId||value.workspaceVersion!==authority.workspaceVersion||
         value.capabilities.execution.runtime.configurationGeneration!==authority.configurationGeneration||
@@ -2421,7 +2422,8 @@ export class LiveBackend {
           project.projectId !== retained.projectId || this.clientId !== metadata.clientId)
         throw new Error('Brak oryginalnego żądania w bieżącym autoryzowanym zakresie. Blokada zachowana.');
       const mutation=structuredClone(retained), current=this.runtimeReadbackGuard(project,session,signal);
-      const value=await this.http<unknown>('/api/runtime/mutation/reconcile','POST',{mutation},true,signal);
+      // This read also returns a freshly measured current project. Never replay the original Run or Save.
+      const value=await this.http<unknown>('/api/runtime/mutation/reconcile','POST',{mutation},true,signal,measuredProjectReadTimeoutMs);
       if(!current()||!validateMutationOutcomeV2(value)||!sameJSON(value.mutation,mutation)||value.state==='UNKNOWN'||
         value.current.project.projectId!==project.projectId||value.current.project.sessionId!==session.sessionId)
         throw new Error('Odczyt nie rozstrzygnął dokładnego żądania w aktualnej sesji. Blokada zachowana.');

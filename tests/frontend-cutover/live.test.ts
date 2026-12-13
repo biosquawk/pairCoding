@@ -13,9 +13,13 @@ export async function fixture(t:any,command?:(path:string,body:any)=>unknown|Pro
   const socket:any={readyState:1,onopen:null,onmessage:null,onclose:null,onerror:null,send(raw:string){sent.push(JSON.parse(raw));},close(){this.readyState=3;}};
   const live=new LiveBackend({token:'authenticated',clientId:'c1',socket:()=>socket,fetch:(async(input,options)=>{
     const url=new URL(String(input)),body=options?.body?JSON.parse(String(options.body)):null;
-    http.push({path:url.pathname,body,headers:options?.headers});
+    http.push({path:url.pathname,body,headers:options?.headers,signal:options?.signal});
     if(url.pathname==='/api/durable-project')return Response.json({durableProject:null,locale:'pl',projectError:null});
-    if(body && command && url.pathname!=='/api/project/open') return Response.json(await command(url.pathname,body));
+    if(body && command && url.pathname!=='/api/project/open') {
+      const result=await command(url.pathname,body);
+      options?.signal?.throwIfAborted();
+      return Response.json(result);
+    }
     return Response.json(url.pathname==='/api/project'?b.project:url.pathname==='/api/session'?b.session:url.pathname==='/api/snapshots'?[]:doc(url.searchParams.get('path')??'main.txt'));
   }) as typeof fetch});t.after(()=>live.close());
   const receive=(type:string,payload:any,overrides:any={})=>live.receive({protocolVersion:'3.0',messageId:`s${seq+1}`,sessionId:'s1',seq:++seq,type,payload,...overrides} as any);
@@ -175,6 +179,26 @@ test('strict reconcile uses exact retained authenticated full request and separa
   assert.equal(await f.live.reconcileRuntimeMutation(),true);assert.equal(f.live.getState().runtime?.reconciliationRequired,false);assert.equal(f.live.getState().runtime?.run?.runId,'run1');
   const request=f.http.filter(v=>v.path==='/api/runtime/mutation/reconcile').at(-1);assert.equal(request.headers.Authorization,'Bearer authenticated');assert.deepEqual(request.body.mutation.request,original);
   assert.equal(f.http.filter(v=>v.path==='/api/run').length,1,'read never resends a mutation');
+});
+for(const delayed of [7_000,365_001])test('Run readback bounds the current readiness measurement at '+delayed+' ms',async t=>{
+  let release!:()=>void;
+  const pending=new Promise<void>(resolve=>{release=resolve;});
+  const f=await fixture(t,async(path,body)=>{
+    if(path==='/api/run')throw new Error('lost reply');
+    await pending;
+    return {mutation:body.mutation,state:'COMMITTED',result:run(),current:{project:f.b.project,run:run()}};
+  });
+  await f.live.run(true);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const check=f.live.reconcileRuntimeMutation();
+  await setImmediate();
+  const read=f.http.find(v=>v.path==='/api/runtime/mutation/reconcile');
+  t.mock.timers.tick(delayed);
+  release();
+  assert.equal(read.signal.aborted,delayed>365_000);
+  assert.equal(await check,delayed<=365_000);
+  assert.equal(f.live.getState().runtime?.reconciliationRequired,delayed>365_000);
+  assert.equal(f.http.filter(v=>v.path==='/api/run').length,1);
 });
 test('a live token update during Run readback does not keep Run and Save blocked',async t=>{
   const usage={measurementId:'measurement',revision:2,startedAt:new Date().toISOString(),storageError:false,
