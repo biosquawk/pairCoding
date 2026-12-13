@@ -123,6 +123,51 @@ test('saving another tab keeps a pending editor question and its original deadli
   assert.equal(calls.length, 1);
 });
 
+test('removing an active editor question keeps a queued question in another tab', async t => {
+  for (const elapsed of [250, 350]) {
+    await t.test(`queued for ${elapsed} ms`, async t => {
+      const calls: { path: string | undefined; signal: AbortSignal }[] = [];
+      let finishFirst!: (decision: CoachDecision) => void;
+      const f = fixture(t, { name: 'queued editor fixture', mode: 'CODEX', decide(context, signal) {
+        calls.push({ path: context.editorRequest?.path, signal });
+        if (calls.length === 1) return new Promise(resolve => { finishFirst = resolve; });
+        return Promise.resolve({ kind: 'REPLY', text: 'The second question still gets an answer.' });
+      } });
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      f.session.noteCommittedEditorPath('main.py');
+      const initial = f.workspace.getDocument('main.py').content;
+      const question = initial + '# AI: Why does the first test fail?\n';
+      f.adapter.savedEdit(f.studentWrite(question), initial);
+      t.mock.timers.tick(350);
+      assert.deepEqual(calls.map(call => call.path), ['main.py']);
+
+      const other = f.workspace.getDocument('tests.py');
+      const saved = f.gate.write({ clientId: 'test-client', sessionId: f.session.state.sessionId, actor: 'STUDENT',
+        controlEpoch: f.session.state.controlEpoch, path: other.path, baseVersion: other.version,
+        content: other.content + '\n# AI: Why does the second test fail?\n' });
+      f.session.noteCommittedEditorPath(saved.path);
+      f.adapter.savedEdit(saved, other.content);
+      t.mock.timers.tick(elapsed);
+      assert.equal(calls.length, 1, 'keep only one provider turn in flight');
+
+      f.session.noteCommittedEditorPath('main.py');
+      f.adapter.savedEdit(f.studentWrite(initial), question);
+      assert.equal(calls[0].signal.aborted, true);
+      finishFirst({ kind: 'REPLY', text: 'Stale answer to the first question.' });
+      if (elapsed < 350) {
+        await delay(5);
+        assert.equal(calls.length, 1, 'keep the original debounce');
+        t.mock.timers.tick(350 - elapsed);
+      }
+
+      const replies = () => f.events.filter(event => event.type === 'CHAT_REPLY').map(event => event.payload.text);
+      await until(() => replies().length > 0);
+      assert.deepEqual(calls.map(call => call.path), ['main.py', 'tests.py']);
+      assert.deepEqual(replies(), ['The second question still gets an answer.']);
+    });
+  }
+});
+
 test('a new editor question in an oversized file gets a local explanation once', async t => {
   let calls = 0;
   const f = fixture(t, { name: 'oversized editor question', mode: 'CODEX', async decide() {

@@ -199,7 +199,10 @@ export class CoachAdapter {
     const previous = pending?.path === path ? pending.text : undefined;
     const request = committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, python);
     if (active?.path === path && !editorRequestMatches(safe, active.text, python).length &&
-        (request || active.intent !== 'EDIT')) this.abort();
+        (request || active.intent !== 'EDIT')) {
+      if (!request && ordinarySave === 'KEEP_DEADLINE') this.cancelAnalysis({ keepEditorDebounce: true });
+      else this.abort();
+    }
     if (!request) {
       if (previous !== undefined) this.editorRequest = undefined;
       return ordinarySave;
@@ -1203,12 +1206,12 @@ export class CoachAdapter {
     this.editorRequest = undefined;
     this.cancelAnalysis();
   }
-  private cancelAnalysis(): void {
+  private cancelAnalysis({ keepEditorDebounce = false } = {}): void {
     this.generation++;
     this.chatAnalysis = null;
     this.pending = null;
     this.activeRequest = null;
-    if (this.editTimer) { clearTimeout(this.editTimer); this.editTimer = null; }
+    if (this.editTimer && !keepEditorDebounce) { clearTimeout(this.editTimer); this.editTimer = null; }
     this.controller?.abort();
     if (this.analysisTimer) { clearTimeout(this.analysisTimer); this.analysisTimer = null; }
     this.releaseOwned();
