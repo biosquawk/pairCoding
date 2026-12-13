@@ -795,6 +795,9 @@ test('a direct comparison with the previous file version needs one model call', 
   for (const [index,text] of [
     'Porównaj aktualną wersję pliku z poprzednią.',
     'Compare the current file with its previous version.',
+    'Porównaj ten plik z poprzednią wersją.',
+    'Please compare it with the previous version.',
+    'Compare this file with its previous version.',
   ].entries()) {
     const messageId = 'comparison-' + index;
     f.adapter.trigger('CHAT',chat(messageId,text));

@@ -251,6 +251,21 @@ test('history follow-up reuses the current source on resume and retains both ver
   assert.doesNotMatch(coachTurnRules(history), /HISTORY_READ|HISTORY_APPLY/);
 });
 
+test('questions about earlier tests and learning goals do not offer a second file history turn', () => {
+  const contract = (text: string) => codexDecisionContract({...context,trigger:{reason:'CHAT',messageId:'q'},
+    messages:[{messageId:'q',author:'STUDENT',text,createdAt:new Date(0).toISOString()}],
+    fileHistory:{path:'main.py',documentVersion:1,undo:1,redo:1}});
+  for (const text of ['Porównaj poprzedni wynik testów z obecnym.', 'What failed in the previous build?',
+    'Compare arrays and lists.', 'Przypomnij poprzedni cel nauki.']) {
+    assert.equal(contract(text).usesFileHistory,false,text);
+    assert.throws(()=>contract(text).parse({kind:'HISTORY_READ', action:'UNDO', steps:1}));
+  }
+  for (const text of ['Show me the previous version.', 'Porównaj poprzedni kod z obecnym wynikiem testu.',
+    'What did this file look like before?', 'Przejrzyj historię zmian.', 'Compare it with the previous version.']) {
+    assert.equal(contract(text).usesFileHistory,true,text);
+  }
+});
+
 test('a history preview sends a lossless short delta when the two file versions mostly match', () => {
   const path = 'main.py';
   const lines = Array.from({length:850},(_,index) => `row_${index} = ${index}`);

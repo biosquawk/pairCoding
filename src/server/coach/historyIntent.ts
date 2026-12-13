@@ -7,8 +7,17 @@ function normalizeHistoryRequest(text: string): string {
 
 export function requestsPreviousVersionComparison(text: string): boolean {
   const request = normalizeHistoryRequest(text);
-  return /^porownaj (?:(?:obecna|aktualna|biezaca) wersje(?: pliku)? )?z poprzednia(?: wersja)?[.!?]*$/u.test(request) ||
-    /^compare (?:(?:the )?current (?:file(?: version)?|version) )?(?:with|to) (?:its |the )?previous version[.!?]*$/u.test(request);
+  return /^porownaj (?:(?:obecna|aktualna|biezaca) wersje(?: pliku)? |(?:ten |aktualny )?plik )?z poprzednia(?: wersja)?[.!?]*$/u.test(request) ||
+    /^compare (?:(?:the )?current (?:file(?: version)?|version) |it |this file )?(?:with|to) (?:its |the )?previous version[.!?]*$/u.test(request);
+}
+
+/** Reading undo history can cost a second turn. A comparison or an earlier
+ * build by itself is not a request for a previous file. */
+export function requestsFileHistory(text: string): boolean {
+  const request = normalizeHistoryRequest(text);
+  if (!/\b(?:history|previous|older|compare|before|histori\w*|poprzedni\w*|wczesniejsz\w*|porownaj)\b/.test(request)) return false;
+  return /\b(?:file|versions?|edits?|changes?|code|undo|redo|plik\w*|wersj\w*|zmian\w*|edycj\w*|kod\w*)\b/.test(request) ||
+    /^(?:(?:show|view)(?: me)?(?: the)? history|(?:pokaz |wyswietl )?historie|history)[.!?]*$/.test(request);
 }
 
 export function requestedHistoryAction(text: string): EditHistoryAction | undefined {

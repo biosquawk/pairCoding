@@ -3,7 +3,7 @@ import { CoachResponseRejected, hasDirectMuteRequest } from './authorization';
 import type { CoachDecision, TextEdit } from '../../shared/protocol';
 import { isCoachWriteAllowed, type CoachContext } from './context';
 import { applyTextEdit, isOrderedRange } from './edits';
-import { requestedHistoryAction } from './historyIntent';
+import { requestedHistoryAction, requestsFileHistory } from './historyIntent';
 
 // One schema for provider constraints AND application-side validation. No coercion.
 type Schema = {
@@ -90,6 +90,20 @@ function linePatch(content: string, patch: LinePatch): TextEdit {
   };
 }
 
+function decisionBranch(kind: string): Schema {
+  return COACH_DECISION_SCHEMA.oneOf!.find(branch => branch.properties?.kind.const === kind)!;
+}
+
+function historyBranches(history: CoachContext['fileHistory'], text: string): Schema[] {
+  if (!history || (!history.undo && !history.redo)) return [];
+  const branches: Schema[] = [];
+  const action = requestedHistoryAction(text);
+  if (action && (action === 'UNDO' ? history.undo : history.redo) > 0)
+    branches.push(object({ kind: { const: 'HISTORY_APPLY' }, action: choices(action) }));
+  if (requestsFileHistory(text)) branches.push(decisionBranch('HISTORY_READ'));
+  return branches;
+}
+
 function codexDecisionBranches(context: Readonly<CoachContext>, writable: boolean, message?: CoachContext['messages'][number]): Schema[] {
   const history = context.fileHistory;
   if (history?.preview) return [COACH_REPLY_SCHEMA];
@@ -100,19 +114,30 @@ function codexDecisionBranches(context: Readonly<CoachContext>, writable: boolea
 
   const branches = [COACH_REPLY_SCHEMA, compactHint];
   if (intent) return branches;
-  const base = (kind: string) => COACH_DECISION_SCHEMA.oneOf!.find(branch => branch.properties?.kind.const === kind)!;
-  if (!message) branches.push(base('SILENT'));
+  if (!message) branches.push(decisionBranch('SILENT'));
   if (writable) branches.push(compactEdit);
   if (context.allowedProposalKinds?.length) branches.push(compactProposal(context.allowedProposalKinds));
   if (message && hasDirectMuteRequest(message.text)) branches.push(compactMute);
-  if (history && message && (history.undo > 0 || history.redo > 0)) {
-    const action = requestedHistoryAction(message.text);
-    if (action && (action === 'UNDO' ? history.undo : history.redo) > 0)
-      branches.push(object({ kind: { const: 'HISTORY_APPLY' }, action: choices(action) }));
-    if (/\b(?:history|previous|older|compare|before|histori\w*|poprzedni\w*|wcze[sś]niejsz\w*|por[oó]wnaj)\b/iu.test(message.text))
-      branches.push(base('HISTORY_READ'));
-  }
+  if (message) branches.push(...historyBranches(history, message.text));
   return branches;
+}
+
+function resolveLineEdits(content: string, patches: LinePatch[]): TextEdit[] {
+  let preview = content;
+  return patches.map(patch => {
+    const step = linePatch(preview, patch);
+    const next = applyTextEdit(preview, step);
+    if (next === preview) throw Error('COACH_INVALID_RANGE');
+    preview = next;
+    return step;
+  });
+}
+
+function resolveHint(context: Readonly<CoachContext>, text: string, indices: number[] | null, visible?: ReadonlySet<number>) {
+  const evidenceIds = (indices ?? []).map(index => visible && !visible.has(index) ? undefined : context.allowedEvidenceIds?.[index]);
+  if (evidenceIds.some(id => !id)) throw Error('COACH_INVALID_EVIDENCE');
+  return parseCoachDecision({ kind: 'HINT', severity: 'NEUTRAL', text, path: null,
+    documentVersion: null, range: null, showPointer: false, evidenceIds });
 }
 
 export function codexDecisionContract(context: Readonly<CoachContext>) {
@@ -134,22 +159,9 @@ export function codexDecisionContract(context: Readonly<CoachContext>) {
   }
   return { schema, usesFileHistory, parse(value: any, visibleEvidence?: ReadonlySet<number>): CoachDecision {
     if (!validateCompact(value)) throw Error('COACH_INVALID_COMPACT_DECISION');
-    if (value.kind === 'HINT') {
-      const evidenceIds = (value.evidenceIndices ?? []).map((index: number) =>
-        visibleEvidence && !visibleEvidence.has(index) ? undefined : context.allowedEvidenceIds?.[index]);
-      if (evidenceIds.some((id: string | undefined) => !id)) throw Error('COACH_INVALID_EVIDENCE');
-      return parseCoachDecision({ kind: 'HINT', severity: 'NEUTRAL', text: value.text, path: null,
-        documentVersion: null, range: null, showPointer: false, evidenceIds });
-    }
+    if (value.kind === 'HINT') return resolveHint(context, value.text, value.evidenceIndices, visibleEvidence);
     if (value.kind === 'EDIT' && document) {
-      let preview = document.content;
-      const steps = value.steps.map((patch: LinePatch) => {
-        const step = linePatch(preview, patch);
-        const next = applyTextEdit(preview, step);
-        if (next === preview) throw Error('COACH_INVALID_RANGE');
-        preview = next;
-        return step;
-      });
+      const steps = resolveLineEdits(document.content, value.steps);
       return parseCoachDecision({ kind: 'EDIT', steps, purpose: context.locale === 'en' ? 'Requested edit' : 'Żądana edycja',
         path: document.path, documentVersion: document.version, workspaceVersion: context.workspaceVersion });
     }
@@ -194,6 +206,12 @@ export function coachResponseSchema(context: Readonly<CoachContext>): Schema {
 // Reuse the project's established JSON Schema engine; do not coerce or strip fields.
 const validate = new Ajv2020({ strict: false, coerceTypes: false, removeAdditional: false }).compile(COACH_DECISION_SCHEMA);
 
+function validateHintAnchor(decision: Extract<CoachDecision, {kind: 'HINT'}>): void {
+  if (decision.range && !isOrderedRange(decision.range)) throw new Error('COACH_INVALID_RANGE');
+  if ((decision.path === null) !== (decision.documentVersion === null) ||
+      (decision.path === null && (decision.range !== null || decision.showPointer))) throw new Error('COACH_INVALID_ANCHOR');
+}
+
 export function parseCoachDecision(input: unknown): CoachDecision {
   const value: unknown = typeof input === 'string' ? JSON.parse(input) : input;
   if (value && typeof value === 'object' && !Array.isArray(value) &&
@@ -204,9 +222,7 @@ export function parseCoachDecision(input: unknown): CoachDecision {
       (!step.textBlock && step.range.startLine === step.range.endLine && step.range.startColumn === step.range.endColumn))) {
     throw new Error('COACH_INVALID_RANGE');
   }
-  if (decision.kind === 'HINT' && (decision.range && !isOrderedRange(decision.range))) throw new Error('COACH_INVALID_RANGE');
-  if (decision.kind === 'HINT' && ((decision.path === null) !== (decision.documentVersion === null) ||
-      (decision.path === null && (decision.range !== null || decision.showPointer)))) throw new Error('COACH_INVALID_ANCHOR');
+  if (decision.kind === 'HINT') validateHintAnchor(decision);
   if (decision.kind === 'PROPOSE' && ['RESTORE_SNAPSHOT', 'RETRY_FROM_SNAPSHOT'].includes(decision.proposalKind) &&
       (decision.snapshotId === null || decision.paths.length === 0)) throw new Error('COACH_INVALID_SNAPSHOT');
   return structuredClone(decision);
