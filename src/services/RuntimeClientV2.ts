@@ -96,20 +96,31 @@ export class RuntimeClientV2 {
     this.state = { ...this.state, project: null, execution: clone(value), run: null, error: null };
     this.publish(); return true;
   }
+  private projectMatches(project: ProjectV2, authority: RuntimeAuthorityV2, run: unknown): run is RunV2 | null {
+    const {runtime}=project.capabilities.execution;
+    if (project.projectId !== authority.projectId || project.sessionId !== authority.sessionId ||
+        project.workspaceVersion !== authority.workspaceVersion || runtime.configurationGeneration !== authority.configurationGeneration) return false;
+    return run === null || (validateRunV2(run) && run.configurationGeneration === authority.configurationGeneration &&
+      run.profileId === runtime.profileId && run.workspaceVersionAtStart <= project.workspaceVersion);
+  }
   /** From the existing authoritative snapshot/event dispatcher, never unversioned completion replies. */
   applyProject(value: unknown, run: unknown = null): boolean {
     const a = this.dependencies.current();
-    if (this.disposed || !a || !validProject(value) || value.projectId !== a.projectId || value.sessionId !== a.sessionId ||
-      value.workspaceVersion !== a.workspaceVersion || value.capabilities.execution.runtime.configurationGeneration !== a.configurationGeneration ||
-      (run !== null && (!validateRunV2(run) || run.configurationGeneration !== a.configurationGeneration || run.profileId !== value.capabilities.execution.runtime.profileId || run.workspaceVersionAtStart > value.workspaceVersion))) return false;
+    if (this.disposed || !a || !validProject(value) || !this.projectMatches(value,a,run)) return false;
     this.revision++;
+    this.observePending(value,run,a);
+    this.bound = clone(a);
+    this.state = { ...this.state, project: clone(value), execution: clone(value.capabilities.execution), run: clone(run), error: null };
+    this.publish(); return true;
+  }
+  private observePending(value: ProjectV2, run: RunV2 | null, a: RuntimeAuthorityV2) {
     const pending = this.pendingRun;
     if (pending && pending.operation === this.operation) {
       const own = this.matchesPendingRunProject(value, pending) && equal(a, pending.authority) && run !== null &&
-        this.matchesPendingRun(run as RunV2, pending);
+        this.matchesPendingRun(run, pending);
       // A later matching event cannot erase an intervening unrelated observation.
       pending.valid &&= own;
-      if (own) { pending.runId = (run as RunV2).runId; pending.observedRevision = this.revision; }
+      if (own) { pending.runId = run!.runId; pending.observedRevision = this.revision; }
     }
     const save = this.pendingSave;
     if (save && save.operation === this.operation) {
@@ -119,8 +130,6 @@ export class RuntimeClientV2 {
       save.valid &&= own;
       if (own) save.observedRevision = this.revision;
     }
-    this.bound = clone(a);
-    this.state = { ...this.state, project: clone(value), execution: clone(value.capabilities.execution), run: clone(run as RunV2 | null), error: null }; this.publish(); return true;
   }
   invalidate(): void {
     this.operation?.abort(); this.operation = null; this.pendingRun = null; this.pendingSave = null; this.bound = null; this.revision++;
@@ -161,8 +170,7 @@ export class RuntimeClientV2 {
       this.matchesPendingRunProject(this.state.project, pending) && !!this.state.run && this.matchesPendingRun(this.state.run, pending);
   }
   private saveAuthorityCurrent(pending: NonNullable<RuntimeClientV2['pendingSave']>, current: RuntimeAuthorityV2): boolean {
-    return Object.keys(pending.authority).every(key => key === 'workspaceVersion' ||
-      pending.authority[key as keyof RuntimeAuthorityV2] === current[key as keyof RuntimeAuthorityV2]) &&
+    return equal({...pending.authority,workspaceVersion:current.workspaceVersion},current) &&
       (current.workspaceVersion === pending.request.expectedWorkspaceVersion || current.workspaceVersion === pending.request.expectedWorkspaceVersion + 1);
   }
   private matchesPendingSaveProject(value: ProjectV2, pending: NonNullable<RuntimeClientV2['pendingSave']>): boolean {
@@ -243,6 +251,13 @@ export class RuntimeClientV2 {
       this.publish();
     }
   }
+  private responseCurrent(kind: RuntimeClientV2State['pending'], operation: AbortController, revision: number,
+    authority: RuntimeAuthorityV2, value: unknown): boolean {
+    if (operation.signal.aborted || this.operation !== operation) return false;
+    if (kind === 'SAVE' && this.ownsPendingSaveResponse(operation,value)) return true;
+    if (revision !== this.revision && !(kind === 'RUN' && this.ownsPendingRunObservation(operation))) return false;
+    return equal(authority,this.dependencies.current());
+  }
   private async perform<T>(kind: RuntimeClientV2State['pending'], action: (a: RuntimeAuthorityV2, signal: AbortSignal, dispatched: (requestId: string) => void) => Promise<T>,
     accept: (value: T, a: RuntimeAuthorityV2) => void): Promise<boolean> {
     if (this.operation || this.disposed) return false;
@@ -263,10 +278,8 @@ export class RuntimeClientV2 {
         if (kind !== 'RUN' && kind !== 'SAVE') return;
         const key = this.scope(a), entry = { mutation: { kind, requestId, projectId: a.projectId, sessionId: a.sessionId, clientId: a.clientId, expectedWorkspaceVersion: a.workspaceVersion }, inFlight: true };
         this.unresolved.set(key, entry); dispatch.sent = { key, entry };
-      }), current = this.dependencies.current();
-      const ownSave = kind === 'SAVE' && this.ownsPendingSaveResponse(operation, value);
-      if (operation.signal.aborted || this.operation !== operation || !ownSave && ((revision !== this.revision && !(kind === 'RUN' && this.ownsPendingRunObservation(operation))) || !current ||
-        Object.keys(a).some(key => a[key as keyof RuntimeAuthorityV2] !== current[key as keyof RuntimeAuthorityV2])))
+      });
+      if (!this.responseCurrent(kind,operation,revision,a,value))
         throw new Error('Odpowiedź dotyczy nieaktualnej sesji lub wersji. Odśwież stan; zachowano wpisane ustawienia.');
       accept(value, a);
       if (dispatch.sent && this.unresolved.get(dispatch.sent.key) === dispatch.sent.entry) {
@@ -381,8 +394,42 @@ export function createRuntimeSettingsDraftV2(s: SettingsV2): RuntimeSettingsDraf
 }
 export function isRuntimeTaskFieldVisibleV2(key: TaskFieldKey, kind: string): boolean {
   if (!key.startsWith('entry.') || key === 'entry.kind') return true;
-  return ({ SCRIPT: ['entry.path'], MODULE: ['entry.name'], JAVA_MAIN: ['entry.className'], SPRING_BOOT: ['entry.containerPort','entry.healthPath'], TESTS: [] }[kind] ?? []).includes(key);
+  const visible: Record<string,TaskFieldKey[]> = { SCRIPT: ['entry.path'], MODULE: ['entry.name'], JAVA_MAIN: ['entry.className'], SPRING_BOOT: ['entry.containerPort','entry.healthPath'], TESTS: [] };
+  return Object.hasOwn(visible,kind) && visible[kind].includes(key);
 }
+
+function validateRawField(field: TaskField, value: string) {
+  if (field.required && !value.trim()) throw new Error(`Uzupełnij: ${field.label}.`);
+  if (!value) return;
+  if (field.input === 'CHOICE' && !field.choices.some(c => c.value === value)) throw new Error(`Wybierz dozwoloną wartość: ${field.label}.`);
+  if (field.input === 'INTEGER') {
+    const number = Number(value);
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < field.min! || number > field.max!) throw new Error(`Sprawdź zakres: ${field.label}.`);
+  }
+}
+
+function taskEntry(f: RuntimeSettingsRawModeV2['fields']): TaskEntry {
+  switch (f['entry.kind']) {
+    case 'SCRIPT': return { kind: 'SCRIPT', path: f['entry.path'] ?? '' };
+    case 'MODULE': return { kind: 'MODULE', name: f['entry.name'] ?? '' };
+    case 'JAVA_MAIN': return { kind: 'JAVA_MAIN', className: f['entry.className'] ?? '' };
+    case 'SPRING_BOOT': return { kind: 'SPRING_BOOT', containerPort: Number(f['entry.containerPort']), healthPath: f['entry.healthPath'] ?? '' };
+    case 'TESTS': return { kind: 'TESTS' };
+    default: throw new Error('Wybierz typ wejścia udostępniony przez profil.');
+  }
+}
+
+function profileFields(previous: RunProfileV2 | undefined, draft: RuntimeSettingsRawModeV2, allowed: ReadonlySet<TaskFieldKey>) {
+  const old = runtimeRawProfileV2(previous).fields;
+  const values = {...draft.fields};
+  for (const key of Object.keys(values) as TaskFieldKey[]) {
+    if (!TASK_FIELD_KEYS.includes(key) || (!allowed.has(key) && values[key] !== old[key])) throw new Error(`Pole ${key} nie jest udostępnione przez profil.`);
+  }
+  // An unadvertised selector cannot be deleted just because its input was omitted.
+  for (const key of TASK_FIELD_KEYS) if (!allowed.has(key) && Object.hasOwn(old,key)) values[key]=old[key];
+  return values;
+}
+
 /** Exact-key dispatch only: never follow arbitrary dotted paths/prototypes. Final shared guard is authoritative. */
 export function buildRuntimeSettingsV2(base: SettingsV2, draft: RuntimeSettingsDraftV2, fields: readonly TaskField[]): SettingsV2 {
   if (!validateSettingsV2(base)) throw new Error('Brak poprawnej bazy ustawień V2.');
@@ -391,26 +438,11 @@ export function buildRuntimeSettingsV2(base: SettingsV2, draft: RuntimeSettingsD
   const runProfiles: RunProfileV2[] = [];
   for (const mode of ['RUN_MAIN','RUN_TESTS'] as const) {
     const d = draft[mode]; if (!d.enabled) continue;
-    const previous = base.runProfiles.find(p => p.kind === mode), f = d.fields;
-    // Unadvertised existing data is preserved, never fabricated or edited through hidden keys.
-    const old = runtimeRawProfileV2(previous).fields;
-    for (const key of Object.keys(f) as TaskFieldKey[]) if (!allowed.has(key) && f[key] !== old[key]) throw new Error(`Pole ${key} nie jest udostępnione przez profil.`);
+    const f = profileFields(base.runProfiles.find(p => p.kind === mode),d,allowed);
     for (const field of fields) {
-      if (!isRuntimeTaskFieldVisibleV2(field.key, f['entry.kind'] ?? '')) continue;
-      const value = f[field.key] ?? '';
-      if (field.required && !value.trim()) throw new Error(`Uzupełnij: ${field.label}.`);
-      if (value && field.input === 'CHOICE' && !field.choices.some(c => c.value === value)) throw new Error(`Wybierz dozwoloną wartość: ${field.label}.`);
-      if (value && field.input === 'INTEGER' && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < field.min! || Number(value) > field.max!)) throw new Error(`Sprawdź zakres: ${field.label}.`);
+      if (isRuntimeTaskFieldVisibleV2(field.key, f['entry.kind'] ?? '')) validateRawField(field,f[field.key] ?? '');
     }
-    let entry: TaskEntry;
-    switch (f['entry.kind']) {
-      case 'SCRIPT': entry = { kind: 'SCRIPT', path: f['entry.path'] ?? '' }; break;
-      case 'MODULE': entry = { kind: 'MODULE', name: f['entry.name'] ?? '' }; break;
-      case 'JAVA_MAIN': entry = { kind: 'JAVA_MAIN', className: f['entry.className'] ?? '' }; break;
-      case 'SPRING_BOOT': entry = { kind: 'SPRING_BOOT', containerPort: Number(f['entry.containerPort']), healthPath: f['entry.healthPath'] ?? '' }; break;
-      case 'TESTS': entry = { kind: 'TESTS' }; break;
-      default: throw new Error('Wybierz typ wejścia udostępniony przez profil.');
-    }
+    const entry = taskEntry(f);
     const lines = (value = '') => value.split('\n').map(v => v.trim()).filter(Boolean);
     runProfiles.push({ kind: mode, timeoutMs: Number(f.timeoutMs), task: { workingDirectory: f.workingDirectory ?? '', entry,
       tests: { paths: lines(f['tests.paths']), names: lines(f['tests.names']) } } });

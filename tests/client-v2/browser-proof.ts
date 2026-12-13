@@ -76,6 +76,8 @@ export async function verifyRuntimeSettingsBrowser({ output, executablePath, rev
     await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'Legacy',exact:true}).click();
     await page.getByText('LEGACY_RUN_PROFILE_REQUIRES_MIGRATION.',{exact:false}).waitFor();assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth),true);await screenshot('mobile-migration-390x844.png');
     await dialog.getByRole('button',{name:'Przygotuj migrację V2'}).click();await dialog.getByLabel('Ścieżki testów').waitFor();
+    assert.equal(await dialog.evaluate(el => el.contains(document.activeElement)),true,
+      'replacing the migration button with a form keeps keyboard focus inside the dialog');
     const rect=await dialog.boundingBox();assert.ok(rect && rect.x>=0 && rect.x+rect.width<=390 && rect.y>=0 && rect.y+rect.height<=844);
     await dialog.getByLabel('Włącz testy').uncheck();await dialog.getByRole('button',{name:'Zapisz ustawienia'}).click();await page.getByText('409 VERSION_CONFLICT — zachowaj formularz',{exact:false}).waitFor();
     assert.match((await page.getByLabel('Wynik testu').textContent())!,/"runProfiles":\[\]/);assert.equal(await dialog.getByLabel('Włącz testy').isChecked(),false);

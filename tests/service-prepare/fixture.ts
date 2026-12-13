@@ -25,7 +25,9 @@ export async function fixture(t:{after(fn:()=>void):void},options:{storage?:Memo
       const record=JSON.parse(storage.data.get(storageKey)!);assert.deepEqual(record.entries.find((e:any)=>e.projectId===b.project.projectId).request,body);
       const value=await post(body);return value instanceof Response?value:Response.json(value);
     }
-    if(url.pathname==='/api/project')return Response.json(await get());
+    if(url.pathname==='/api/project'){
+      const value=await get();return value instanceof Response?value:Response.json(value);
+    }
     if(url.pathname==='/api/session')return Response.json(b.session);
     if(url.pathname==='/api/snapshots')return Response.json([]);
     return Response.json(doc(url.searchParams.get('path')??'main.txt'));

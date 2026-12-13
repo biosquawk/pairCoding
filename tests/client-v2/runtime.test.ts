@@ -78,3 +78,23 @@ test('legacy readiness admits explicit human migration without inventing V2 sett
   assert.equal((await f.client.saveSettings(settings(),1)).ok,true);assert.equal(f.calls.length,1);assert.equal(f.calls[0][0],'SAVE');
   assert.equal(original,'{"schemaVersion":1,"runProfiles":[{"executable":"do-not-guess"}],"unrelated":{"keep":true}}');assert.equal(f.client.snapshot().project!.settings.schemaVersion,2);
 });
+
+test('legacy execution updates cannot displace a live run or a different configuration',()=>{
+  const f=fixture(),view=project().capabilities.execution;
+  assert.equal(f.client.applyExecution({...view,runtime:{...view.runtime,configurationGeneration:'elsewhere'}}),false);
+  assert.equal(f.client.applyProject(project(),run()),true);
+  assert.equal(f.client.applyExecution(view),false);
+  assert.equal(f.client.snapshot().run?.runId,run().runId);
+  f.client.dispose();
+  assert.equal(f.client.applyExecution(view),false);
+});
+
+test('a control epoch introduced during dispatch cannot silently claim a legacy request',async()=>{
+  const f=fixture(),gate=deferred();f.gate=gate;
+  const pending=f.client.run('RUN_TESTS');
+  f.a.controlEpoch=4;
+  gate.resolve(run());
+  assert.equal(await pending,false);
+  assert.equal(f.client.snapshot().run,null);
+  assert.equal(f.client.snapshot().reconciliationRequired,true);
+});

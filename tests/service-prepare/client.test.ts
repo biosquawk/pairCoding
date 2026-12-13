@@ -184,3 +184,31 @@ test('missing storage rejects only preparation before effects; existing editor a
   assert.equal(await f.live.prepareRuntimeEnvironment(),false);assert.equal(f.posts().length,0);assert.equal(f.maintenance().blocked,false);
   f.live.saveFileContent('main.txt','draft still editable');assert.equal(f.live.getState().files[0].content,'draft still editable');
 });
+
+test('an absence code on a subsequent readiness GET cannot invalidate the confirmed POST',async t=>{
+  const f=await fixture(t);
+  f.get=async()=>Response.json({code:'SERVICE_NETWORK_ABSENCE_CONFIRMED',message:'different request'},{status:409});
+  assert.equal(await f.live.prepareRuntimeEnvironment(),false);
+  assert.equal(f.maintenance().uncertain,true);
+  assert.equal(f.maintenance().canPrepare,false);
+  assert.deepEqual(JSON.parse(f.storage.getItem(storageKey)!).entries[0].receipt,prepared());
+  f.get=async()=>f.b.project;
+  assert.equal(await f.live.prepareRuntimeEnvironment(true),true);
+  assert.deepEqual(f.posts()[0].body,f.posts()[1].body);
+});
+
+test('a malformed phase cannot unlock a second preparation after restoring local state',async t=>{
+  const storage=new MemoryStorage(),f=await fixture(t,{storage});
+  f.post=async()=>{throw Error('response lost');};
+  assert.equal(await f.live.prepareRuntimeEnvironment(),false);
+  const stored=JSON.parse(storage.getItem(storageKey)!);
+  stored.entries[0].phase=['UNKNOWN'];
+  const damaged=JSON.stringify(stored);
+  storage.setItem(storageKey,damaged);
+  const restored=await fixture(t,{storage});
+  assert.equal(restored.maintenance().blocked,true);
+  assert.equal(restored.maintenance().canPrepare,false);
+  assert.equal(await restored.live.prepareRuntimeEnvironment(),false);
+  assert.equal(restored.posts().length,0);
+  assert.equal(storage.getItem(storageKey),damaged);
+});

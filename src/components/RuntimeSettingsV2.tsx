@@ -26,10 +26,29 @@ function wrapDialogTab(event: KeyboardEvent, dialog: HTMLDivElement) {
   ((event.shiftKey ? last : first) ?? dialog).focus();
 }
 
+function settingsAvailability(connected: boolean, canSave: boolean, conflict: boolean, descriptorsReady: boolean) {
+  if (conflict) return t("Konflikt wersji. Zachowano wpisane pola; skopiuj je przed zamknięciem i odczytaniem nowej wersji.");
+  if (!connected) return t("Offline. Zachowano wpisane pola; połącz ponownie.");
+  if (!canSave) return t("Brak uprawnienia do zapisu ustawień.");
+  if (!descriptorsReady) return t("Ładowanie deskryptorów profilu. Zapis niedostępny.");
+  return null;
+}
+
+function readProfile(open: boolean, execution: ExecutionView | null) {
+  const view = open && execution && validateExecutionView(execution) ? execution : null;
+  const runtime = view?.runtime;
+  return {
+    label: runtime?.label || t("nieustalony"),
+    executionGeneration: runtime?.configurationGeneration ?? null,
+    migrationRequired: runtime?.state === 'CONFIG_ERROR' &&
+      runtime.problem?.code === 'LEGACY_RUN_PROFILE_REQUIRES_MIGRATION',
+    fields: runtime?.taskFields ?? [],
+  };
+}
+
 export function RuntimeSettingsV2(props: RuntimeSettingsV2Props) {
   const { open, settings, expectedWorkspaceVersion, execution, migrationDraft, connected, canSave, onSave, onClose } = props;
-  const validExecution = open && execution && validateExecutionView(execution) ? execution : null;
-  const executionGeneration = validExecution?.runtime.configurationGeneration ?? null;
+  const {label, executionGeneration, migrationRequired, fields} = readProfile(open,execution);
   const closeCallback = useRef(onClose); closeCallback.current = onClose;
   const errorElement = useRef<HTMLParagraphElement>(null);
   const id = useId(), dialog = useRef<HTMLDivElement>(null), saveLock = useRef<symbol | null>(null);
@@ -65,15 +84,18 @@ export function RuntimeSettingsV2(props: RuntimeSettingsV2Props) {
   useLayoutEffect(() => { if (saving) dialog.current?.focus(); }, [saving]);
   useEffect(() => { if (error) { errorElement.current?.focus(); errorElement.current?.scrollIntoView({block:'nearest'}); } }, [error]);
   if (!open) return null;
-  const migrationRequired = validExecution?.runtime.state === 'CONFIG_ERROR'
-    && validExecution.runtime.problem?.code === 'LEGACY_RUN_PROFILE_REQUIRES_MIGRATION';
-  const fields = validExecution?.runtime.taskFields ?? [];
   const conflict = version !== expectedWorkspaceVersion ||
     (generation !== null && executionGeneration !== null && generation !== executionGeneration);
-  const descriptorsReady = generation !== null && validExecution !== null;
+  const saveNotice = settingsAvailability(connected,canSave,conflict,generation !== null && executionGeneration !== null);
+  const prepareMigration = (settings: SettingsV2) => {
+    // The trigger disappears with the legacy warning. Keep Escape and Tab inside the modal.
+    dialog.current?.focus();
+    setBase(clone(settings));
+    setDraft(createRuntimeSettingsDraftV2(settings));
+  };
   const setField = (mode: RunKind, key: TaskFieldKey, value: string) => setDraft(d => ({ ...d, [mode]: { ...d[mode], fields: { ...d[mode].fields, [key]: value } } }));
   const submit = async (event: React.FormEvent) => {
-    event.preventDefault(); if (saveLock.current || !base || !connected || !canSave || conflict || !descriptorsReady) return;
+    event.preventDefault(); if (saveLock.current || !base || saveNotice !== null) return;
     const request = Symbol();
     saveLock.current = request; setSaving(true); setError('');
     try {
@@ -90,14 +112,14 @@ export function RuntimeSettingsV2(props: RuntimeSettingsV2Props) {
   return <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3">
     <div ref={dialog} role="dialog" aria-modal="true" aria-busy={saving} aria-labelledby={`${id}-title`} tabIndex={-1} className="bg-zinc-950 text-zinc-300 border border-zinc-700 rounded-xl p-4 w-full max-w-xl max-h-[90dvh] overflow-y-auto min-w-0 [overflow-wrap:anywhere]">
       <h2 id={`${id}-title`} className="font-bold">{t("Ustawienia wykonania V2")}</h2>
-      <p>{t("Profil:")}{' '}{validExecution?.runtime.label || t("nieustalony")}{t(". Zapis wymaga potwierdzenia serwera; nie zmienia sposobu ręcznej edycji.")}</p>
+      <p>{t("Profil:")}{' '}{label}{t(". Zapis wymaga potwierdzenia serwera; nie zmienia sposobu ręcznej edycji.")}</p>
       {base && migrationRequired && <div role="alert">
         <p>{t("LEGACY_RUN_PROFILE_REQUIRES_MIGRATION. Oryginalne ustawienia (raw) pozostają bez zmian.")}</p>
         <p>{t("Otwarcie i edycja formularza nie wykonują migracji ani nie odblokowują Run/Test. Migracja następuje dopiero po jawnym, potwierdzonym zapisie przyciskiem „Zapisz ustawienia”.")}</p>
       </div>}
       {!base ? <div role="alert"><p>{t("LEGACY_RUN_PROFILE_REQUIRES_MIGRATION. Stare lub nieznane ustawienia pozostają bez zmian. Nie przepisujemy poleceń automatycznie.")}</p>
         <p>{t("Przygotuj jawny profil zadania. Kopia zapasowa i migracja następują dopiero przy potwierdzonym zapisie.")}</p>
-        {migrationDraft && validateSettingsV2(migrationDraft) ? <button type="button" onClick={() => { setBase(clone(migrationDraft)); setDraft(createRuntimeSettingsDraftV2(migrationDraft)); }}>{t("Przygotuj migrację V2")}</button> : <p>{t("Brak bezpiecznego szkicu migracji. Odczytaj go z ustawień projektu po połączeniu.")}</p>}
+        {migrationDraft && validateSettingsV2(migrationDraft) ? <button type="button" onClick={() => prepareMigration(migrationDraft)}>{t("Przygotuj migrację V2")}</button> : <p>{t("Brak bezpiecznego szkicu migracji. Odczytaj go z ustawień projektu po połączeniu.")}</p>}
       </div> : <form onSubmit={submit}>
         <p>{t("Wyłączenie obu trybów zapisuje pustą listę [] i wyłącza Run/Test.")}</p>
         {(['RUN_MAIN','RUN_TESTS'] as const).map(mode => <fieldset key={mode} disabled={saving} className="border rounded p-3 my-3 min-w-0">
@@ -114,9 +136,9 @@ export function RuntimeSettingsV2(props: RuntimeSettingsV2Props) {
             </div>;
           })}
         </fieldset>)}
-        {(!connected || !canSave || conflict || !descriptorsReady) && <p role="alert">{conflict ? t("Konflikt wersji. Zachowano wpisane pola; skopiuj je przed zamknięciem i odczytaniem nowej wersji.") : !connected ? t("Offline. Zachowano wpisane pola; połącz ponownie.") : !canSave ? t("Brak uprawnienia do zapisu ustawień.") : t("Ładowanie deskryptorów profilu. Zapis niedostępny.")}</p>}
+        {saveNotice !== null && <p role="alert">{saveNotice}</p>}
         {error && <p ref={errorElement} role="alert" tabIndex={-1}>{problemText(error)} {' '}{t("Zachowano wpisane pola.")}</p>}
-        <button type="submit" className="border rounded px-3 py-2 disabled:opacity-50" disabled={saving || !connected || !canSave || conflict || !descriptorsReady}>{saving ? t("Zapisywanie…") : t("Zapisz ustawienia")}</button>
+        <button type="submit" className="border rounded px-3 py-2 disabled:opacity-50" disabled={saving || saveNotice !== null}>{saving ? t("Zapisywanie…") : t("Zapisz ustawienia")}</button>
       </form>}
       <button type="button" disabled={saving} className="underline mt-3" onClick={onClose}>{t("Anuluj — bez zapisu")}</button>
     </div>

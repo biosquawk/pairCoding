@@ -5,7 +5,7 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { RuntimeSettingsV2 } from '../../src/components/RuntimeSettingsV2';
-import { buildRuntimeSettingsV2, type RuntimeSettingsDraftV2 } from '../../src/services/RuntimeClientV2';
+import { buildRuntimeSettingsV2, createRuntimeSettingsDraftV2, isRuntimeTaskFieldVisibleV2, type RuntimeSettingsDraftV2 } from '../../src/services/RuntimeClientV2';
 import { RuntimeStatusV2 } from '../../src/components/RuntimeStatusV2';
 import { emptyLiveState } from '../../src/services/liveMapper';
 import { checkingReadiness, headerCapabilities, runBlockReason } from '../../src/ui/runAvailability';
@@ -119,4 +119,39 @@ test('Runtime settings keep keyboard focus and the current draft in Chromium', {
     output,
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
   });
+});
+
+test('unadvertised test selectors survive a partial settings form when changing the timeout',()=>{
+  const base=settings(),d=draft();
+  const advertised=fields().filter(field=>field.key!=='tests.paths');
+  delete d.RUN_TESTS.fields['tests.paths'];
+  d.RUN_TESTS.fields.timeoutMs='1600';
+  const next=buildRuntimeSettingsV2(base,d,advertised);
+  assert.equal(next.runProfiles[0].timeoutMs,1600);
+  assert.deepEqual(next.runProfiles[0].task.tests,base.runProfiles[0].task.tests);
+  d.RUN_TESTS.fields['tests.paths']='other.txt';
+  assert.throws(()=>buildRuntimeSettingsV2(base,d,advertised),/tests.paths/);
+});
+
+test('unknown entry kinds cannot expose type-specific fields or access prototype values',()=>{
+  for(const kind of ['constructor','__proto__','toString','UNKNOWN']){
+    assert.equal(isRuntimeTaskFieldVisibleV2('entry.path',kind),false);
+    assert.equal(isRuntimeTaskFieldVisibleV2('entry.kind',kind),true);
+  }
+});
+
+test('editing one shared timeout retains the complete saved program entry for each supported kind',()=>{
+  const entries:import('../../src/shared/runtime-v2').TaskEntry[]=[
+    {kind:'SCRIPT',path:'src/main.py'}, {kind:'MODULE',name:'app.main'},
+    {kind:'JAVA_MAIN',className:'sample.Main'}, {kind:'SPRING_BOOT',containerPort:8080,healthPath:'/health'},
+  ];
+  for (const entry of entries) {
+    const base=settings();
+    base.runProfiles=[{kind:'RUN_MAIN',timeoutMs:1000,task:{workingDirectory:'.',entry,tests:{paths:[],names:[]}}}];
+    const draft=createRuntimeSettingsDraftV2(base);
+    draft.RUN_MAIN.fields.timeoutMs='1800';
+    const saved=buildRuntimeSettingsV2(base,draft,fields().filter(field=>field.key==='timeoutMs'));
+    assert.equal(saved.runProfiles[0].timeoutMs,1800);
+    assert.deepEqual(saved.runProfiles[0].task,base.runProfiles[0].task);
+  }
 });

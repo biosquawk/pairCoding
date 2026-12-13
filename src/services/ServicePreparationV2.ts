@@ -37,7 +37,7 @@ function decode(raw:string|null):Store|null {
   const s:unknown=JSON.parse(raw);
   if(!exact(s,['version','clientId','entries'])||s.version!==1||!id(s.clientId)||!Array.isArray(s.entries)||s.entries.length>64||s.entries.some((e:unknown)=>
     !exact(e,['projectId','request','receipt','phase'])||!id(e.projectId)||!request(e.request)||e.request.clientId!==s.clientId||
-    !['UNKNOWN','ABSENT'].includes(String(e.phase))||(e.receipt!==null&&!receipt(e.receipt,e.projectId,true))))throw Error('Niepoprawny zapis przygotowania; zachowaj magazyn, nie twórz nowego żądania.');
+    (e.phase!=='UNKNOWN'&&e.phase!=='ABSENT')||(e.receipt!==null&&!receipt(e.receipt,e.projectId,true))))throw Error('Niepoprawny zapis przygotowania; zachowaj magazyn, nie twórz nowego żądania.');
   if(new Set(s.entries.map(e=>e.projectId)).size!==s.entries.length)throw Error('Niejednoznaczny zapis przygotowania.');
   return s as unknown as Store;
 }
@@ -97,24 +97,43 @@ export class ServicePreparationV2 {
     this.persist(next);
   }
   private current(a:Authority):boolean {return equal(this.deps.current(true),a)&&a.allowed;}
+  private retainRequest(a:Authority): Entry {
+    const body:ServicePrepareRequest={requestId:this.deps.requestId(),clientId:a.clientId,sessionId:a.sessionId,
+      expectedWorkspaceVersion:a.workspaceVersion,configurationGeneration:a.configurationGeneration,controlEpoch:a.controlEpoch};
+    if(!id(a.projectId)||!request(body))throw Error('Brak poprawnego bieżącego powiązania sesji.');
+    const entry:Entry={projectId:a.projectId,request:body,receipt:null,phase:'UNKNOWN'};
+    // Persist the full original and verify it before any dispatch.
+    this.replace(entry,a.projectId);
+    return entry;
+  }
+  private recordAbsence(a: Authority, original: Entry) {
+    try {
+      this.replace({...original,phase:'ABSENT'},a.projectId);
+      this.notice={scope:a.projectId,message:'Potwierdzono brak wykonania lub środowiska. Nie ponowiono przygotowania. Nowa próba wymaga osobnego kliknięcia „Przygotuj środowisko”.'};
+    } catch { /* Persistence fault remains a closed fence. */ }
+  }
+  private async prepare(a:Authority,original:Entry) {
+    try { return {value:await this.deps.post(structuredClone(original.request))}; }
+    catch (error) {
+      // Only a definitive failure of this POST can establish absence. A later
+      // readiness GET can never authorize a second preparation.
+      if(!this.current(a)||!this.deps.isAbsence(error))throw error;
+      this.recordAbsence(a,original);
+      return null;
+    }
+  }
   async perform(reconcile=false):Promise<boolean> {
     const view=this.snapshot();
     if(!(reconcile?view.canReconcile:view.canPrepare))return false;
     const a=this.deps.current(true);
     if(!a?.allowed)return false;
     this.busy=true;this.notice=null;this.deps.publish();
-    let original=this.entry(a);
     try {
-      if(!reconcile) {
-        const body:ServicePrepareRequest={requestId:this.deps.requestId(),clientId:a.clientId,sessionId:a.sessionId,
-          expectedWorkspaceVersion:a.workspaceVersion,configurationGeneration:a.configurationGeneration,controlEpoch:a.controlEpoch};
-        if(!id(a.projectId)||!request(body))throw Error('Brak poprawnego bieżącego powiązania sesji.');
-        original={projectId:a.projectId,request:body,receipt:null,phase:'UNKNOWN'};
-        // Original FULL body is durably retained and read back BEFORE the only dispatch.
-        this.replace(original,a.projectId);
-      }
+      const original=reconcile ? this.entry(a) : this.retainRequest(a);
       if(!original||!this.current(a))throw Error('Zakres zmienił się; zachowano oryginalne żądanie.');
-      const value=await this.deps.post(structuredClone(original.request));
+      const response=await this.prepare(a,original);
+      if(!response)return false;
+      const {value}=response;
       // Only an immutable retained original may reconcile a legacy internal receipt.
       // Neither generation nor readiness is selected by a public request field.
       if(!receipt(value,a.projectId,reconcile)||!this.current(a)||original.receipt&&!equal(original.receipt,value))
@@ -126,11 +145,7 @@ export class ServicePreparationV2 {
       this.notice={scope:a.projectId,message:'Przygotowanie potwierdzone. Odczytano bieżącą gotowość; sprawdź osobno program i testy poniżej.'};
       return true;
     } catch(error) {
-      if(original&&this.current(a)&&this.deps.isAbsence(error)) {
-        try {this.replace({...original,phase:'ABSENT'},a.projectId);
-          this.notice={scope:a.projectId,message:'Potwierdzono brak wykonania lub środowiska. Nie ponowiono przygotowania. Nowa próba wymaga osobnego kliknięcia „Przygotuj środowisko”.'};
-        } catch { /* Persistence fault remains a closed fence. */ }
-      } else this.notice={scope:a.projectId,message:(error instanceof Error?error.message:String(error))+' Ręczna edycja pozostaje dostępna.'};
+      this.notice={scope:a.projectId,message:(error instanceof Error?error.message:String(error))+' Ręczna edycja pozostaje dostępna.'};
       return false;
     } finally {this.busy=false;this.deps.publish();}
   }
