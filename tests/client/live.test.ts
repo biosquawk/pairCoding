@@ -90,6 +90,25 @@ test('TEST004 throttle sends within 150ms during continuous typing; one flight u
   assert.equal(f.stored.has(draftKey), false);
   assert.deepEqual(f.stored, new Map([['paircoach:locale', 'pl']]));
 });
+test('paste is attributed to the actual draft only, including a paste during an earlier write', async t => {
+  const f = await fixture(); t.after(() => f.client.close());
+  const path = 'solution.ts';
+  f.client.noteFilePaste(path);
+  f.client.saveFileContent(path, 'typed');
+  await pause(180);
+  f.client.noteFilePaste(path);
+  f.client.saveFileContent(path, 'typed, then pasted');
+  f.client.noteFilePaste(path);
+  assert.deepEqual(f.changes().map(write => write.payload.editKind), ['TYPING']);
+  f.ack(f.changes()[0], 2);
+  await pause(180);
+  f.ack(f.changes()[1], 3);
+  f.client.saveFileContent(path, 'more typing');
+  await pause(180);
+  assert.deepEqual(f.changes().map(write => write.payload.editKind), ['TYPING', 'PASTE', 'TYPING']);
+  f.ack(f.changes()[2], 4);
+  assert.deepEqual(f.client.getState().pendingPaths, []);
+});
 test('CONTROL_READY waits for all flushed ACKs and blocks new local mutation', async t => {
   const f = await fixture(); t.after(() => f.client.close());
   f.client.saveFileContent('solution.ts', 'draft');

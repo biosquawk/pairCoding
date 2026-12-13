@@ -224,13 +224,16 @@ export class LiveBackend {
   private runtimeMutations=new Map<string,MutationIdentity>();
   private languageScope:LanguageAuthorityV2|null=null;
   private localLanguageStatusScope='';
+  private matchesRetained(original: MutationIdentity, metadata: Readonly<RuntimeUnconfirmedMutationV2>) {
+    const { request } = original;
+    return original.projectId === metadata.projectId && original.kind === metadata.kind &&
+      request.sessionId === metadata.sessionId && request.clientId === metadata.clientId &&
+      request.requestId === metadata.requestId && request.expectedWorkspaceVersion === metadata.expectedWorkspaceVersion;
+  }
   private releaseConfirmedRuntimeMutation(metadata:Readonly<RuntimeUnconfirmedMutationV2>) {
     const key=JSON.stringify([metadata.projectId,metadata.sessionId,metadata.clientId,metadata.requestId]);
     const original=this.runtimeMutations.get(key);
-    if(original&&original.projectId===metadata.projectId&&original.kind===metadata.kind&&
-      original.request.sessionId===metadata.sessionId&&original.request.clientId===metadata.clientId&&
-      original.request.requestId===metadata.requestId&&original.request.expectedWorkspaceVersion===metadata.expectedWorkspaceVersion)
-      this.runtimeMutations.delete(key);
+    if (original && this.matchesRetained(original, metadata)) this.runtimeMutations.delete(key);
   }
   private retainRuntimeMutation(kind:'RUN'|'SAVE',request:RunRequestV2|UpdateSettingsRequestV2) {
     if(!this.project)throw new Error('Brak bieżącego projektu.');
@@ -238,8 +241,8 @@ export class LiveBackend {
     const body={mutation:{projectId:this.project.projectId,kind,request}};
     if(!validateReconcileMutationRequestV2(body))throw new Error('Niepoprawna tożsamość operacji.');
     const existing=this.runtimeMutations.get(key);
-    if(existing&&!sameJSON(existing,body.mutation))throw new Error('Identyfikator użyty dla innej operacji.');
-    if(!existing)this.runtimeMutations.set(key,structuredClone(body.mutation));
+    if (!existing) this.runtimeMutations.set(key, structuredClone(body.mutation));
+    else if (!sameJSON(existing, body.mutation)) throw new Error('Identyfikator użyty dla innej operacji.');
   }
   private latestRuntimeRun: {run:RunV2;seq:number;projectId:string;sessionId:string}|null=null;
   private lastTestHint?: {sessionId: string; workspaceVersion: number; text: string};
@@ -531,8 +534,12 @@ export class LiveBackend {
     if (!this.session) throw new Error('Sesja nie jest jeszcze zsynchronizowana. Połącz ponownie.');
     return { requestId, clientId: this.clientId, sessionId: this.session.sessionId, ...extra };
   }
+  private requiresCoachLocale(type: string, payload: object) {
+    return type === 'CHAT_MESSAGE' || type === 'PROPOSAL_RESPONSE' ||
+      (type === 'TIMER_ACTION' && 'action' in payload && payload.action === 'RESUME');
+  }
   private send(type: string, payload: object, messageId: string = id()) {
-    if(this.localeSwitching && (type==='CHAT_MESSAGE' || type==='PROPOSAL_RESPONSE' || type==='TIMER_ACTION' && (payload as {action?:string}).action==='RESUME'))
+    if (this.localeSwitching && this.requiresCoachLocale(type, payload))
       throw Error('LOCALE_SYNC_REQUIRED: Reconnect to synchronize the coach language.');
     if (!this.session || this.ws?.readyState !== 1) throw new Error('Brak połączenia WebSocket. Draft pozostaje lokalny.');
     this.ws.send(JSON.stringify({ protocolVersion: '3.0', messageId, sessionId: this.session.sessionId, clientId: this.clientId, type, payload }));
@@ -763,6 +770,15 @@ export class LiveBackend {
     if (file) this.emit('file', { ...file, isExternalOrSnapshot: !this.saves.has(doc.path), ...(historyAction && { historyAction }) });
     this.persist();
   }
+  private async verifyDraftSource(doc: Wire.Document, generation: number, expected: { version: number; current: () => boolean }) {
+    if (!expected.current() || doc.version !== expected.version)
+      throw new Error('Dokument zmienił się podczas odczytu. Zachowano lokalną pracę.');
+    const bytes = new TextEncoder().encode(doc.content);
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    const digest = [...hash].map(n => n.toString(16).padStart(2, '0')).join('');
+    if (!expected.current() || generation !== this.generation || this.stopped || digest !== doc.contentHash)
+      throw new Error('Nie potwierdzono bieżącej treści dokumentu. Zachowano lokalną pracę.');
+  }
   private async loadFile(path: string, external = false, expected?: { version: number; current: () => boolean }) {
     const generation = this.generation;
     let doc: Wire.Document;
@@ -779,11 +795,8 @@ export class LiveBackend {
     }
     if (generation !== this.generation || this.stopped) return;
     if (expected) {
-      if (!expected.current() || doc.version !== expected.version)
-        throw new Error('Dokument zmienił się podczas odczytu. Zachowano lokalną pracę.');
-      const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(doc.content)))].map(n => n.toString(16).padStart(2, '0')).join('');
-      if (!expected.current() || generation !== this.generation || this.stopped || digest !== doc.contentHash)
-        throw new Error('Nie potwierdzono bieżącej treści dokumentu. Zachowano lokalną pracę.');
+      await this.verifyDraftSource(doc, generation, expected);
+      if (generation !== this.generation || this.stopped || !expected.current()) return;
     }
     this.loadErrors.delete(path);
     const existing = this.documents.get(path);
@@ -816,6 +829,10 @@ export class LiveBackend {
       current.eol === next.eol && current.utf8Bom === next.utf8Bom;
   }
 
+  private hasPendingEditorDecision() {
+    return !!(this.preparing || this.vetoPending || this.vetoCutoff || this.pendingSteps.size || this.savesHasConflict() ||
+      this.state.fileConflict || this.proposalDecision || this.finishAttempt || this.finishStarting);
+  }
   /** Keep original save flights and local intent only on a broadcast of the same
    * confirmed source and authority. The corresponding ACK owns save renewal.
    */
@@ -823,8 +840,7 @@ export class LiveBackend {
     const project = this.project, session = this.session, language = this.currentLanguageScope();
     if (!project || !session || language?.provider !== 'builtin' || !this.synced ||
       this.stopped || this.ws?.readyState !== 1 || this.helloSnapshot) return false;
-    if (this.preparing || this.vetoPending || this.vetoCutoff || this.pendingSteps.size || this.savesHasConflict() ||
-      this.state.fileConflict || this.proposalDecision || this.finishAttempt || this.finishStarting) return false;
+    if (this.hasPendingEditorDecision()) return false;
     const { connectionGeneration, shadowGeneration, provider, features } = language;
     return this.sameSnapshotProject(project, bundle.project) && 'languageBootstrap' in bundle &&
       sameJSON(bundle.languageBootstrap, { connectionGeneration, shadowGeneration, provider, features }) &&
@@ -1008,6 +1024,11 @@ export class LiveBackend {
       if(!validateLanguageServerMessage(message)) throw new Error('Niepoprawna odpowiedź językowa V2.');
       this.wiring.receive(message); return;
     }
+    this.applySessionEvent(message);
+    this.publish();
+  }
+
+  private applySessionEvent(message: ServerMessage) {
     switch (message.type) {
       case 'TOKEN_USAGE_UPDATED': this.applyTokenUsage(message); break;
       case 'ACK':
@@ -1027,7 +1048,6 @@ export class LiveBackend {
       case 'SESSION_REPORT': this.applySessionReport(message.payload); break;
       case 'ERROR': this.applyServerError(message.payload); break;
     }
-    this.publish();
   }
 
   private receiveSnapshot(bundle: BundleSnapshot, seq: number) {
@@ -1581,7 +1601,7 @@ export class LiveBackend {
       do {
         generation = this.generation;
         const save = this.saves.get(path);
-        if (!this.documents.has(path) && !(save?.conflict && !this.documents.has(path))) await this.loadFile(path);
+        if (!this.documents.has(path) && !save?.conflict) await this.loadFile(path);
         if (!current()) return;
       } while (generation !== this.generation);
       const save = this.saves.get(path), deletedDraft = !!save?.conflict && !this.documents.has(path);
@@ -1983,6 +2003,11 @@ export class LiveBackend {
     }
   }
 
+  private assertCanChangeSprint() {
+    const problem = this.folderOpenProblem();
+    if (problem) throw Error(problem);
+    if (this.finishAttempt || this.finishStarting || this.proposalDecision || this.chatSending) throw Error('SESSION_TRANSITION');
+  }
   async sprintAction(action: SprintAction, extra: object = {}): Promise<SprintView> {
     if(this.openingProject||this.projectCommandPending)throw Error('SESSION_TRANSITION');
     this.projectCommandPending=true;
@@ -1991,11 +2016,10 @@ export class LiveBackend {
     };
     const current = () => !this.stopped && previous.projectId === this.state.durableProject?.id && previous.sessionId === this.session?.sessionId;
     try {
-      const problem=this.folderOpenProblem();if(problem)throw Error(problem);
-      if(this.finishAttempt||this.finishStarting||this.proposalDecision||this.chatSending)throw Error('SESSION_TRANSITION');
-      if(this.project)await this.flushAll(current);
+      this.assertCanChangeSprint();
+      if (this.project) await this.flushAll(current);
       if(!current())throw Error('PROJECT_STATE_CHANGED');
-      const afterSave=this.folderOpenProblem();if(afterSave)throw Error(afterSave);
+      this.assertCanChangeSprint();
       const sprint=this.state.durableProject?.sprint;
       const body = this.durableBody({
         ...extra, expectedSprintId: sprint?.sprintId ?? null, expectedAttemptId: sprint?.activeAttemptId ?? null, action,
@@ -2061,13 +2085,18 @@ export class LiveBackend {
     } catch (error) { if (!this.stopped) this.fail(error); return false; }
     finally {this.openingProject=false;}
   }
+  private fileMutationRequest(operation: 'CREATE' | 'RENAME' | 'DELETE', path: string, newPath: string | null, content: string | null) {
+    const baseVersion = operation === 'CREATE' ? null :
+      this.documents.get(path)?.version ?? this.project?.files.find(file => file.path === path)?.version;
+    return this.commandBody({ operation, path, newPath, content, baseVersion, controlEpoch: this.session?.controlEpoch });
+  }
   async mutateFile(operation: 'CREATE' | 'RENAME' | 'DELETE', path: string, newPath: string | null = null, content: string | null = null) {
     const projectId = this.project?.projectId, sessionId = this.session?.sessionId, selection = this.selectionRequest;
     const current = () => !this.stopped && projectId === this.project?.projectId && sessionId === this.session?.sessionId;
     try {
       await this.flushAll(current);
       if (!current()) return;
-      const project = await this.http<ProjectSnapshot>('/api/file', 'POST', this.commandBody({ operation, path, newPath, content, baseVersion: operation === 'CREATE' ? null : this.documents.get(path)?.version ?? this.project?.files.find(f => f.path === path)?.version, controlEpoch: this.session?.controlEpoch }));
+      const project = await this.http<ProjectSnapshot>('/api/file', 'POST', this.fileMutationRequest(operation, path, newPath, content));
       if (!current()) return;
       if (project.projectId !== projectId || project.sessionId !== sessionId)
         throw new Error('Odpowiedź operacji na pliku dotyczy innej sesji.');
@@ -2257,6 +2286,17 @@ export class LiveBackend {
     } finally { clearTimeout(timer); }
   }
 
+  private async prepareChatView(path: string | null, current: () => boolean) {
+    if (!current()) throw new Error('Brak zsynchronizowanego połączenia. Pytanie nie zostało wysłane.');
+    await this.flushAll(current);
+    if (!current()) throw new Error('Projekt, sesja lub plik uległy zmianie. Pytanie nie zostało wysłane.');
+    if (this.savesHasConflict() || this.state.fileConflict || this.pendingSteps.size) throw new Error('Rozstrzygnij konflikt przed wysłaniem pytania.');
+    // A fresh explicit path-only view is safe after external content invalidated coordinates.
+    if (path && !this.editorView) this.observePathOnly();
+    this.viewThrottle.cancel();
+    if (path) await this.confirmChatView(path, current);
+    else this.send('VIEW_CHANGED', { path: null, documentVersion: null, cursor: null, selection: null });
+  }
   async sendChatMessage(text: string): Promise<boolean> {
     if (this.chatSending || !text.trim()) return false;
     if (!fitsChatText(text, CHAT_MESSAGE_MAX_CHARACTERS)) {
@@ -2269,16 +2309,8 @@ export class LiveBackend {
     const localeGeneration=this.localeGeneration;
     const current = () => this.isChatScopeCurrent(scope, localeGeneration);
     try {
-      if (!current()) throw new Error('Brak zsynchronizowanego połączenia. Pytanie nie zostało wysłane.');
-      await this.flushAll(current);
-      if (!current()) throw new Error('Projekt, sesja lub plik uległy zmianie. Pytanie nie zostało wysłane.');
-      if (this.savesHasConflict() || this.state.fileConflict || this.pendingSteps.size) throw new Error('Rozstrzygnij konflikt przed wysłaniem pytania.');
-      // A fresh explicit path-only view is safe after external content invalidated coordinates.
-      if (path && !this.editorView) this.observePathOnly();
-      this.viewThrottle.cancel();
-      if (path) await this.confirmChatView(path, current);
-      else this.send('VIEW_CHANGED', { path: null, documentVersion: null, cursor: null, selection: null });
-      if (!current() || this.saves.size || this.state.fileConflict) throw new Error('Kontekst uległ zmianie. Pytanie nie zostało wysłane.');
+      await this.prepareChatView(path, current);
+      if (!current() || this.saves.size || this.state.fileConflict || this.pendingSteps.size) throw new Error('Kontekst uległ zmianie. Pytanie nie zostało wysłane.');
       const messageId = this.send('CHAT_MESSAGE', { text, path, documentVersion: path ? this.documents.get(path)!.version : null,
         selection: path ? this.editorView?.selection ?? null : null });
       this.state.chatEntries = [...this.state.chatEntries, { id: messageId, sender: 'STUDENT', message: text, timestamp: Date.now(),locale:this.state.locale }]; this.publish();
@@ -2351,9 +2383,8 @@ export class LiveBackend {
     const ok=await this.wiring.runtime.reconcileRetained(selected,async(metadata,signal)=>{
       const key=JSON.stringify([metadata.projectId,metadata.sessionId,metadata.clientId,metadata.requestId]);
       const retained=this.runtimeMutations.get(key),project=this.project,session=this.session;
-      if(!retained||!project||!session||retained.kind!==metadata.kind||retained.request.expectedWorkspaceVersion!==metadata.expectedWorkspaceVersion||
-        project.projectId!==retained.projectId||retained.request.sessionId!==metadata.sessionId||retained.request.requestId!==metadata.requestId||
-        retained.request.clientId!==metadata.clientId||this.clientId!==metadata.clientId)
+      if (!retained || !project || !session || !this.matchesRetained(retained, metadata) ||
+          project.projectId !== retained.projectId || this.clientId !== metadata.clientId)
         throw new Error('Brak oryginalnego żądania w bieżącym autoryzowanym zakresie. Blokada zachowana.');
       const mutation=structuredClone(retained),generation=this.generation,connection=this.connectionGeneration,seq=this.lastSeq;
       const value=await this.http<unknown>('/api/runtime/mutation/reconcile','POST',{mutation},true,signal);
@@ -2580,15 +2611,20 @@ export class LiveBackend {
       if (current()) this.fail(error);
     }
   }
+  private updatedRuntimeSettings(settings: ProjectSettings): SettingsV2 {
+    // Explicit V2 only. No legacy/mixed executable fields ever reach settings persistence.
+    const base = this.state.projectSettings.runtimeSettings;
+    if (!base) throw new Error('LEGACY_RUN_PROFILE_REQUIRES_MIGRATION. Zachowano oryginalne ustawienia; przygotuj jawny plik V2.');
+    return { ...base, aiConsent: settings.aiConsent, taskMode: settings.taskMode,
+      taskFilePath: settings.taskFilePath || null, reviewNotesPath: settings.reviewNotesPath,
+      contextPatterns: settings.contextPatterns ?? base.contextPatterns };
+  }
   async updateProjectSettings(settings: ProjectSettings) {
     const scope = this.getReportHistoryScope();
     if (!scope) return false;
     const current = () => scope === this.getReportHistoryScope();
     try {
-      // Explicit V2 only. No legacy/mixed executable fields ever reach settings persistence.
-      const base=this.state.projectSettings.runtimeSettings;
-      if(!base) throw new Error('LEGACY_RUN_PROFILE_REQUIRES_MIGRATION. Zachowano oryginalne ustawienia; przygotuj jawny plik V2.');
-      const wireSettings:SettingsV2={...base,aiConsent:settings.aiConsent,taskMode:settings.taskMode,taskFilePath:settings.taskFilePath||null,reviewNotesPath:settings.reviewNotesPath,contextPatterns:settings.contextPatterns??base.contextPatterns};
+      const wireSettings = this.updatedRuntimeSettings(settings);
       const result=await this.saveRuntimeSettings(wireSettings,this.state.workspaceVersion);
       if (!result.ok || !current()) return false;
       const saved = result.project.settings;
