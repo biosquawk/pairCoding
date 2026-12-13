@@ -125,7 +125,7 @@ export default function App() {
   const [contentFontSize,setContentFontSize]=useState(()=>{
     try {
       const saved=window.localStorage.getItem('paircoach:content-font-size');
-      const size=saved===null?13:Number(saved);
+      const size=Number(saved);
       return Number.isInteger(size) && size>=10 && size<=30 ? size : 13;
     } catch {return 13;}
   });
@@ -300,19 +300,19 @@ export default function App() {
   // Tab management
   const handleSelectTab = (path: string) => {
     if(!openTabs.includes(path)&&openTabs.length>=100){setProjectActionError(t('Otwartych jest już 100 plików. Zamknij zakładkę przed otwarciem kolejnego pliku.'));return;}
+    // A cached file can be selected synchronously and already be present
+    // when React processes the queued update.
     client.selectFile(path);
-    if (!openTabs.includes(path)) {
-      setOpenTabs((prev) => [...prev, path]);
-    }
+    setOpenTabs(prev => prev.includes(path) ? prev : [...prev, path]);
   };
 
   const handleCloseTab = (path: string) => {
     const nextTabs = openTabs.filter((t) => t !== path);
+    if (state.activePath !== path) return setOpenTabs(nextTabs);
+    const nextActive = nextTabs.at(-1) ?? state.files.find(file => file.kind === 'FILE' && file.path !== path)?.path;
+    if (!nextActive) return;
     setOpenTabs(nextTabs);
-    if (state.activePath === path) {
-      const nextActive = nextTabs.at(-1) ?? state.files.find(file => file.kind === 'FILE')?.path;
-      if (nextActive) client.selectFile(nextActive);
-    }
+    client.selectFile(nextActive);
   };
 
   const handleScenarioChange = (scenario: TrainingScenario) => {

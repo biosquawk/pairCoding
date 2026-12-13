@@ -112,6 +112,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
         publish({durableProject:null,workspaceVersion:0,coachSessionLifecycle:undefined,activePath:''});return true;
       },
       sendWindowState:()=>{},getEditorLanguageBinding:()=>null,triggerVeto:()=>{vetoCalls++;},
+      setLocale:async locale=>{publish({locale});return true;},
       reconcileRuntimeMutation:async()=>{
         checks++;
         const ok=await new Promise(resolve=>{releaseOutcome=resolve;});
@@ -154,6 +155,8 @@ test('App restores ordinary and sprint views and does not persist stale metadata
         ...(hasFile ? [{path:'package/main.java',kind:'FILE',version:1,content:'class Main {}'}] : [])
       ]})),
       retainEditor:()=>{staleEditor=globalThis.workspaceEditor.onEditorViewChange;},
+      selectTab:i=>act(async()=>globalThis.workspaceEditor.onSelectTab([fileA,fileB][i])),
+      closeTab:i=>act(async()=>globalThis.workspaceEditor.onCloseTab([fileA,fileB][i])),
       lateEditor:scroll=>act(async()=>staleEditor(fileB,makeView(scroll))),
       editor:scroll=>act(async()=>globalThis.workspaceEditor.onEditorViewChange(fileB,makeView(scroll))),
       writes:()=>writes,
@@ -283,6 +286,20 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await expect(page.locator('#sidebar-tab-chat')).toHaveAttribute('aria-selected','true');
   await expect.poll(() => run('document.documentElement.lang')).toBe('en');
   await expect.poll(async () => (await writes()).at(-1)?.metadata).toMatchObject({openTabs:[fileA],activePath:fileA,sidebarTab:'chat',bottomTab:'report'});
+  await page.getByRole('button',{name:'Interface and coach language: EN'}).click();
+  await expect.poll(() => run('document.documentElement.lang')).toBe('pl');
+  await page.getByRole('button',{name:'Język interfejsu i trenera: PL'}).click();
+  await expect.poll(() => run('document.documentElement.lang')).toBe('en');
+  await run('workspaceFixture.selectTab(1)');
+  assert.deepEqual(await run('workspaceEditor.openTabs'),[fileA,fileB],'immediate client publication cannot duplicate the selected tab');
+  await run('workspaceFixture.closeTab(1)');
+  assert.deepEqual(await run('workspaceEditor.openTabs'),[fileA]);
+  assert.equal(await run('workspaceEditor.activePath'),fileA);
+  await run('workspaceFixture.closeTab(0)');
+  assert.equal(await run('workspaceEditor.activePath'),fileB,'closing the last open tab should not immediately select that same file again');
+  await run('workspaceFixture.selectTab(0)');
+  await run('workspaceFixture.closeTab(1)');
+  assert.deepEqual(await run('workspaceEditor.openTabs'),[fileA],'closing a background file leaves the current editor intact');
   const history = page.getByRole('region', { name: 'Session reports', exact: true });
   const refresh = history.getByRole('button', { name: 'Refresh list', exact: true });
   const reports = history.getByRole('combobox', { name: 'Previous reports', exact: true });
