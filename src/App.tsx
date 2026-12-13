@@ -428,7 +428,7 @@ export default function App() {
             {sidebarTab==='task' && state.taskReadError && <div role="alert" aria-label={t('Błąd pliku zadania')} className="p-2 text-xs text-amber-300">{t('Błąd pliku zadania')}: {state.taskReadError.path}: {problemText(state.taskReadError.message)}</div>}
             {/* Keep actions outside the chat/markdown scroll viewport. */}
             <div className="flex-1 min-h-[96px] overflow-hidden">
-            <SessionPanel key={'session:'+(state.durableProject?.id??'empty')} sidebar activeTab={sidebarTab==='chat'?'chat':'task'} taskContent={taskMarkdownContent}
+            <SessionPanel key={workspaceViewKey(state.durableProject) ?? state.scenario.id} sidebar activeTab={sidebarTab==='chat'?'chat':'task'} taskContent={taskMarkdownContent}
               chatEntries={state.chatEntries} activeProposal={state.activeProposal} activeRun={state.activeRun} report={null}
               offerTaskEdit={canDraftTaskEdit(state)}
               height={0} isMaximized={false} isCollapsed={false} onSelectTab={tab=>{if(tab==='task'||tab==='chat')setSidebarTab(tab);}}

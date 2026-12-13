@@ -305,6 +305,11 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await run('workspaceFixture.click("#sidebar-tab-files")');
   await expect.poll(async () => (await writes()).length).toBe(before+1);
   await run('workspaceFixture.click("#sidebar-tab-chat")');
+  const taskDraft = page.locator('aside textarea.pc-message-content');
+  await taskDraft.fill('/zadanie Zmień tylko pierwsze ćwiczenie');
+  await run('workspaceFixture.click("#sidebar-tab-task")');
+  await run('workspaceFixture.click("#sidebar-tab-chat")');
+  await expect(taskDraft).toHaveValue('/zadanie Zmień tylko pierwsze ćwiczenie');
   await settle();
   await run('workspaceFixture.retainEditor()');
   await run('workspaceFixture.next()');
@@ -322,6 +327,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   const beforeOffline = (await writes()).length;
   await run('workspaceFixture.hold()');
   await run('workspaceFixture.click("#sidebar-tab-chat")');
+  assert.equal(await taskDraft.inputValue(), '', 'an unsent task edit must never follow the learner into the next exercise');
   await expect.poll(async () => (await writes()).length).toBe(beforeOffline+1);
   await run('workspaceFixture.click("#sidebar-tab-files")');
   await settle();
