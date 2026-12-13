@@ -1,3 +1,13 @@
+/** Only a direct instruction in the current student message can target the exercise. */
+export function requestsTaskEdit(text: string): boolean {
+  const command = text.trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('ł', 'l').replace(/\s+/g,' ');
+  if (/^\/(?:zadanie|task)\s+\S/.test(command)) return true;
+  if (/\b(?:nie zapisuj|nie zmieniaj pliku|bez zapisu|tylko (?:na|w) czacie|do not save|don't save|without saving|chat only)\b/.test(command)) return false;
+  const first = command.split(/[!?;]/, 1)[0];
+  return /^(?:prosze[, ]+)?(?:teraz )?(?:zmien|zmodyfikuj|zaktualizuj|rozszerz|stworz|utworz|przygotuj|dodaj|dopisz|napisz|zapisz) (?:mi )?(?:(?:do|w) )?(?:(?:obecnego|biezacego|aktualnego|obecne|biezace|aktualne|nowe|dodatkowe|kolejne|krotkie|tresc|tresci|opis|opisie|opisu|pliku|pliku z) ){0,3}(?:zadani[aeu]|cwiczeni[aeu]|challenge\.md)\b/.test(first)
+    || /^(?:please )?(?:create|add|update|edit|modify|extend|rewrite|write|append to) (?:(?:a|the|this|my|new|current|next|another) ){0,3}(?:exercise|task|assignment|challenge\.md)\b/.test(first);
+}
+
 /** Safe bounded messages; never interpolate a model response or context into ERROR. */
 export class CoachResponseRejected extends Error {
   readonly safeMessage: string;

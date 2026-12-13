@@ -93,6 +93,7 @@ function linePatch(content: string, patch: LinePatch): TextEdit {
 function codexDecisionBranches(context: Readonly<CoachContext>, writable: boolean, message?: CoachContext['messages'][number]): Schema[] {
   const history = context.fileHistory;
   if (history?.preview) return [COACH_REPLY_SCHEMA];
+  if (context.taskEditPath) return writable ? [compactEdit, COACH_REPLY_SCHEMA] : [COACH_REPLY_SCHEMA];
   const intent = context.editorRequest?.intent;
   if (intent === 'EDIT' && writable) return [compactEdit];
   if (intent === 'COMMENT' && writable) return [COACH_REPLY_SCHEMA];
@@ -117,7 +118,7 @@ function codexDecisionBranches(context: Readonly<CoachContext>, writable: boolea
 export function codexDecisionContract(context: Readonly<CoachContext>) {
   const message = context.messages.find(entry => entry.author === 'STUDENT' && entry.messageId === context.trigger?.messageId);
   const document = context.documents.find(item => item.path === (context.editorRequest?.path ?? context.activeFilePath));
-  const writable = !!document && !document.readOnly && isCoachWriteAllowed(document.path, context);
+  const writable = !!document && !document.readOnly && isCoachWriteAllowed(document.path, context, context.taskEditPath);
   const schema = { oneOf: codexDecisionBranches(context, writable, message) };
   const usesFileHistory = !!context.fileHistory?.preview || schema.oneOf.some(branch => {
     const kind = branch.properties?.kind.const;

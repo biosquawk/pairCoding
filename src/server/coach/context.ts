@@ -33,6 +33,8 @@ export interface CoachContext {
   controlEpoch: number;
   taskMode: Settings['taskMode'];
   taskFilePath: string | null;
+  /** Bound by the adapter to this one explicit chat turn. Never taken from a model decision. */
+  taskEditPath?: string;
   taskExcerpt?: CoachContext['documents'][number];
   reviewNotesPath: string;
   activeFilePath: string | null;
@@ -315,10 +317,13 @@ export function contextFingerprint(context: CoachContext): string {
 
 type CoachWriteSettings = Pick<Settings, 'taskFilePath' | 'taskMode' | 'reviewNotesPath'>;
 
-export function coachWriteDenial(path: string, settings: CoachWriteSettings): 'PROTECTED' | 'REVIEW_ONLY' | 'SOURCE_ONLY' | null {
+export function coachWriteDenial(path: string, settings: CoachWriteSettings, taskEditPath?: string): 'PROTECTED' | 'REVIEW_ONLY' | 'SOURCE_ONLY' | null {
   const parts = path.toLowerCase().split('/');
   const name = parts.at(-1)!;
-  if (!isContextPathAllowed(path) || path.toLowerCase() === settings.taskFilePath?.toLowerCase() ||
+  if (taskEditPath !== undefined) {
+    if (path !== taskEditPath || path !== settings.taskFilePath || settings.taskMode !== 'IMPLEMENTATION' || !name.endsWith('.md')) return 'PROTECTED';
+  } else if (path.toLowerCase() === settings.taskFilePath?.toLowerCase()) return 'PROTECTED';
+  if (!isContextPathAllowed(path) ||
       parts.some(part => /^(fixtures?|goldens?|credentials?|configs|scripts|build)$/.test(part)) ||
       /(?:^|[._-])(golden|fixture)(?:[._-]|$)/i.test(name) ||
       /(^|\/)(?:fixtures?|goldens?|config|\.github)(\/|\.|$)|(?:^|[.\/_-])config(?:[.\/_-]|$)/i.test(path) ||
@@ -328,10 +333,10 @@ export function coachWriteDenial(path: string, settings: CoachWriteSettings): 'P
     return 'PROTECTED';
   }
   if (settings.taskMode === 'CODE_REVIEW') return path === settings.reviewNotesPath ? null : 'REVIEW_ONLY';
-  if (!/\.(java|py|js|jsx|ts|tsx)$/i.test(name)) return 'SOURCE_ONLY';
+  if (taskEditPath === undefined && !/\.(java|py|js|jsx|ts|tsx)$/i.test(name)) return 'SOURCE_ONLY';
   return null;
 }
 
-export function isCoachWriteAllowed(path: string, settings: CoachWriteSettings): boolean {
-  return coachWriteDenial(path, settings) === null;
+export function isCoachWriteAllowed(path: string, settings: CoachWriteSettings, taskEditPath?: string): boolean {
+  return coachWriteDenial(path, settings, taskEditPath) === null;
 }

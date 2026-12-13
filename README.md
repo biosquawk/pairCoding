@@ -100,6 +100,14 @@ Zachowaj cały folder projektu, w tym `.pairCoding/codex/`; po rzeczywistym wywo
 Codexa plik `.pairCoding/codex/resume.json` zawiera ID i argumenty wznowienia
 z terminala, wymagające tego samego konta/CODEX_HOME. Nie kopiuj danych logowania.
 
+Ustal z trenerem na czacie, co chcesz przećwiczyć. Potem napisz
+„Rozszerz bieżące zadanie zgodnie z ustaleniem” lub użyj
+`/zadanie Dodaj kolejne ćwiczenie o złożoności` (ang. `/task`).
+W trybie implementacji trener może w tej jednej turze zmienić skonfigurowany
+plik Markdown z treścią zadania, nawet gdy masz otwarty kod. Plik musi być
+zapisywalny i objęty kontekstem ćwiczenia. Po zapisie sprawdź zakładkę
+**Zadanie**. Weto i historia zmian działają tak samo jak przy edycji kodu.
+
 Trener sieciowy uruchamia się po pytaniu na czacie lub po zapisaniu prośby
 w komentarzu w edytorze. Automatyczny zapis odzyskanego draftu po odświeżeniu
 lub ponownym połączeniu nie wysyła prośby do trenera. Zwykła edycja, Run/Test

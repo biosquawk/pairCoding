@@ -12,7 +12,7 @@ import { buildContext, CoachContextTooLarge, CONTEXT_DOCUMENT_BYTES, contextFing
 import type { CoachContext, EditorRequest } from './coach/context';
 import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, editorRequestMatches, repeatsCommentRequest, requestedCommentText } from './coach/editorRequest';
 import { applyTextEdit } from './coach/edits';
-import { CoachResponseRejected, hasDirectMuteRequest } from './coach/authorization';
+import { CoachResponseRejected, hasDirectMuteRequest, requestsTaskEdit } from './coach/authorization';
 import { parseCoachDecision } from './coach/schema';
 import { defaultCoachProvider } from './coach/provider';
 import type { CoachProvider } from './coach/provider';
@@ -45,7 +45,7 @@ type Ready = { requestId: string; workspaceVersion: number; ready: boolean };
 type Rendered = { stepId: string; interventionId: string; documentVersion: number };
 type Pending = { reason: string; message?: ChatEntry; editorRequest?: EditorRequest };
 type ChatAnalysis = { lostFocus: boolean };
-type EditControl = { id: string; epoch: number; lease: string; deadline: number; editorPath?: string };
+type EditControl = { id: string; epoch: number; lease: string; deadline: number; editorPath?: string; taskEditPath?: string };
 const historyMessages = {
   en: {
     missing: 'There is no matching edit in the active file’s history.',
@@ -321,6 +321,9 @@ export class CoachAdapter {
   private attachRequest(context: CoachContext, pending: Pending): boolean {
     context.trigger = { reason: pending.reason, messageId: pending.message?.messageId ?? null };
     if (pending.reason === 'CHAT') {
+      if (pending.message?.author === 'STUDENT' && requestsTaskEdit(pending.message.text)) {
+        return this.attachTaskRequest(context, pending);
+      }
       const document = context.documents.find(doc => doc.path === context.activeFilePath);
       if (document) {
         const history = this.options.gate.historyStatus(document.path);
@@ -333,6 +336,22 @@ export class CoachAdapter {
     const match = document && this.locateEditorRequest(request, document.content, document.version);
     if (!document || !match) return false;
     context.editorRequest = { ...request, line: match.line, documentVersion: document.version };
+    context.allowedProposalKinds = [];
+    return true;
+  }
+
+  private attachTaskRequest(context: CoachContext, pending: Pending): boolean {
+    const path = context.taskFilePath;
+    const document = context.documents.find(item => item.path === path);
+    if (!path || !document || document.readOnly || !isCoachWriteAllowed(path, this.options.workspace.settings, path)) {
+      this.replyToChat(context.locale === 'en'
+        ? 'I need an editable Markdown task file included in the exercise context in implementation mode. No file was changed.'
+        : 'Potrzebuję zapisywalnego pliku Markdown z treścią zadania w kontekście ćwiczenia w trybie implementacji. Pliki pozostały bez zmian.', pending);
+      return false;
+    }
+    // Project the requested document for this turn only. Leave the actual tab alone until the first saved step.
+    context.activeFilePath = context.taskEditPath = path;
+    context.view = null;
     context.allowedProposalKinds = [];
     return true;
   }
@@ -756,9 +775,12 @@ export class CoachAdapter {
       case 'PROPOSE': return this.applyProposalDecision(decision, context, generation, signal);
       case 'MUTE': return this.applyMuteDecision(decision, context, pending);
       case 'EDIT':
-        await this.executePlan(decision, context, generation, signal, undefined, pending.reason === 'CHAT' ? rejected => {
+        const saved = await this.executePlan(decision, context, generation, signal, undefined, pending.reason === 'CHAT' ? rejected => {
           if (this.canDeliverChat(context, generation, signal)) this.offerStaleEditorPlan(decision, pending, context, rejected);
         } : undefined);
+        if (context.taskEditPath && saved === decision.steps.length && this.isCurrentAnalysis(generation, signal)) {
+          this.replyToChat((context.locale === 'en' ? 'Saved the exercise in ' : 'Zapisano zadanie w pliku ') + decision.path + '.', pending);
+        }
         return;
     }
   }
@@ -929,7 +951,7 @@ export class CoachAdapter {
   private validateEditPlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext): Document {
     const { workspace } = this.options;
     const sentDocument = context.documents.find(doc => doc.path === plan.path);
-    if (!sentDocument || !isCoachWriteAllowed(plan.path, workspace.settings) ||
+    if (!sentDocument || !isCoachWriteAllowed(plan.path, workspace.settings, context.taskEditPath) ||
       plan.workspaceVersion !== workspace.workspaceVersion || plan.workspaceVersion !== context.workspaceVersion)
       throw new Error('STALE_OR_FORBIDDEN_PLAN');
     const document = workspace.getDocument(plan.path);
@@ -945,7 +967,7 @@ export class CoachAdapter {
     return document;
   }
 
-  /** Returns the number of saved steps if the student leaves the file during an editor request. */
+  /** Count saved steps after a task edit or a file switch during an editor request. */
   private async executePlan(plan: Extract<CoachDecision, { kind: 'EDIT' }>, context: CoachContext, generation: number, signal: AbortSignal,
     request?: EditorRequest, offerInChat?: (rejected: boolean) => void): Promise<number | undefined> {
     const { workspace, session, emit } = this.options;
@@ -977,7 +999,7 @@ export class CoachAdapter {
     const deadline = performance.now() + controlTimeoutMs;
     const cutoff = setTimeout(() => this.abort(), controlTimeoutMs);
     try {
-      return await this.commitPlanSteps(plan, document, {id, epoch, lease, deadline, editorPath: request?.path}, generation, signal);
+      return await this.commitPlanSteps(plan, document, {id, epoch, lease, deadline, editorPath: request?.path, taskEditPath: context.taskEditPath}, generation, signal);
     } finally {
       clearTimeout(cutoff);
       this.releaseOwned();
@@ -996,13 +1018,13 @@ export class CoachAdapter {
       const state = session.getSession();
       if (performance.now() >= deadline || state.controlEpoch !== epoch || state.interventionId !== id ||
         state.writeOwner !== 'COACH' || !session.canCoachWrite(plan.path) ||
-        session.leaseClientId !== lease || !isCoachWriteAllowed(plan.path, workspace.settings)) throw new Error('CONTROL_REVOKED');
+        session.leaseClientId !== lease || !isCoachWriteAllowed(plan.path, workspace.settings, control.taskEditPath)) throw new Error('CONTROL_REVOKED');
       const content = applyTextEdit(document.content, step);
       const before = document;
       const baseVersion = before.version;
       // Synchronous auth, disk validation and atomic rename happen before the render ACK.
       document = gate.write({ clientId: lease, sessionId: state.sessionId, controlEpoch: epoch, actor: 'COACH',
-        path: plan.path, baseVersion, content });
+        path: plan.path, baseVersion, content }, control.taskEditPath);
       committed++;
       this.recordCoachEdit(before, document);
       const stepId = randomUUID();
@@ -1014,6 +1036,7 @@ export class CoachAdapter {
       if (!await rendered) return !signal.aborted && switchedFile() ? committed : undefined;
     }
     await this.refreshFingerprint(generation, signal);
+    if (control.taskEditPath) return committed;
   }
 
   private waitReady(requestId: string, version: number, signal: AbortSignal,

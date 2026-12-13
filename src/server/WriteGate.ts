@@ -39,16 +39,16 @@ export class WriteGate {
     if (input.actor === 'COACH' && !this.session.canCoachWrite(input.path)) throw new AppError(403, 'COACH_FORBIDDEN', 'Coach authority is unavailable.');
   }
 
-  private coachPath(relative: string): void {
-    switch (coachWriteDenial(relative, this.workspace.settings)) {
+  private coachPath(relative: string, taskEditPath?: string): void {
+    switch (coachWriteDenial(relative, this.workspace.settings, taskEditPath)) {
       case 'PROTECTED': throw new AppError(403, 'COACH_PATH_FORBIDDEN', 'Coach cannot modify the task description, secrets, or protected files.');
       case 'REVIEW_ONLY': throw new AppError(403, 'COACH_REVIEW_ONLY', 'Coach may write only the configured review notes.');
       case 'SOURCE_ONLY': throw new AppError(403, 'COACH_PATH_FORBIDDEN', 'Coach edits are limited to task source code.');
     }
   }
 
-  write(input: MutationAuth & { path: string; baseVersion: number; content: string }): Document {
-    return this.workspace._withMutation(() => this.writeAuthorized(input).document);
+  write(input: MutationAuth & { path: string; baseVersion: number; content: string }, taskEditPath?: string): Document {
+    return this.workspace._withMutation(() => this.writeAuthorized(input, undefined, true, taskEditPath).document);
   }
 
   historyStatus(path: string): EditHistoryStatus {
@@ -187,10 +187,10 @@ export class WriteGate {
   }
 
   private writeAuthorized(input: MutationAuth & { path: string; baseVersion: number; content: string; editKind?: string },
-      assertScopeCurrent:()=>void = ()=>{}, recordHistory = true): { document: Document; previousContent: string } {
+      assertScopeCurrent:()=>void = ()=>{}, recordHistory = true, taskEditPath?: string): { document: Document; previousContent: string } {
     assertScopeCurrent();this.authorize(input);
     this.workspace._safePath(input.path);
-    if (input.actor === 'COACH') this.coachPath(input.path);
+    if (input.actor === 'COACH') this.coachPath(input.path, taskEditPath);
     const result = this.workspace._replace(input.path, input.baseVersion, input.content, input.actor, () => {assertScopeCurrent();this.authorize(input);});
     if (recordHistory) {
       const interventionId = this.session.state.interventionId;

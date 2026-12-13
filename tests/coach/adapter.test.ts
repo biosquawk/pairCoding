@@ -14,6 +14,8 @@ import type { CoachProvider } from '../../src/server/CoachAdapter';
 import type { CoachContext } from '../../src/server/coach/context';
 import type { ChatEntry, CoachDecision, Run, TextEdit } from '../../src/shared/protocol';
 import { codexDecisionContract } from '../../src/server/coach/schema';
+import { requestsTaskEdit } from '../../src/server/coach/authorization';
+import { coachWriteDenial } from '../../src/server/coach/context';
 import { applyTextEdit } from '../../src/server/coach/edits';
 import { exerciseTurn } from '../../src/server/coach/exerciseContext';
 import { applyWireEdit } from '../../src/services/LiveBackend';
@@ -1156,6 +1158,60 @@ test('max1inflight/latest coalescing and unchanged fingerprint is not reanalyzed
   resolves[1]({ kind: 'SILENT', reason: 'none' }); await delay(20);
   f.adapter.trigger('START'); await delay(20);
   assert.equal(contexts.length, 2); assert.equal(maximum, 1);
+});
+
+test('only a current instruction selects the exercise description, never an old request or a quoted example', () => {
+  for (const text of ['Dopisz do treści bieżącego zadania krok.', 'Stwórz mi nowe ćwiczenie o listach',
+    'Zmień zadanie zgodnie z ustaleniem', 'Please update the current exercise', '/task Teach complexity', '/zadanie Dodaj przykład'])
+    assert.ok(requestsTaskEdit(text), text);
+  for (const text of ['Nie zmieniaj zadania', 'Jak zmienić zadanie?', '"Zmień zadanie"', 'Zmień kod w zadaniu',
+    'Przygotuj nowe zadanie, ale nie zapisuj go.', 'Update the exercise in chat only', '/task'])
+    assert.equal(requestsTaskEdit(text), false, text);
+});
+
+test('chat changes the configured exercise from the code tab once, with the previous goal, normal ACK and edit history', async t => {
+  const goal = 'Zależy mi na złożoności amortyzowanej.';
+  const contexts: Readonly<CoachContext>[] = [];
+  const f = fixture(t, { name: 'chat exercise', mode: 'CODEX', async decide(ctx) {
+    contexts.push(ctx);
+    if (contexts.length === 1) return { kind: 'REPLY', text: 'Zacznijmy od tablic dynamicznych.' };
+    if (contexts.length === 3) return plan(ctx, [insertion], 'challenge.md');
+    return codexDecisionContract(ctx).parse({ kind: 'EDIT', steps: [
+      { startLine: 2, deleteLines: 0, insertText: 'Oszacuj koszt powiększania tablicy.' }
+    ] });
+  } });
+  f.session.noteCommittedEditorPath('main.py');
+  f.adapter.trigger('CHAT', chat('goal', goal));
+  await until(() => f.events.some(e => e.type === 'CHAT_REPLY'));
+  f.adapter.trigger('CHAT', chat('apply', 'Rozszerz bieżące zadanie zgodnie z ustaleniem.'));
+  await until(() => f.events.some(e => e.type === 'CHAT_REPLY' && e.payload.replyTo === 'apply'));
+  assert.equal(contexts[1].taskEditPath, 'challenge.md');
+  assert.ok(contexts[1].messages.some(message => message.text === goal));
+  assert.ok(exerciseTurn(contexts[1]).input.activeFileLines);
+  assert.equal(f.events.filter(e => e.type === 'CONTROL_PREPARE').length, 1);
+  assert.equal(f.events.find(e => e.type === 'COACH_STEP_EDIT')!.payload.path, 'challenge.md');
+  const expected = '# challenge\nOszacuj koszt powiększania tablicy.';
+  assert.equal(readFileSync(join(f.root,'challenge.md'), 'utf8'), expected);
+  assert.equal(f.gate.historyStatus('challenge.md').undo, 1);
+  assert.equal(f.workspace.getDocument('main.py').content, 'a\n');
+  f.adapter.trigger('CHAT', chat('explain', 'Dlaczego?'));
+  await until(() => f.events.some(e => e.type === 'ERROR'));
+  assert.equal(contexts[2].taskEditPath, undefined);
+  assert.equal(f.workspace.getDocument('challenge.md').content, expected);
+});
+
+test('a task edit cannot modify source, config, fixtures, hidden files or code review tasks', async t => {
+  const f = fixture(t, { name: 'wrong target', mode: 'CODEX', async decide(ctx) { return plan(ctx); } });
+  for (const path of ['AGENTS.md', 'fixtures/lesson.md', 'config/settings.md', 'settings.toml', 'main.py', '.git/task.md'])
+    assert.equal(coachWriteDenial(path, { ...f.workspace.settings, taskFilePath:path }, path), 'PROTECTED');
+  f.adapter.trigger('CHAT', chat('wrong', '/zadanie dopisz krok'));
+  await until(() => f.events.some(e => e.type === 'ERROR'));
+  assert.equal(f.events.some(e => e.type === 'CONTROL_PREPARE'), false);
+  assert.equal(f.workspace.getDocument('main.py').content, 'a\n');
+  f.workspace.updateSettings({...f.workspace.settings,taskMode:'CODE_REVIEW'});
+  f.adapter.trigger('CHAT', chat('review', 'Zmień zadanie.'));
+  await until(() => f.events.some(e => e.type === 'CHAT_REPLY' && e.payload.replyTo === 'review'));
+  assert.equal(f.events.some(e => e.type === 'CONTROL_PREPARE'), false);
 });
 
 test('TEST-021 task description is rejected before control; review notes accepted', async t => {

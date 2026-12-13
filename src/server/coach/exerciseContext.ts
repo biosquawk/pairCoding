@@ -209,7 +209,7 @@ function activeSourceView(context: Readonly<CoachContext>, active?: Document, pr
   // from the thread's document state or from the fresh turn's documents.
   if (!active || context.fileHistory?.preview) return undefined;
   const showLineNumbers = context.editorRequest?.intent === 'EDIT' ||
-    (context.trigger?.reason === 'CHAT' && !active.readOnly && isCoachWriteAllowed(active.path, context));
+    (context.trigger?.reason === 'CHAT' && !active.readOnly && isCoachWriteAllowed(active.path, context, context.taskEditPath));
   if (!showLineNumbers) return undefined;
   const { lines, complete } = numberedLines(active.content, context.editorRequest?.line ?? context.view?.cursor?.line ?? 1);
   // An excerpt only matches the original full source, including edits outside its visible lines.
