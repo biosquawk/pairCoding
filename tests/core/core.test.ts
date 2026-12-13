@@ -324,6 +324,34 @@ test('AC016/017: HIDDEN revokes coach, timer policy/manual/cooldown survive focu
   } finally { f.close(); }
 });
 
+test('timer start preserves READY until the lease, limit and hidden policy are valid', t => {
+  const f = fixture();
+  t.after(f.close);
+  f.session.releaseLease('tab-1');
+  assert.throws(() => f.session.start(null, false), error('LEASE_REQUIRED', 403));
+  assert.equal(f.session.state.lifecycle, 'READY');
+
+  assert.equal(f.session.claimLease('tab-1'), true);
+  for (const limitMs of [999, 1000.5, 86_400_001]) {
+    assert.throws(() => f.session.start(limitMs, false), error('INVALID_TIMER', 400));
+  }
+  assert.throws(() => f.session.start(null, null as unknown as boolean), error('INVALID_TIMER', 400));
+  assert.equal(f.session.state.lifecycle, 'READY');
+  assert.equal(f.session.state.timer.status, 'STOPPED');
+  assert.equal(f.session.state.timer.limitMs, null);
+  assert.equal(f.session.state.timer.pauseOnHidden, true);
+
+  const started = f.session.start(86_400_000, false);
+  assert.equal(started.lifecycle, 'RUNNING');
+  assert.equal(started.timer.limitMs, 86_400_000);
+  assert.equal(started.timer.pauseOnHidden, false);
+  assert.throws(() => f.session.start(1000, true), error('SESSION_ALREADY_STARTED', 409));
+  assert.equal(f.session.state.timer.limitMs, started.timer.limitMs);
+
+  f.session.close();
+  assert.throws(() => f.session.start(null, false), error('SESSION_CLOSED', 503));
+});
+
 test('AC018/022: OVERTIME once, no auto finish; FINISHED still permits manual edits', async () => {
   const f = fixture();
   try {
