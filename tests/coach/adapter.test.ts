@@ -1235,6 +1235,30 @@ test('only a current instruction selects the exercise description, never an old 
     assert.equal(requestsTaskEdit(text), false, text);
 });
 
+test('a chat request to edit code gets one local confirmation after the final render ACK', async t => {
+  let calls = 0;
+  const f = fixture(t, {name:'chat edit', mode:'CODEX',async decide(ctx) {
+    calls++;
+    return plan(ctx);
+  }});
+  f.controls.autoRender = false;
+  f.session.noteCommittedEditorPath('main.py');
+  f.adapter.trigger('CHAT',chat('edit-code','Dodaj dwa znaki na początku pliku.'));
+  const replies = () => f.events.filter(e => e.type === 'CHAT_REPLY' && e.payload.replyTo === 'edit-code');
+  const steps = () => f.events.filter(e => e.type === 'COACH_STEP_EDIT');
+  for (let index = 0; index < 2; index++) {
+    await until(() => steps().length === index + 1);
+    assert.equal(replies().length,0);
+    const step = steps()[index].payload;
+    f.adapter.stepRendered({stepId:step.stepId, interventionId:step.interventionId, documentVersion:step.version});
+  }
+  await until(() => f.session.state.writeOwner === 'STUDENT');
+  assert.equal(readFileSync(join(f.root,'main.py'),'utf8'),'xxa\n');
+  assert.equal(calls,1);
+  assert.equal(replies().length,1);
+  assert.match(replies()[0].payload.text,/Zapisano.*main\.py/);
+});
+
 test('chat changes the configured exercise from the code tab once, with the previous goal, normal ACK and edit history', async t => {
   const goal = 'Zależy mi na złożoności amortyzowanej.';
   const contexts: Readonly<CoachContext>[] = [];
