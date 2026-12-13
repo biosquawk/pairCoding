@@ -38,6 +38,32 @@ test('local failure hint connects the current JUnit assertion to the open file w
     assert.equal(testFailureHint(run,{...session,...change},file,'pl'),null);
 });
 
+test('local JUnit feedback prioritizes a usable line in the open class and its nested tests', () => {
+  const file = {path:'src/test/java/example/ListTest.java', version:7, content:'class ListTest {\n  // test\n}'} as Document;
+  const session = {workspaceVersion:10, coachMode:'ACTIVE_WATCHING', aiStatus:'READY',
+    writeOwner:'STUDENT', presence:'FOCUSED', lifecycle:'READY'} as Session;
+  const run = { runId:'run', finishedAt:'now', mode:'RUN_TESTS', testOutcome:'FAILED', status:'FAILED',
+    workspaceChangedDuringRun:false, workspaceVersionAtStart:10,
+    outputTail:'[ERROR]   other.ListTest.missing:2 expected: <9> but was: <0>\n' +
+      '[ERROR]   example.ListTest.oldLine:123 expected: <7> but was: <15>\n' +
+      '[ERROR]   example.ListTest$Cases.remove:2 expected: <[-1, -2]> but was: <[-1, -3]>\n' } as RunV2;
+  for (const locale of ['pl','en']) {
+    const hint = testFailureHint(run,session,file,locale)!;
+    assert.equal(hint.line,2);
+    assert.match(hint.text,/remove/);
+    assert.match(hint.text,locale==='pl' ? /indeksie 1\b/ : /index 1\b/);
+    assert.doesNotMatch(hint.text,/missing|oldLine/);
+  }
+  const single={...run,outputTail:'[ERROR] ListTest.empty:3 expected: <[]> but was: <[5]>'};
+  const empty=testFailureHint(single,session,file,'en')!;
+  assert.equal(empty.line,3);
+  assert.match(empty.text,/length/);
+  assert.doesNotMatch(empty.text,/index 0\b/);
+  const other=testFailureHint(run,session,{...file,path:'src/Main.java'},'en')!;
+  assert.equal(other.line,1);
+  assert.match(other.text,/missing/);
+});
+
 test('local compiler guidance follows the active Java file without displaying paths or source text', () => {
   const file = {path:'src/demo/Example.java', version:7, content:'class Example {\n  int x\n}'} as Document;
   const session = {workspaceVersion:10, coachMode:'ACTIVE_WATCHING', aiStatus:'READY',

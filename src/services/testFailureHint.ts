@@ -3,22 +3,54 @@ import type { RunV2 } from '../shared/runtime-v2';
 import type { CoachHintBubble } from '../types/paircoach';
 
 // Only display bounded identifiers and numbers. Console output can contain private text.
-const assertion = /^\[ERROR\][ \t]+([\p{L}\p{N}_$.]{1,160})\.([\p{L}\p{N}_$]{1,80}):(\d{1,7})[ \t]+expected: <([0-9., +[\]-]{1,64})> but was: <([0-9., +[\]-]{1,64})>/mu;
+const assertion = /^\[ERROR\][ \t]+([\p{L}\p{N}_$.]{1,160})\.([\p{L}\p{N}_$]{1,80}):(\d{1,7})[ \t]+expected: <([0-9., +[\]-]{1,64})> but was: <([0-9., +[\]-]{1,64})>/gmu;
+
+function relevantAssertion(output: string, file: Document) {
+  let first: RegExpMatchArray | undefined;
+  let lineCount: number | undefined;
+  for (const match of output.matchAll(assertion)) {
+    first ??= match;
+    const owner = match[1].replaceAll('.', '/');
+    // JUnit names nested tests as Outer$Nested. Preserve the package path.
+    const sameSource = (name: string) => file.path === name + '.java' || file.path.endsWith('/' + name + '.java');
+    if (!sameSource(owner) && !sameSource(owner.replace(/\$[^/]+$/, ''))) continue;
+    const line = Number(match[3]);
+    lineCount ??= file.content.split('\n').length;
+    if (line > 0 && line <= lineCount) return {match, line};
+  }
+  return {match:first, line:1};
+}
+
+function assertionAdvice(expected: string, actual: string, en: boolean): string {
+  const values = (list: string) => {
+    if (!/^\[(?:[+-]?\d+(?:, *[+-]?\d+)*)?\]$/.test(list)) return null;
+    return list === '[]' ? [] : list.slice(1,-1).split(/, */);
+  };
+  const left = values(expected), right = values(actual);
+  if (left && right) {
+    const index = left.findIndex((value, i) => i < right.length && value !== right[i]);
+    if (index >= 0) return en
+      ? 'The first difference is at index ' + index + ' (counting from zero). Which step put that value there?'
+      : 'Wyniki różnią się po raz pierwszy przy indeksie ' + index + ' (licząc od zera). Który krok umieścił tam tę wartość?';
+    if (left.length !== right.length) return en
+      ? 'The lists differ in length. When did the extra or missing element first matter?'
+      : 'Listy mają różną długość. W którym kroku pojawił się nadmiarowy element albo zabrakło jednego?';
+  }
+  return en ? 'Trace the input by hand. At which step do the results first differ?'
+    : 'Prześledź dane ręcznie. W którym kroku wyniki zaczynają się różnić?';
+}
 
 function failureDetail(run: RunV2, file: Document, en: boolean) {
-  const match = assertion.exec(run.outputTail);
+  const {match, line} = relevantAssertion(run.outputTail, file);
   if (!match) return {
     line: 1,
     text: en ? 'Start with the first failed test in the console. Trace its input with the smallest example that still fails.'
       : 'Znajdź w konsoli pierwszy nieudany test. Prześledź jego dane na najmniejszym przykładzie, który nadal nie przechodzi.',
   };
-  const [, owner, method, row, expected, actual] = match;
-  const test = owner.replaceAll('.', '/') + '.java';
-  const sameFile = file.path === test || file.path.endsWith('/' + test);
-  const line = sameFile && Number(row) <= file.content.split('\n').length ? Math.max(1, Number(row)) : 1;
-  return { line, text: en
-    ? method + ' expected ' + expected + ' but got ' + actual + '. Trace the input by hand. At which step do the results first differ?'
-    : 'Test ' + method + ' oczekiwał ' + expected + ', a dostał ' + actual + '. Prześledź dane ręcznie. W którym kroku wyniki zaczynają się różnić?' };
+  const [, , method, , expected, actual] = match;
+  const summary = en ? method + ' expected ' + expected + ' but got ' + actual
+    : 'Test ' + method + ' oczekiwał ' + expected + ', a dostał ' + actual;
+  return {line, text: summary + '. ' + assertionAdvice(expected, actual, en)};
 }
 
 const compilation = /^\[ERROR\][ \t]+([^\r\n]{1,1024}\.java):\[(\d{1,7}),\d{1,7}\][ \t]+([^\r\n]{1,256})/gm;
