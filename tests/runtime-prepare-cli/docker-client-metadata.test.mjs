@@ -240,7 +240,10 @@ test('actual remainder outer sequence retains writes and propagates same capabil
   let nested = false;
   assert.throws(() => executeRemainderPlan(plan, { buildPlan: () => structuredClone(plan), spawnSync: (exe, argv, options) => {
     const result = childTransport(calls)(exe, argv, options);
-    if (argv[4] === 'container') return { status: 1, stdout: '', stderr: 'No such container: ' + plan.failure.exactContainerId };
+    if (argv[4] === 'container') {
+      assert.deepEqual(argv.slice(4), ['container','inspect',plan.failure.exactContainerId]);
+      return { status: 1, stdout: '[]\n', stderr: 'Error response from daemon: No such container: ' + plan.failure.exactContainerId + '\n' };
+    }
     return result;
   }, prepare: (request, execute, deadline, expected, transport) => {
     nested = true; assert.deepEqual(helper.dockerClientEnvironment(transport.clientState), calls[0].options.env); assert.equal(transport.configDirectory, path.dirname(calls[0].argv[3]));

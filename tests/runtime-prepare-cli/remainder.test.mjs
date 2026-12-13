@@ -78,14 +78,19 @@ test('conflicting create ID and a cleanup reporting an error are not a completed
  }
 });
 
-test('missing a different container cannot establish absence of the failed one',t=>{
+for(const [reason,output] of [
+ ['a different container',{stdout:'[]',stderr:'Error: No such container: '+'d'.repeat(64)}],
+ ['an unqualified message',{stdout:'',stderr:'No such container: '+'c'.repeat(64)}],
+ ['conflicting inspect output',{stdout:'[{}]',stderr:'Error response from daemon: No such container: '+'c'.repeat(64)}],
+ ['a second diagnostic',{stdout:'[]',stderr:'Error: No such container: '+'c'.repeat(64)+'\nconnection lost'}],
+])test('remainder cannot establish absence from '+reason,t=>{
  const f=fixture(t);
  const plan={options:{outputRoot:f.next},engine,sourceInventory:[],maxElapsedMs:5000,maxCommandMs:2000,reuse:[],failure:{exactContainerId:'c'.repeat(64)}};
  const calls=[];
  assert.throws(()=>executeRemainderPlan(plan,{buildPlan:()=>structuredClone(plan),spawnSync:(_exe,argv)=>{
    calls.push(argv[4]);
    if(argv[4]==='info')return {status:0,stdout:JSON.stringify(engine),stderr:''};
-   return {status:1,stdout:'[]',stderr:'Error: No such container: '+'d'.repeat(64)};
+   return {status:1,...output};
  }}),/old failed resource/);
  assert.deepEqual(calls,['info','container']);
 });
