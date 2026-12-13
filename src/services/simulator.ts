@@ -439,9 +439,23 @@ export class MockBackendSimulator {
     this.emit('STATE_CHANGED', this.getFullState());
   }
 
+  private interruptDemo() {
+    if (this.writeOwner !== 'COACH') return;
+    this.isInterventionAborted = true;
+    this.controlEpoch++;
+    this.releaseDemoControl();
+  }
+
+  private releaseDemoControl() {
+    this.writeOwner = 'STUDENT';
+    this.coachMode = this.projectSettings.aiConsent ? 'ACTIVE_WATCHING' : 'UNAVAILABLE';
+    this.aiStatus = this.projectSettings.aiConsent ? 'READY' : 'OFF';
+    this.currentInterventionId = null;
+  }
+
   // Coach Intervention: live typing demonstration
   public async startCoachDemonstration(stepsOverride?: CoachEditStep[]) {
-    if (this.writeOwner === 'COACH') return;
+    if (this.writeOwner === 'COACH' || this.isOffline) return;
 
     if (!this.projectSettings.aiConsent) {
       this.addChatMessage('SYSTEM', 'Pokaz trenera jest niedostępny: zgoda AI (aiConsent) jest wyłączona w ustawieniach projektu.');
@@ -455,8 +469,8 @@ export class MockBackendSimulator {
       return;
     }
     if (this.activePath !== target) this.setActivePath(target);
-    if (this.currentScenario !== scenario) return;
-    const interventionId = `interv-${Date.now()}`;
+    if (this.currentScenario !== scenario || this.isOffline || !this.projectSettings.aiConsent) return;
+    const interventionId = `interv-${crypto.randomUUID()}`;
     const isCurrent = () => this.currentScenario === scenario &&
       !this.isInterventionAborted && this.currentInterventionId === interventionId;
     this.currentInterventionId = interventionId;
@@ -465,7 +479,7 @@ export class MockBackendSimulator {
 
     // Record automatic recovery snapshot before coach intervention
     this.snapshots.unshift({
-      id: `snap-${Date.now()}`,
+      id: `snap-${interventionId}`,
       label: `Przed pokazem trenera (${new Date().toLocaleTimeString()})`,
       timestamp: Date.now(),
       files: Array.from(this.files.values()).map((f) => ({ path: f.path, content: f.content })),
@@ -482,34 +496,29 @@ export class MockBackendSimulator {
         : '🤖 Przejmuję klawiaturę, aby pokazać Ci zoptymalizowaną konstrukcję w kodzie. Wciśnij 2× Esc lub kliknij przycisk na pasku, jeśli chcesz mi przerwać!'
     );
 
+    if (!isCurrent()) return;
     this.emit('COACH_DEMO_STARTED', { interventionId, path: this.activePath, controlEpoch: this.controlEpoch });
     this.emit('STATE_CHANGED', this.getFullState());
 
     const steps = stepsOverride?.length ? stepsOverride : this.defaultCoachDemoSteps(interventionId);
 
     // Apply steps sequentially with delay
+    await this.playDemoSteps(steps,isCurrent);
+    if (!isCurrent()) return;
+    this.releaseDemoControl();
+    this.addChatMessage('COACH', '🏁 Zakończyłem pokaz. Oddaję Ci kontrolę nad edytorem. Sprawdź testy!');
+    if (this.currentScenario !== scenario) return;
+    this.emit('COACH_DEMO_FINISHED', { interventionId });
+    this.emit('STATE_CHANGED', this.getFullState());
+  }
+
+  private async playDemoSteps(steps: readonly CoachEditStep[], current: () => boolean) {
     for (const step of steps) {
-      step.controlEpoch = this.controlEpoch;
-
-      if (!isCurrent()) break;
-
-      await new Promise((resolve) => setTimeout(resolve, step.delayMs || 1200));
-
-      if (!isCurrent()) break;
-
-      // Emit step to client
-      this.emit('COACH_STEP', step);
-    }
-
-    // Finished or aborted
-    if (isCurrent()) {
-      this.writeOwner = 'STUDENT';
-      this.coachMode = this.projectSettings.aiConsent ? 'ACTIVE_WATCHING' : 'UNAVAILABLE';
-      this.aiStatus = this.projectSettings.aiConsent ? 'READY' : 'OFF';
-      this.currentInterventionId = null;
-      this.addChatMessage('COACH', '🏁 Zakończyłem pokaz. Oddaję Ci kontrolę nad edytorem. Sprawdź testy!');
-      this.emit('COACH_DEMO_FINISHED', { interventionId });
-      this.emit('STATE_CHANGED', this.getFullState());
+      if (!current()) return;
+      const captured = {...step, controlEpoch: this.controlEpoch};
+      await new Promise((resolve) => setTimeout(resolve, captured.delayMs || 1200));
+      if (!current()) return;
+      this.emit('COACH_STEP', captured);
     }
   }
 
@@ -1028,6 +1037,7 @@ export class MockBackendSimulator {
 
     // AI consent effect
     if (!settings.aiConsent) {
+      this.interruptDemo();
       this.aiStatus = 'OFF';
       this.coachMode = 'UNAVAILABLE';
       this.addChatMessage('SYSTEM', 'Ustawienia zaktualizowane: Wyłączono zgodę AI (aiConsent = false). Trener AI nie będzie interweniował.');
@@ -1091,6 +1101,7 @@ export class MockBackendSimulator {
   public toggleOffline(force?: boolean) {
     this.isOffline = force !== undefined ? force : !this.isOffline;
     if (this.isOffline) {
+      this.interruptDemo();
       this.addChatMessage('SYSTEM', '🔌 Utracono połączenie z serwerem. Zmiany niepotwierdzone (status szary).');
     } else if (this.fileConflict) {
       this.addChatMessage('SYSTEM', `🟢 Połączenie z serwerem przywrócone. Rozstrzygnij konflikt pliku ${this.fileConflict.path}.`);

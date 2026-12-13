@@ -3,6 +3,9 @@ import test from 'node:test';
 import { MOCK_SCENARIOS } from '../../src/data/mockScenarios';
 import { MockBackendSimulator } from '../../src/services/simulator';
 import type { CoachEditStep } from '../../src/types/paircoach';
+import { createElement, type ComponentProps } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { DevSimulatorBar } from '../../src/components/DevSimulatorBar';
 
 test('changing one demo exercise preserves the original and the other open demo', () => {
   const template = structuredClone(MOCK_SCENARIOS[0]);
@@ -318,4 +321,59 @@ test('switching demo projects during snapshot delivery keeps the newly opened fi
   assert.equal(simulator.getFullState().scenario.id, next.id);
   assert.equal(simulator.getFile(source.path)?.content, source.content);
   assert.equal(simulator.getFullState().workspaceVersion, 1);
+});
+
+test('live mode never advertises a simulated coach demonstration or a simulated solution',()=>{
+  const props:ComponentProps<typeof DevSimulatorBar>={
+    transportMode:'LIVE_BACKEND',currentScenarioId:MOCK_SCENARIOS[0].id,isOffline:false,
+    onTransportMode:()=>{},onSelectScenario:()=>{},onStartCoachDemo:()=>{},onShowBubble:()=>{},
+    onShowPointer:()=>{},onTriggerProposal:()=>{},onExternalFileSync:()=>{},onToggleOffline:()=>{},onSimulateReportFailure:()=>{},
+  };
+  const live=renderToStaticMarkup(createElement(DevSimulatorBar,props));
+  assert.doesNotMatch(live,/Live Typing|ACTION_PROPOSAL/);
+  assert.ok(!live.includes(props.currentScenarioId));
+  for (const isOffline of [false,true]) {
+    const demo=renderToStaticMarkup(createElement(DevSimulatorBar,{...props,transportMode:'MOCK_SIMULATOR',isOffline}));
+    assert.match(demo,/Live Typing/);
+    assert.ok(demo.includes(props.currentScenarioId));
+    assert.match(demo,isOffline?/Offline/:/Online/);
+  }
+});
+
+for (const interruption of ['offline','consent'] as const) {
+  test('demo returns control immediately and never resumes old steps after '+interruption,async t=>{
+    t.mock.timers.enable({apis:['setTimeout']});
+    const simulator=new MockBackendSimulator();
+    const settings=simulator.getFullState().projectSettings;
+    const steps: CoachEditStep[]=[];
+    t.after(simulator.subscribe('COACH_STEP',(_,step)=>steps.push(step)));
+    const demo=simulator.startCoachDemonstration();
+    const epoch=simulator.getFullState().controlEpoch;
+    assert.equal(simulator.getFullState().writeOwner,'COACH');
+    if(interruption==='offline') simulator.toggleOffline(true);
+    else simulator.updateProjectSettings({...settings,aiConsent:false});
+    assert.notEqual(simulator.getFullState().writeOwner,'COACH');
+    assert.ok(simulator.getFullState().controlEpoch>epoch);
+    const snapshots=simulator.getSnapshots().length;
+    const denied=simulator.startCoachDemonstration();
+    assert.equal(simulator.getSnapshots().length,snapshots);
+    if(interruption==='offline') simulator.toggleOffline(false);
+    else simulator.updateProjectSettings(settings);
+    assert.equal(simulator.getFullState().writeOwner,'STUDENT');
+    assert.equal(simulator.getFullState().stats.userVetoCount,0);
+    t.mock.timers.tick(5000);
+    await Promise.all([demo,denied]);
+    assert.deepEqual(steps,[]);
+  });
+}
+
+test('switching scenarios during the opening chat never announces a demonstration in the next exercise',async t=>{
+  const simulator=new MockBackendSimulator();
+  const started:string[]=[];
+  t.after(simulator.subscribe('COACH_DEMO_STARTED',(_,event)=>started.push(event.path)));
+  t.after(simulator.subscribe('CHAT_UPDATED',()=>simulator.loadScenario(MOCK_SCENARIOS[1])));
+  await simulator.startCoachDemonstration();
+  assert.deepEqual(started,[]);
+  assert.equal(simulator.getFullState().writeOwner,'STUDENT');
+  assert.equal(simulator.getFullState().scenario.id,MOCK_SCENARIOS[1].id);
 });
