@@ -1,5 +1,5 @@
 import type { CompletionProjectionCodec, CompletionProjectionInput } from './CompletionProjection';
-import { projectCompletion } from './CompletionProjection';
+import { fitsLanguageResponse, projectCompletion } from './CompletionProjection';
 import { LANGUAGE_LIMITS } from '../../shared/language-v2';
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const identifier = /^[_\p{ID_Start}][_\p{ID_Continue}]*$/u;
@@ -16,7 +16,7 @@ export function normalizePylspCompletion(raw: unknown, input: CompletionProjecti
   if (Array.isArray(raw)) items = raw;
   else if (record(raw) && Array.isArray(raw.items) && typeof raw.isIncomplete === 'boolean' && !Object.hasOwn(raw, 'itemDefaults')) items = raw.items;
   else return raw;
-  try { if (items.length > LANGUAGE_LIMITS.completionItems || Buffer.byteLength(JSON.stringify(raw)) > LANGUAGE_LIMITS.responseBytes) return null; } catch { return null; }
+  if (items.length > LANGUAGE_LIMITS.completionItems || !fitsLanguageResponse(raw)) return null;
   const { position } = input.request, content = codec.normalizeContent(input.content), line = content.split('\n')[position.line - 1], column = position.column - 1;
   // No right-hand identifier suffix: never guess overwrite semantics when the cursor is inside a word.
   const right = [...line.slice(column)][0]; if (right && /^[_\p{ID_Continue}]$/u.test(right)) return [];
