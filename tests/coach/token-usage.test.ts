@@ -73,9 +73,11 @@ test('live token readings persist a buffered receipt after the ledger lock clear
   try {
     const call=start();
     call.markStarted();
-    assert.equal(store.snapshot(measurement).session.pending,1);
-    assert.equal(store.snapshot(measurement).storageError,true);
+    const pending=store.snapshot(measurement);
+    assert.equal(pending.session.pending,1);
+    assert.equal(pending.storageError,true);
     call.complete({inputTokens:100,cachedInputTokens:64,outputTokens:7});
+    store.record(measurement,pending.recent[0]); // A replay must not downgrade the buffered measurement.
     assert.equal(store.snapshot(measurement).session.pending,0);
     assert.equal(store.snapshot(measurement).session.totalTokens,107);
     assert.equal(store.snapshot(measurement).storageError,true);
@@ -96,6 +98,28 @@ test('live token readings persist a buffered receipt after the ledger lock clear
   assert.equal(durable.session.calls,2);
   assert.equal(durable.session.totalTokens,130);
   assert.deepEqual(store.snapshot(measurement).session,durable.session);
+});
+
+test('recovering an older receipt preserves chronological order in recent calls', t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-usage-recent-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const project=randomUUID(), measurement=randomUUID();
+  const oldCall={measurementId:measurement,callId:randomUUID(),provider:'CODEX',model:'test-model',
+    reason:'EDITOR',startedAt:'2026-01-01T10:00:00.000Z'} as const;
+  const store=new TokenUsageStore(directory,project);
+  const {measurementId,...call}=oldCall;
+  const latest={...call,callId:randomUUID(),reason:'CHAT',startedAt:'2026-01-01T11:00:00.000Z',
+    status:'MEASURED',counts:{totalTokens:23,inputTokens:20,cachedInputTokens:0,outputTokens:3}} as const;
+  store.record(measurementId,latest);
+  const receipt=journalCodexCall(directory,oldCall);
+  receipt.started();
+  receipt.measured({totalTokens:107,inputTokens:100,cachedInputTokens:64,outputTokens:7});
+  receipt.close(0,200);
+
+  const {recent,session}=new TokenUsageStore(directory,project).snapshot(measurement);
+  assert.deepEqual(recent.map(item=>item.callId),[latest.callId,oldCall.callId]);
+  assert.equal(session.calls,2);
+  assert.equal(session.totalTokens,130);
 });
 
 test('a damaged ledger still shows recovered Codex usage and reconciles it when the ledger returns', t=>{

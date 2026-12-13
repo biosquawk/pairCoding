@@ -11,6 +11,12 @@ type State = { version: 1; projectId: string; startedAt: string; revision: numbe
 const maxBytes = 8 * 1024 * 1024;
 const validId = (value: unknown) => typeof value === 'string' && /^[a-z0-9-]{36}$/i.test(value);
 const tokenFields = ['inputTokens', 'cachedInputTokens', 'outputTokens'] as const;
+const receiptOrder = { PENDING: 0, UNMEASURED: 1, MEASURED: 2 } as const;
+
+function advancesReceipt(previous: Entry, next: Entry): boolean {
+  return previous.owner === next.owner && previous.measurementId === next.measurementId &&
+    receiptOrder[previous.status] < receiptOrder[next.status];
+}
 
 function sum(entries: Entry[]): TokenUsageTotals {
   const totals = { ...emptyTokenTotals(), reasoningTokens: 0, missingCacheCalls: 0,
@@ -136,11 +142,15 @@ export class TokenUsageStore {
   }
 
   record(measurementId: string, call: TokenUsageCall): void {
-    this.unwritten.set(call.callId, { ...call, measurementId, owner: this.owner });
-    this.summary = undefined;
-    if (this.unwritten.size > 256) {
-      this.unwritten.delete(this.unwritten.keys().next().value!);
-      this.lostReceipts = true;
+    const entry = { ...call, measurementId, owner: this.owner };
+    const previous = this.unwritten.get(call.callId);
+    if (!previous || advancesReceipt(previous, entry)) {
+      this.unwritten.set(call.callId, entry);
+      this.summary = undefined;
+      if (this.unwritten.size > 256) {
+        this.unwritten.delete(this.unwritten.keys().next().value!);
+        this.lostReceipts = true;
+      }
     }
     this.flushBufferedReceipts();
   }
@@ -167,9 +177,7 @@ export class TokenUsageStore {
         changed = true;
         continue;
       }
-      const previous = entries[known];
-      if (previous.owner !== entry.owner || previous.measurementId !== entry.measurementId || previous.status === 'MEASURED' ||
-          entry.status === 'PENDING' || previous.status === entry.status) continue;
+      if (!advancesReceipt(entries[known], entry)) continue;
       entries[known] = entry;
       changed = true;
     }
@@ -191,9 +199,11 @@ export class TokenUsageStore {
       }
       this.applyBufferedReceipts(entries);
       const session = entries.filter(entry => entry.measurementId === measurementId);
+      // Recovery can append a historical receipt after newer calls.
+      const recent = [...entries].reverse().sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt));
       this.summary = {
         measurementId, revision, startedAt, session: sum(session), project: sum(entries),
-        recent: entries.slice(-12).reverse().map(({ measurementId, owner, ...call }) => call),
+        recent: recent.slice(0, 12).map(({ measurementId, owner, ...call }) => call),
       };
     }
     return structuredClone({ ...this.summary, storageError: this.storageError || this.lostReceipts });
