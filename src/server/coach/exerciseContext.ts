@@ -415,7 +415,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     .update(JSON.stringify([inventory.workspaceFileCount, [...inventory.workspaceFiles].sort()])).digest('hex');
   const inventoryChanged = inventoryFingerprint !== previous?.inventoryFingerprint;
   const turn = {
-    locale: context.locale ?? 'pl', request, taskFilePath: context.taskFilePath, activeFilePath: active?.path,
+    locale: context.locale ?? 'pl', taskFilePath: context.taskFilePath, activeFilePath: active?.path,
     workspaceFiles: inventoryChanged ? inventory.workspaceFiles : undefined,
     workspaceFileCount: inventoryChanged ? inventory.workspaceFileCount : undefined,
     durableProject: memory.snapshot,
@@ -440,14 +440,15 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     addChangedObservedDocuments(targets, observed, previous);
     const sent = new Map(previous.sent);
     const changes = documentChanges(targets, sent, observed, previous.observed, context.omittedPaths, representedPath);
-    return { input: { changes, ...turn }, state: { ...state, sent } };
+    return { input: { changes, ...turn, request }, state: { ...state, sent } };
   }
   return {
     input: {
       taskMode: context.taskMode,
       documents: [...targets.values()].filter(document => document.path !== representedPath),
-      recentChat: recentChat.map(recentChatExcerpt),
       ...turn,
+      recentChat: recentChat.map(recentChatExcerpt),
+      request,
     },
     state: { ...state, sent: targets },
   };

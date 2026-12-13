@@ -624,6 +624,9 @@ test('Codex receives locale, project memory, history and the current chat or edi
   const chatInput=JSON.parse(chat.input);
   assert.match(chat.instructions, /top-level applicationTurnRules/);
   assert.match(chatInput.applicationTurnRules, /MUTE requires an explicit current request/);
+  assert.doesNotMatch(chatInput.applicationTurnRules, /avoid repeating answers/i);
+  assert.match(chatInput.applicationTurnRules, /different inputs can give the same answer/i);
+  assert.deepEqual(Object.keys(chatInput).slice(-3), ['recentChat', 'request', 'applicationTurnRules']);
   assert.match(chatInput.applicationTurnRules, /selected ENGLISH/);
   assert.match(chat.instructions, /memoryNote/);
   assert.doesNotMatch(chatInput.applicationTurnRules, /HISTORY_APPLY|HISTORY_READ/);
