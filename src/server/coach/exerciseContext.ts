@@ -31,6 +31,7 @@ export interface ExerciseCheckpoint {
   model?: string;
   turns: number;
   inputTokens: number;
+  lastInputTokens?: number;
   lastUsedAtMs?: number;
   sent: Document[];
   observed: Document[];
@@ -57,12 +58,13 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
     entries.reduce((bytes, doc) => bytes + Buffer.byteLength(doc.content), 0) <= 262144;
   const fingerprints = [c.projectFingerprint, c.sprintFingerprint, c.snapshotFingerprint,
     c.inventoryFingerprint, c.numberedSourceFingerprint, c.contextScopeFingerprint];
-  const optionalCounters = [c.lastUsedAtMs, c.freshTurnsRemaining];
+  const optionalCounters = [c.lastUsedAtMs, c.freshTurnsRemaining, c.lastInputTokens];
   return typeof c.id === 'string' && /^[a-f0-9-]{36}$/i.test(c.id) && validNumber(c.turns) &&
     validNumber(c.inputTokens) && (c.runId === null || typeof c.runId === 'string') &&
     (c.runSummaryOnly === undefined || c.runSummaryOnly === true && c.runId !== null) && documents(c.sent) && documents(c.observed) &&
     (c.model === undefined || isModelId(c.model)) &&
     optionalCounters.every(value => value === undefined || validNumber(value)) &&
+    (c.lastInputTokens ?? 0) <= c.inputTokens &&
     (c.freshTurnsRemaining ?? 0) <= freshTurnsAfterCacheMiss &&
     fingerprints.every(validFingerprint);
 }

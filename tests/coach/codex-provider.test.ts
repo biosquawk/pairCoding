@@ -152,6 +152,41 @@ test('a growing exercise thread rotates before another expensive resume', async 
   }
 });
 
+test('a costly last turn rotates the thread after reopen even if its historical average fits', async t => {
+  const f = await fake(t, `
+    ${nativeUsageFixture}
+    const resume=argv.indexOf('resume');
+    const id=resume<0?require('node:crypto').randomUUID():argv[resume+1];
+    emit({type:'thread.started',thread_id:id});
+    emit({type:'turn.started'});
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
+      decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:''
+    })}});
+    recordUsage(id,{input_tokens:resume<0?2000:15000,cached_input_tokens:resume<0?0:1000,output_tokens:5});
+  `);
+  let project = DurableProjectStore.create(f.base, 'Growing input costs');
+  f.closeBeforeCleanup(async () => project.close());
+  project.recordExercise(f.rootPath);
+  const ask = async () => {
+    const provider = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000,
+      undefined, undefined, scope => project.nativeSession(scope));
+    await provider.decide({ ...context, durableProject: project.coachContext(),
+      trigger:{reason:'CHAT',messageId:'student-1'} }, new AbortController().signal);
+    return f.read();
+  };
+  assert.equal((await ask()).argv.includes('resume'), false);
+  assert.equal((await ask()).argv.includes('resume'), true);
+  assert.equal(project.snapshot().exerciseThread?.checkpoint.inputTokens, 17000);
+  assert.equal(project.snapshot().exerciseThread?.checkpoint.lastInputTokens, 15000);
+
+  const file = project.projectFile;
+  project.close();
+  project = DurableProjectStore.open(file);
+  const next = await ask();
+  assert.equal(next.argv.includes('resume'), false);
+  assert.deepEqual(JSON.parse(next.input).activeFileLines, ['1: def preview_sum(a,b):', '2:     return a-b', '3: ']);
+});
+
 test('fresh native stdout measures an incomplete rollout, but a resume cannot bill cumulative stdout', async t => {
   const f = await fake(t, `
     const path=require('node:path');

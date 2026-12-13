@@ -87,6 +87,7 @@ type ExerciseThread = {
   context?: ExerciseContext;
   turns: number;
   inputTokens: number;
+  lastInputTokens?: number;
   lastUsedAtMs?: number;
   freshTurnsRemaining?: number;
 };
@@ -101,9 +102,10 @@ function canResume(thread: ExerciseThread): boolean {
   // Old checkpoints remain readable. Without a recent turn, send fresh context
   // instead of paying to replay an idle thread's accumulated history.
   if (idleMs < 0 || idleMs >= exerciseResumeIdleMs) return false;
-  // Resume resends the native history. Leave room for another turn at the
-  // observed average before choosing to carry that history forward.
-  const nextTurn = Math.ceil(thread.inputTokens / Math.max(1, thread.turns));
+  // Resume resends native history. A recent spike can outweigh the
+  // historical average when estimating the next turn.
+  const average = Math.ceil(thread.inputTokens / Math.max(1, thread.turns));
+  const nextTurn = Math.max(average, thread.lastInputTokens ?? 0);
   return !thread.freshTurnsRemaining && thread.inputTokens > 0 && thread.turns < 15 &&
     thread.inputTokens + nextTurn <= exerciseInputBudget;
 }
@@ -187,7 +189,7 @@ export class CodexCoachProvider implements CoachProvider {
     const saved = native?.restoreExercise?.();
     // Older checkpoints remain readable. A configured scope must match a recorded scope before resuming.
     if (!saved || saved.model !== model || saved.contextScopeFingerprint !== contextScopeFingerprint) return;
-    return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens,
+    return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens, lastInputTokens: saved.lastInputTokens,
       lastUsedAtMs: saved.lastUsedAtMs, freshTurnsRemaining: saved.freshTurnsRemaining,
       context: { runId: saved.runId, runSummaryOnly: saved.runSummaryOnly,
         projectFingerprint: saved.projectFingerprint, sprintFingerprint: saved.sprintFingerprint,
@@ -209,12 +211,13 @@ export class CodexCoachProvider implements CoachProvider {
     // short window, then sample reuse again as provider cache state changes.
     if (resuming && usage.cachedInputTokens === 0) thread.freshTurnsRemaining = freshTurnsAfterCacheMiss;
     thread.inputTokens += usage.inputTokens;
+    thread.lastInputTokens = usage.inputTokens;
     thread.lastUsedAtMs = Date.now();
     thread.context = state;
     thread.turns++;
     this.exerciseThread = thread;
     if (thread.id) native?.checkpointExercise?.({ id: thread.id, model: thread.model, turns: thread.turns, inputTokens: thread.inputTokens,
-      lastUsedAtMs: thread.lastUsedAtMs, runId: state.runId,
+      lastInputTokens: thread.lastInputTokens, lastUsedAtMs: thread.lastUsedAtMs, runId: state.runId,
       ...(state.runSummaryOnly && { runSummaryOnly: state.runSummaryOnly }),
       ...(state.projectFingerprint !== undefined && { projectFingerprint: state.projectFingerprint }),
       ...(state.sprintFingerprint !== undefined && { sprintFingerprint: state.sprintFingerprint }),
