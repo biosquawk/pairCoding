@@ -2,10 +2,9 @@
  * No host tasks, alternate implementations, automatic preparation or wire-owned execution policy.
  */
 import path from 'node:path';
-import fs from 'node:fs';
 import { Runner } from '../Runner';
 import { DockerExecutor } from '../execution/DockerExecutor';
-import { DurableRunJournal } from '../execution/DurableRunJournal';
+import { DurableRunJournal, type JournalRecord } from '../execution/DurableRunJournal';
 import { copyAcknowledgedInput, readRunSourceInventory } from '../execution/ImmutableInput';
 import { createTaskRuntimeAdapterRegistry } from '../runtime-adapters';
 import type { DockerTransport } from '../execution/DockerTransport';
@@ -13,8 +12,8 @@ import type { ExecutionHandle, ExecutionPlan, ExecutionPort, ExecutionReadiness,
 import type { RuntimeProfile, RunRequestV2, RunV2, ModeReadiness, SettingsV2 } from '../../shared/runtime-v2';
 import type { RuntimeConfiguration, RuntimeReadinessDependencies } from '../runtime-config';
 import { AppError } from '../errors';
-import { canonical, readRecord, SerialQueue, sha256 } from './storage';
-import { inspectRuntimeServiceNetwork, prepareRuntimeServiceNetwork, type PreparedServiceNetwork } from './RuntimeServiceNetwork';
+import { canonical, SerialQueue } from './storage';
+import { inspectRuntimeServiceNetwork, prepareRuntimeServiceNetwork, serviceNetworkIntent, type PreparedServiceNetwork, type RuntimeServiceNetworkContext } from './RuntimeServiceNetwork';
 import { NetworkMaintenanceAbsence, type RuntimeNetworkPrepareRequest, type NetworkMaintenanceContext } from './RuntimeNetworkMaintenance';
 import type { RuntimeWorkspace } from './RuntimeWorkspace';
 import { RuntimeRunState } from './RuntimeRunState';
@@ -211,6 +210,41 @@ export function createRuntimeExecution(options: RuntimeExecutionOptions) {
         throw new AppError(409,'PROCESS_STOP_UNCONFIRMED','Durable Run ownership is not fully settled.');
     }
   }
+  function assertRunAdmission(identity: MutationIdentity, plan: ExecutionPlan, id: string, ids: Set<string>) {
+    const request = identity.payload as RunRequestV2;
+    if(ids.has(id) || identity.projectId!==layout.projectId || identity.sessionId!==plan.input.sessionId ||
+      identity.kind!=='RUN' || request.clientId!==identity.clientId ||
+      request.sessionId!==identity.sessionId || request.requestId!==identity.requestId)
+      throw Error('Ambiguous/foreign original Run admission');
+    assertRunLocation(plan, id);
+  }
+
+  function assertRunLocation(plan: ExecutionPlan, id: string) {
+    if(plan.ownership.installationId!==layout.installationId || plan.ownership.runId!==id ||
+      plan.input.immutableDirectory!==path.join(layout.runRoot,id,'input') ||
+      plan.input.buildDirectory!==path.join(layout.runRoot,id,'build') || plan.input.artifactsDirectory!==path.join(layout.runRoot,id,'artifacts'))
+      throw Error('Run directories do not belong to the original installation');
+  }
+
+  async function checkExecutorEvidence(executor: DockerExecutor, record: JournalRecord | null, plan: ExecutionPlan) {
+    if(record && (!same(record.plan,plan) || !same(record.ownership,plan.ownership)))throw Error('Executor intent does not match original plan');
+    // Existing collection verification is read-only and independent of daemon/config.
+    // Use accepted executor verifier, never mint/cast a terminal receipt here.
+    if(record?.collection) {
+      if(!record.exit || !same(await executor.collect(record.handle,record.exit),record.collection))throw Error('Retained collection changed');
+    }
+    return record?.unstartedCancellation && record.phase==='REMOVED' ? await executor.readUnstartedCancellation(record.handle) : null;
+  }
+
+  function readRetainedRun(plan: ExecutionPlan, record: JournalRecord | null) {
+    const retained = states.read(plan);
+    if (record || !retained) return retained;
+    const { startedAt, exitCode, finishedAt, processProblem } = retained.run;
+    if (startedAt !== null || exitCode !== null || (finishedAt !== null && processProblem?.code !== 'RUN_NOT_DISPATCHED'))
+      throw Error('Missing executor intent contradicts retained process/terminal evidence');
+    return retained;
+  }
+
   /** Awaited startup only, under real project kernel + mutation journal exclusion. No
    * current settings/profile/cache resolution, Docker invocation, create/start or cleanup. */
   async function recover(admissions:readonly {identity:MutationIdentity;stage:RunAdmissionStage}[],validate?:(identity:MutationIdentity,stage:RunAdmissionStage)=>void,
@@ -225,26 +259,12 @@ export function createRuntimeExecution(options: RuntimeExecutionOptions) {
       states.assertInventory(admissions.map(a=>a.stage.plan));
       for(const {identity,stage} of admissions) {
         const {result:original,plan,policy}=structuredClone(stage), id=original.runId;
-        if(ids.has(id) || identity.projectId!==layout.projectId || identity.sessionId!==plan.input.sessionId ||
-          identity.kind!=='RUN' || (identity.payload as RunRequestV2).clientId!==identity.clientId ||
-          (identity.payload as RunRequestV2).sessionId!==identity.sessionId || (identity.payload as RunRequestV2).requestId!==identity.requestId || plan.ownership.installationId!==layout.installationId ||
-          plan.input.immutableDirectory!==path.join(layout.runRoot,id,'input') ||
-          plan.input.buildDirectory!==path.join(layout.runRoot,id,'build') || plan.input.artifactsDirectory!==path.join(layout.runRoot,id,'artifacts'))
-          throw Error('Ambiguous/foreign original Run admission');
+        assertRunAdmission(identity, plan, id, ids);
         ids.add(id);knownPlans.set(id,plan);
         const executor=executorFromOriginal(plan,policy);byRun.set(id,executor);
         const record=byId.get(id)??null;
-        if(record && (!same(record.plan,plan) || !same(record.ownership,plan.ownership)))throw Error('Executor intent does not match original plan');
-        // Existing collection verification is read-only and independent of daemon/config.
-        // Use accepted executor verifier, never mint/cast a terminal receipt here.
-        if(record?.collection) {
-          if(!record.exit || !same(await executor.collect(record.handle,record.exit),record.collection))throw Error('Retained collection changed');
-        }
-        const cancellation=record?.unstartedCancellation && record.phase==='REMOVED' ? await executor.readUnstartedCancellation(record.handle) : null;
-        const retained=states.read(plan);
-        if(!record && retained && (retained.run.startedAt!==null || retained.run.exitCode!==null ||
-            retained.run.finishedAt!==null && retained.run.processProblem?.code!=='RUN_NOT_DISPATCHED'))
-          throw Error('Missing executor intent contradicts retained process/terminal evidence');
+        const cancellation=await checkExecutorEvidence(executor, record, plan);
+        const retained=readRetainedRun(plan,record);
         // Read and revoke original-admission authority under its native lifetime lease.
         // Missing executor intent, phase, run-state or timestamps are NEVER a certificate.
         const undispatched=!record && !!revokeDispatch?.(identity,stage);
@@ -260,6 +280,35 @@ export function createRuntimeExecution(options: RuntimeExecutionOptions) {
   async function stopAll():Promise<void> {
     await assertAccounted();await runner.stopAll();await assertAccounted(true);
   }
+  async function readNetworkOutcome(context: RuntimeServiceNetworkContext, requestId: string) {
+    // An unreceipted bridge may indicate a lost create response. Only the
+    // validated intent for this request can authorize reconciliation.
+    let absent = false;
+    try {
+      const receipt = await inspectRuntimeServiceNetwork(context);
+      if (receipt) return receipt;
+      absent = true;
+    } catch { context.assertCurrent(); }
+    context.assertCurrent();
+    if (serviceNetworkIntent(context, requestId)) return null;
+    if (absent) throw new NetworkMaintenanceAbsence('NOT_DISPATCHED');
+    throw Error('Original dispatch is unconfirmed; never retry create without its durable helper intent');
+  }
+
+  async function executeNetworkRequest(context: RuntimeServiceNetworkContext, requestId: string, reconcileOnly: boolean) {
+    try { return await prepareRuntimeServiceNetwork({...context, requestId, reconcileOnly}); }
+    catch (error) {
+      context.assertCurrent();
+      // The service ledger validates the proof against the original intent.
+      // Independently confirm that the network is still absent on this engine.
+      if (serviceNetworkIntent(context, requestId) === 'ABSENT' && await inspectRuntimeServiceNetwork(context) === null) {
+        context.assertCurrent();
+        throw new NetworkMaintenanceAbsence('ABSENCE_CONFIRMED');
+      }
+      throw error;
+    }
+  }
+
   async function prepareServiceNetwork(original:RuntimeNetworkPrepareRequest,recovery:boolean,originalContext:NetworkMaintenanceContext|null,stage:(context:NetworkMaintenanceContext)=>void,assertAdmission:()=>void) {
     const request=structuredClone(original);
     return maintenanceQueue.run(()=>core.workspace._withQueuedMutation(async()=>{
@@ -289,39 +338,12 @@ export function createRuntimeExecution(options: RuntimeExecutionOptions) {
         purpose='http-nat-v1';stage({layout:structuredClone(layout),engineId,purpose});guard();
       }
       const context={layout,transport:options.transport,engineId,purpose,assertCurrent:guard};
-      if(recovery) {
-        // First reconcile fresh read-only receipt/engine, even for a previously committed reply.
-        let receipt=null,absence=false;try {receipt=await inspectRuntimeServiceNetwork(context);absence=receipt===null;}catch {guard();}
-        guard();if(receipt)return receipt;
-        // Only the actual helper's original durable intent permits its reconciliation path.
-        // No intent => NEVER replay dispatch after our own crash-before-helper boundary.
-        const directory=path.join(layout.stateDirectory,purpose==='http-nat-v1'?'service-network-http-v1':'service-network');
-        const names=fs.existsSync(directory)?fs.readdirSync(directory):[];
-        if(names.length>386)throw Error('Unbounded service ledger');
-        const hasOriginalIntent=names.filter(n=>/^intent-\d{3}\.json$/.test(n)).some(n=>{
-          const value=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(readRecord(path.join(directory,n),65536)!));
-          return value.requestId===request.requestId;
-        });
-        guard();if(!hasOriginalIntent){if(absence)throw new NetworkMaintenanceAbsence('NOT_DISPATCHED');throw Error('Original dispatch is unconfirmed; never retry create without its durable helper intent');}
-      }
-      try {return await prepareRuntimeServiceNetwork({...context,requestId:request.requestId});}
-      catch(error) {
+      if (recovery) {
+        const receipt = await readNetworkOutcome(context, request.requestId);
         guard();
-        // Helper explicitly records a fresh same-engine absence before permitting a NEW
-        // attempt. Preserve it and close only this original request, never infer no effect.
-        const directory=path.join(layout.stateDirectory,purpose==='http-nat-v1'?'service-network-http-v1':'service-network');
-        if(fs.existsSync(directory))for(const n of fs.readdirSync(directory).filter(n=>/^intent-\d{3}\.json$/.test(n))) {
-          const bytes=readRecord(path.join(directory,n),65536)!,intent=JSON.parse(bytes.toString('utf8'));
-          if(intent.requestId!==request.requestId)continue;
-          const file=path.join(directory,n.replace('intent-','absence-')),proof=readRecord(file,65536,true);
-          if(proof) {
-            const value=JSON.parse(proof.toString('utf8'));
-            if(value.schemaVersion===1 && value.kind==='ABSENCE_CONFIRMED' && value.intentSha256===sha256(bytes) &&
-                await inspectRuntimeServiceNetwork(context)===null) {guard();throw new NetworkMaintenanceAbsence('ABSENCE_CONFIRMED');}
-          }
-        }
-        throw error;
+        if (receipt) return receipt;
       }
+      return executeNetworkRequest(context, request.requestId, recovery);
     }));
   }
   return { runner, recover, assertAccounted, stopAll, start:(original:RunRequestV2,admit?:OriginalRunAdmission)=>{const request=structuredClone(original);return maintenanceQueue.run(()=>start(request,admit));}, prepareServiceNetwork, readiness: dependencies,

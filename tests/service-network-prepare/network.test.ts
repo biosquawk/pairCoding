@@ -413,3 +413,13 @@ test('current generation concurrent helper prepare has one durable create and re
   await assert.rejects(prepare(f.request('second')),/live kernel owner/);release();const r=await first;
   f.hook=undefined;assert.deepEqual(await prepare(f.request('second')),r);assert.equal(f.creates(),1);
 });
+
+test('reconciliation cannot turn into a fresh create when the original intent is missing under the lock',async t=>{
+  const f=fixture(t,'http-nat-v1');
+  const recovery={...f.request('lost-request'),reconcileOnly:true};
+  await assert.rejects(prepare(recovery),/original intent/);
+  assert.equal(f.creates(),0);
+  assert.equal(fs.readdirSync(f.networkDir).some(name=>name.startsWith('intent-')),false);
+  await prepare(f.request('explicit-new-request'));
+  assert.equal(f.creates(),1);
+});

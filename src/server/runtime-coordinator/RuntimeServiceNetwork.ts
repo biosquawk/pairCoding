@@ -222,7 +222,19 @@ export async function inspectRuntimeServiceNetwork(context:RuntimeServiceNetwork
   requireState(id===null, 'SERVICE_NETWORK_PREPARE_REQUIRED: unreceipted bridge; explicit reconciliation required');
   return null;
 }
-export async function prepareRuntimeServiceNetwork(context:RuntimeServiceNetworkContext & {readonly requestId:string}):Promise<PreparedServiceNetwork> {
+/** Read the same validated intent and absence chain as preparation, without creating any files. */
+export function serviceNetworkIntent(context:RuntimeServiceNetworkContext, requestId:string) {
+  const a=authority(context);
+  if (!a.exists()) return null;
+  const state=a.ledger();
+  const intent=state.intents.find(item=>item.requestId===requestId);
+  if (!intent) return null;
+  return state.entries.includes(absenceFile(intent.sequence)) ? 'ABSENT' : 'PENDING';
+}
+
+export async function prepareRuntimeServiceNetwork(context:RuntimeServiceNetworkContext & {
+  readonly requestId:string; readonly reconcileOnly?:boolean
+}):Promise<PreparedServiceNetwork> {
   requireState(validId(context.requestId), 'invalid maintenance request ID');
   const requestId=context.requestId, a=authority(context);
   try {
@@ -234,6 +246,9 @@ export async function prepareRuntimeServiceNetwork(context:RuntimeServiceNetwork
       return publicReceipt(state.receipt);
     }
     let last=state.intents.at(-1);
+    // Re-check the request under the lease. Losing the intent between the
+    // HTTP readback and this critical section must never cause a new create.
+    if (context.reconcileOnly) requireState(last?.requestId===requestId,'missing or changed original intent');
     const prior=last?state.responses.get(last.sequence):undefined;
     requireState(prior?.outcome!=='INVALID_SUCCESS', 'malformed successful create response; retain for manual reconciliation');
     if (id!==null) {
