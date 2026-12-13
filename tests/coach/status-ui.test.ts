@@ -6,6 +6,35 @@ import { HeaderBar } from '../../src/components/HeaderBar';
 import { coachFailureDetails, coachStatusDetails, type CoachStatusContext } from '../../src/components/CoachStatusBadge';
 import { ProjectSettingsModal } from '../../src/components/ProjectSettingsModal';
 import { setUiLocale } from '../../src/i18n';
+import { testFailureHint } from '../../src/services/testFailureHint';
+import type { RunV2 } from '../../src/shared/runtime-v2';
+import type { Document, Session } from '../../src/shared/protocol';
+
+test('local failure hint connects the current JUnit assertion to the open file without repeating raw output', () => {
+  const file = {path:'src/test/java/example/ListTest.java', version:7, content:'class ListTest {\n  // test\n}'} as Document;
+  const run = { runId:'run', finishedAt:'now', mode:'RUN_TESTS', testOutcome:'FAILED', status:'FAILED',
+    workspaceChangedDuringRun:false, workspaceVersionAtStart:10,
+    outputTail:'private output\n[ERROR]   example.ListTest.remove:2 expected: <[-1, -2]> but was: <[-1, -3]>\n' } as RunV2;
+  const session = {sessionId:'s', workspaceVersion:10, coachMode:'ACTIVE_WATCHING', aiStatus:'READY',
+    writeOwner:'STUDENT', presence:'FOCUSED', lifecycle:'RUNNING', timer:{manualPaused:false}} as Session;
+  const hint = testFailureHint(run,session,file,'pl')!;
+  assert.equal(hint.line,2);
+  assert.equal(hint.documentVersion,7);
+  assert.match(hint.text,/remove.*\[-1, -2\].*\[-1, -3\]/);
+  assert.doesNotMatch(hint.text,/private/);
+  assert.equal(testFailureHint(run,session,{...file,path:'src/Main.java'},'en')?.line,1);
+  for (const locale of ['en','pl']) {
+    const generic = testFailureHint({...run,outputTail:'[ERROR]   ListTest.remove:2 expected: <private> but was: <secret>'},session,file,locale);
+    assert.ok(generic);
+    assert.doesNotMatch(generic.text,/private|secret/);
+  }
+  for (const change of [{testOutcome:'PASSED'}, {finishedAt:null}, {mode:'RUN_MAIN'}, {status:'CANCELLED'},
+      {workspaceChangedDuringRun:true},{workspaceVersionAtStart:9}] as Partial<RunV2>[])
+    assert.equal(testFailureHint({...run,...change},session,file,'pl'),null);
+  for (const change of [{coachMode:'MUTED_MANUAL'}, {aiStatus:'THINKING'}, {presence:'BLURRED'}, {lifecycle:'FINISHED'},
+      {writeOwner:'COACH'}, {timer:{manualPaused:true}}] as Partial<Session>[])
+    assert.equal(testFailureHint(run,{...session,...change},file,'pl'),null);
+});
 
 import { TokenUsageMeter } from '../../src/components/TokenUsageMeter';
 import { estimateTokenCredits, type TokenUsageCall, type TokenUsageTotals } from '../../src/shared/token-usage';

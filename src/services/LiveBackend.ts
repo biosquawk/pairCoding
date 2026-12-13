@@ -2,6 +2,7 @@ import { t } from '../i18n';
 import { CHAT_MESSAGE_MAX_CHARACTERS, CHAT_TEXT_TOO_LONG, fitsChatText } from '../shared/chatText';
 import {isLocale,validProjectWorkspace,type DurableProject,type DurableProjectState,type Locale,type ProjectWorkspace} from '../shared/durable-project';
 import { ServicePreparationV2 } from './ServicePreparationV2';
+import { testFailureHint } from './testFailureHint';
 import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ProjectV2, type RunV2, type SettingsV2, type RunRequestV2, type UpdateSettingsRequestV2 } from '../shared/runtime-v2';
 import type { MutationIdentity } from '../shared/runtime-mutation-v2';
 import type { LanguageAuthorityV2, AutosaveAckEnvelope } from './runtimeWiringV2';
@@ -240,6 +241,7 @@ export class LiveBackend {
     if(!existing)this.runtimeMutations.set(key,structuredClone(body.mutation));
   }
   private latestRuntimeRun: {run:RunV2;seq:number;projectId:string;sessionId:string}|null=null;
+  private lastTestHint?: {sessionId: string; workspaceVersion: number; text: string};
   private connectionGeneration = id();
   private maintenanceSourceRevision = 0;
   private sourceRequests = 0;
@@ -1065,12 +1067,28 @@ export class LiveBackend {
       run: structuredClone(payload), seq, projectId: this.project.projectId, sessionId: this.session.sessionId,
     };
     if (this.synced) {
+      this.updateTestHint(payload, this.session);
       this.applyRuntimeProject(payload);
     } else {
       // RUN_OUTPUT can arrive before snapshot file reads finish. The console can
       // receive it while runtime commands still wait for synchronization.
       this.state.activeRun = mapRun(payload, this.state.activeRun);
     }
+  }
+
+  private updateTestHint(run: RunV2, session: Wire.Session) {
+    if (this.state.activeHintBubble?.id === 'test-' + run.runId && !run.workspaceChangedDuringRun) return;
+    if (this.state.activeHintBubble?.id.startsWith('test-')) this.state.activeHintBubble = null;
+    if (run.testOutcome === 'PASSED') this.lastTestHint = undefined;
+    if (!this.state.projectSettings.aiConsent || this.preparing || this.vetoPending || this.saves.size || this.state.activeHintBubble) return;
+    const file = this.documents.get(this.state.activePath);
+    if (!file) return;
+    const hint = testFailureHint(run, session, file, this.state.locale);
+    if (!hint) return;
+    const previous = this.lastTestHint;
+    if (previous?.sessionId === session.sessionId && previous.workspaceVersion === session.workspaceVersion && previous.text === hint.text) return;
+    this.lastTestHint = {sessionId: session.sessionId, workspaceVersion: session.workspaceVersion, text: hint.text};
+    this.state.activeHintBubble = hint;
   }
 
   private applyRunOutput(output: ServerPayloads['RUN_OUTPUT']) {

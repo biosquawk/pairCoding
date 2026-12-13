@@ -212,7 +212,13 @@ pełnego `npm test` ani natywnego Windows nie zweryfikowano w tym odbiorze.
 
 Po skonfigurowaniu dostawcy AI asysta jest domyślnie włączona w nowych ćwiczeniach. W **Ustawieniach AI** możesz wyłączyć wysyłanie wiadomości i dozwolonego kontekstu ćwiczenia do dostawcy.
 
-Przed rozpoczęciem pracy skonfigurowany trener ma status „Gotowy”. Pierwsza potwierdzona edycja kodu albo pytanie na czacie uruchamia sesję i obserwowanie przez trenera — nie wymaga wcześniejszego kliknięcia Start. Ręczna pauza, wyciszenie i brak zgody AI nadal obowiązują.
+Pierwsza potwierdzona edycja kodu albo pytanie na czacie uruchamia sesję.
+Gdy testy bieżącej wersji kodu nie przejdą, IDE może pokazać dymek
+„Lokalny wynik testów”. Przy liczbowym wyniku asercji JUnit porównuje
+wartości oczekiwaną i otrzymaną. Ta wskazówka działa w przeglądarce,
+bez wysyłania kodu do modelu. Ręczna pauza, wyciszenie i brak zgody AI
+wyłączają ją. Aby uzyskać analizę modelu, wpisz pytanie na czacie albo
+komentarz w kodzie, np. `// AI: Dlaczego ten test nie przechodzi?`.
 
 W otwartym projekcie treningowym przycisk **Otwórz folder…** nad drzewem plików pozwala wyklikać inne ćwiczenie bez restartu. Wybór zaczyna się w katalogu nadrzędnym obecnego zadania; dostępne są podfoldery, **Poziom wyżej**, **Otwórz ten folder** i **Anuluj**. Są to rzeczywiste katalogi backendu (przy backendzie w WSL — ścieżki WSL), bez importowania ani kopiowania plików. Zapis musi uzyskać ACK; aktywny program należy zatrzymać, a pisanie trenera przerwać przed przełączeniem. Profil języka/JDK pozostaje ten sam; jego zmiana nadal wymaga konfiguracji i restartu.
 
