@@ -50,30 +50,42 @@ export interface ExerciseCheckpoint {
   freshTurnsRemaining?: number;
 }
 
-export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckpoint {
-  if (!value || typeof value !== 'object') return false;
-  const c = value as ExerciseCheckpoint;
-  const validNumber = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
-  const validFingerprint = (fingerprint: unknown) => fingerprint === undefined ||
-    typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint);
-  const documents = (entries: Document[]) => Array.isArray(entries) && entries.length <= 2048 &&
+const validNumber = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
+
+function validCheckpointDocuments(entries: Document[]): boolean {
+  return Array.isArray(entries) && entries.length <= 2048 &&
     entries.every(doc => doc && typeof doc.path === 'string' && doc.path.length <= 1024 &&
       validNumber(doc.version) && typeof doc.content === 'string') &&
     entries.reduce((bytes, doc) => bytes + Buffer.byteLength(doc.content), 0) <= 262144;
+}
+
+function validCheckpointFingerprints(c: ExerciseCheckpoint): boolean {
+  const validFingerprint = (fingerprint: unknown) => fingerprint === undefined ||
+    typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint);
   const fingerprints = [c.projectFingerprint, c.sprintFingerprint, c.snapshotFingerprint,
     c.inventoryFingerprint, c.numberedSourceFingerprint, c.contextScopeFingerprint];
-  const optionalCounters = [c.lastUsedAtMs, c.freshTurnsRemaining, c.lastInputTokens];
   const memory = c.projectMemoryFingerprints;
   const validMemory = memory === undefined || memory !== null &&
     projectMemoryFields.every(field => typeof memory[field] === 'string' && validFingerprint(memory[field]));
-  return typeof c.id === 'string' && /^[a-f0-9-]{36}$/i.test(c.id) && validNumber(c.turns) &&
-    validNumber(c.inputTokens) && (c.runId === null || typeof c.runId === 'string') &&
-    (c.runSummaryOnly === undefined || c.runSummaryOnly === true && c.runId !== null) && documents(c.sent) && documents(c.observed) &&
-    (c.model === undefined || isModelId(c.model)) &&
+  return fingerprints.every(validFingerprint) && validMemory;
+}
+
+function validCheckpointUsage(c: ExerciseCheckpoint): boolean {
+  const optionalCounters = [c.lastUsedAtMs, c.freshTurnsRemaining, c.lastInputTokens];
+  return validNumber(c.turns) && validNumber(c.inputTokens) &&
     optionalCounters.every(value => value === undefined || validNumber(value)) &&
     (c.lastInputTokens ?? 0) <= c.inputTokens &&
-    (c.freshTurnsRemaining ?? 0) <= freshTurnsAfterCacheMiss &&
-    fingerprints.every(validFingerprint) && validMemory;
+    (c.freshTurnsRemaining ?? 0) <= freshTurnsAfterCacheMiss;
+}
+
+export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckpoint {
+  if (!value || typeof value !== 'object') return false;
+  const c = value as ExerciseCheckpoint;
+  return typeof c.id === 'string' && /^[a-f0-9-]{36}$/i.test(c.id) &&
+    (c.runId === null || typeof c.runId === 'string') &&
+    (c.runSummaryOnly === undefined || c.runSummaryOnly === true && c.runId !== null) &&
+    (c.model === undefined || isModelId(c.model)) && validCheckpointUsage(c) &&
+    validCheckpointDocuments(c.sent) && validCheckpointDocuments(c.observed) && validCheckpointFingerprints(c);
 }
 
 function documentDiff(before: string, after: string) {

@@ -123,7 +123,10 @@ lub ponownym połączeniu nie wysyła prośby do trenera. Zwykła edycja, Run/Te
 i zegar działają lokalnie. IDE wysyła ograniczony kontekst projektu. Przy
 wznowieniu Codex wykorzystuje historię wątku, a PairCoach przekazuje zmiany
 kontekstu. Zmiana modelu lub 10 minut od ostatniego zmierzonego wywołania
-oznaczają nowy wątek przy następnej prośbie. Zapisany identyfikator z końcówką zakresu `:latest` służy
+oznaczają nowy wątek przy następnej prośbie. Jeżeli przy wznowieniu cache
+był pusty albo świeże wejście przekroczyło całe wejście poprzedniej tury,
+trener przez cztery kolejne prośby zaczyna od krótkiego kontekstu ćwiczenia.
+Zapisany identyfikator z końcówką zakresu `:latest` służy
 do ręcznego wznowienia ostatniej zakończonej tury w terminalu.
 
 Licznik obok zegara pokazuje świeże tokeny wejściowe razem z wyjściowymi oraz

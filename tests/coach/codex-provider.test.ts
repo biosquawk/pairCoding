@@ -390,7 +390,10 @@ test('a saved exercise resumes without resending project memory, numbered source
   assert.equal(project.snapshot().exerciseThread?.checkpoint.runSummaryOnly, undefined);
 });
 
-test('a measured resume with no cached tokens prefers fresh turns across a project reopen and then tries again', async t => {
+for (const [cacheCase, firstHit, resumedInput] of [
+  ['no cached tokens', 0, 6700],
+  ['a partial hit smaller than the growth in input', 1024, 8250],
+] as const) test('a measured resume with ' + cacheCase + ' prefers fresh turns across a project reopen and then tries again', async t => {
   const f = await fake(t, `
     ${nativeUsageFixture}
     const resume=argv.indexOf('resume');
@@ -398,14 +401,14 @@ test('a measured resume with no cached tokens prefers fresh turns across a proje
     if(resume!==-1){
       const later=fs.existsSync(record+'.resumed');
       fs.writeFileSync(record+'.resumed','1');
-      cached=later?80:0;
+      cached=later?4096:${firstHit};
     }
     const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];
     emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});
     emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
       decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:''
     })}});
-    recordUsage(id,{input_tokens:100,cached_input_tokens:cached,output_tokens:5});
+    recordUsage(id,{input_tokens:resume===-1?6700:${resumedInput},cached_input_tokens:cached,output_tokens:5});
   `);
   let project = DurableProjectStore.create(f.base, 'Reuse after cache miss');
   f.closeBeforeCleanup(async () => project.close());
@@ -419,6 +422,7 @@ test('a measured resume with no cached tokens prefers fresh turns across a proje
   };
   assert.equal(await ask(), false);
   assert.equal(await ask(), true);
+  assert.equal(project.snapshot().exerciseThread?.checkpoint.freshTurnsRemaining, 4);
   const projectFile = project.projectFile;
   project.close();
   project = DurableProjectStore.open(projectFile);

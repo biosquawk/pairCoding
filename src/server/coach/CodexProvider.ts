@@ -112,6 +112,45 @@ function canResume(thread: ExerciseThread): boolean {
     thread.inputTokens + nextTurn <= exerciseInputBudget;
 }
 
+function nextExerciseThread(model: string, previous?: ExerciseThread): ExerciseThread {
+  if (previous && canResume(previous)) return previous;
+  const freshTurnsRemaining = Math.max(0, (previous?.freshTurnsRemaining ?? 0) - 1);
+  return { model, turns: 0, inputTokens: 0, freshTurnsRemaining };
+}
+
+function prepareExerciseRequest(context: Readonly<CoachContext>, thread: ExerciseThread, native: boolean) {
+  const editor = !!context.editorRequest;
+  const contract = codexDecisionContract(context);
+  const turnContext = context.fileHistory && !contract.usesFileHistory ? { ...context, fileHistory: undefined } : context;
+  const baseSchema = { ...CODEX_COACH_SCHEMA, properties: { decision: providerSchema(contract.schema) } };
+  const schema = native ? {
+    ...baseSchema, properties: { ...baseSchema.properties, memoryNote: { type: 'string', maxLength: 2000 } },
+    required: ['decision', 'memoryNote'],
+  } : baseSchema;
+  const instruction = COACH_SYSTEM_PROMPT + COMPACT_EVIDENCE_INSTRUCTION + COMPACT_RUN_INSTRUCTION +
+    APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + COMPACT_MEMORY_INSTRUCTION + SOURCE_AVAILABILITY_INSTRUCTION + OUTPUT_INSTRUCTION +
+    (context.sprint || thread.context?.sprintFingerprint ? SPRINT_COACH_RULES : '') +
+    '\nWhen present, workspaceFiles replaces the earlier inventory. workspaceFileCount gives the total when the list is partial. Workspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
+  const applicationTurnRules = coachLocaleInstruction(context.locale) + (editor ? '' : COMPACT_CHAT_INSTRUCTION) + coachTurnRules(turnContext, 'lines') +
+    (context.allowedProposalKinds?.length ? COMPACT_SNAPSHOT_INSTRUCTION : '');
+  return { editor, contract, turnContext, schema, instruction, applicationTurnRules };
+}
+
+function costlyResume(thread: ExerciseThread, usage: NativeUsage): boolean {
+  // A positive cache count may still leave more fresh input than the
+  // previous turn's entire prompt. Missing cache data is not a measured zero.
+  const cached = usage.cachedInputTokens;
+  if (cached === undefined) return false;
+  return cached === 0 || (thread.lastInputTokens !== undefined && usage.inputTokens - cached > thread.lastInputTokens);
+}
+
+function unwrapExerciseDecision(wrapper: unknown, native: boolean) {
+  if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper) || !Object.hasOwn(wrapper, 'decision')) throw Error();
+  if (Object.keys(wrapper).some(key => key !== 'decision' && (key !== 'memoryNote' || !native))) throw Error();
+  if (native && (!('memoryNote' in wrapper) || typeof wrapper.memoryNote !== 'string' || wrapper.memoryNote.length > 2000)) throw Error();
+  return (wrapper as { decision: unknown }).decision;
+}
+
 function configuredExecutable(): string {
   if (process.env.PAIRCOACH_CODEX_EXE) return process.env.PAIRCOACH_CODEX_EXE;
   for (const directory of (process.env.PATH || '').split(path.delimiter).filter(path.isAbsolute)) {
@@ -209,9 +248,8 @@ export class CodexCoachProvider implements CoachProvider {
       native?.resetExercise?.();
       return;
     }
-    // An uncached resume pays for inherited history. Use fresh turns for a
-    // short window, then sample reuse again as provider cache state changes.
-    if (resuming && usage.cachedInputTokens === 0) thread.freshTurnsRemaining = freshTurnsAfterCacheMiss;
+    // Sample reuse again after a few fresh turns as provider cache state changes.
+    if (resuming && costlyResume(thread, usage)) thread.freshTurnsRemaining = freshTurnsAfterCacheMiss;
     thread.inputTokens += usage.inputTokens;
     thread.lastInputTokens = usage.inputTokens;
     thread.lastUsedAtMs = Date.now();
@@ -237,23 +275,10 @@ export class CodexCoachProvider implements CoachProvider {
     const route = routeCodex(this.configuration, context);
     const native = this.nativeSessions?.(this.exerciseScope);
     const previous = this.previousExerciseThread(route.model, context.contextScopeFingerprint, native);
-    const thread = previous && canResume(previous)
-      ? previous : { model: route.model, turns: 0, inputTokens: 0, freshTurnsRemaining: Math.max(0, (previous?.freshTurnsRemaining ?? 0) - 1) };
+    const thread = nextExerciseThread(route.model, previous);
     const generation = this.exerciseGeneration;
-    const editor = !!context.editorRequest;
-    const contract = codexDecisionContract(context);
-    const turnContext = context.fileHistory && !contract.usesFileHistory ? { ...context, fileHistory: undefined } : context;
-    const baseSchema = { ...CODEX_COACH_SCHEMA, properties: { decision: providerSchema(contract.schema) } };
-    const schema = native ? {
-      ...baseSchema, properties: { ...baseSchema.properties, memoryNote: { type: 'string', maxLength: 2000 } },
-      required: ['decision', 'memoryNote'],
-    } : baseSchema;
-    const instruction = COACH_SYSTEM_PROMPT + COMPACT_EVIDENCE_INSTRUCTION + COMPACT_RUN_INSTRUCTION +
-      APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + COMPACT_MEMORY_INSTRUCTION + SOURCE_AVAILABILITY_INSTRUCTION + OUTPUT_INSTRUCTION +
-      (context.sprint || thread.context?.sprintFingerprint ? SPRINT_COACH_RULES : '') +
-      '\nWhen present, workspaceFiles replaces the earlier inventory. workspaceFileCount gives the total when the list is partial. Workspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
-    const applicationTurnRules = coachLocaleInstruction(context.locale) + (editor ? '' : COMPACT_CHAT_INSTRUCTION) + coachTurnRules(turnContext, 'lines') +
-      (context.allowedProposalKinds?.length ? COMPACT_SNAPSHOT_INSTRUCTION : '');
+    const { editor, contract, turnContext, schema, instruction, applicationTurnRules } =
+      prepareExerciseRequest(context, thread, !!native);
     this.exerciseBusy = true;
     try {
       let retriedAuth = false;
@@ -264,11 +289,7 @@ export class CodexCoachProvider implements CoachProvider {
         const visibleEvidence = new Set(turn.input.evidence?.map(item => item.index));
         try {
           return await this.invoke(JSON.stringify({ ...turn.input, applicationTurnRules: rules }), schema, instruction, wrapper => {
-            if (!wrapper || typeof wrapper !== 'object' || Array.isArray(wrapper) ||
-                Object.keys(wrapper).some(key => key !== 'decision' && (key !== 'memoryNote' || !native)) ||
-                !Object.hasOwn(wrapper, 'decision') ||
-                (native && (typeof wrapper.memoryNote !== 'string' || wrapper.memoryNote.length > 2000))) throw Error();
-            const decision = contract.parse(wrapper.decision, visibleEvidence);
+            const decision = contract.parse(unwrapExerciseDecision(wrapper, !!native), visibleEvidence);
             if (context.trigger?.reason === 'CHAT' && decision.kind === 'SILENT') throw Error();
             return decision;
           }, signal, native, editor ? 'EDITOR' : 'COACH', coachTokenReason(context), undefined, thread, (usage) => {
