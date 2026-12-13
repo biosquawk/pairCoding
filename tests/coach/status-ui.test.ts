@@ -208,6 +208,7 @@ test('opening an archive distinguishes new usage from previous calls and cache, 
     locale:'en',exerciseOpen:true,offline:false,usage:{...usage,session:historical},atOpen:{...usage,session:historical} }));
   assert.match(restored,/Since opening · 0 fresh \+ output · 0 cached/);
   assert.match(restored,/≥ 900 fresh \+ output/);
+  assert.match(restored.split('</button>')[0],/1 unmeasured in session/);
 });
 
 test('opening credit estimate excludes archived usage and explains delayed measurements after reload', () => {
@@ -245,8 +246,25 @@ test('the meter preserves partial subtotals and labels recent reasoning and cred
   assert.match(html,/≥ 1,300 fresh \+ output · ≥ 200 cached/);
   assert.match(html,/fresh input ≥ 800.*including reasoning 40/);
   assert.match(html,/fresh input 800.*including reasoning 40/);
+  const recent = html.split('Recent project calls')[1];
+  assert.match(recent,/1,300 fresh \+ output · 200 cached/);
+  assert.match(recent,/Total 1,500/);
   assert.equal((html.match(/Estimated credits/g)??[]).length,3);
   assert.doesNotMatch(html,/uncached/);
+});
+
+test('one historical receipt without cache counts never advertises its full input as fresh usage', () => {
+  const counts = {totalTokens:1500,inputTokens:1000,cachedInputTokens:null,outputTokens:500};
+  const call: TokenUsageCall = {callId:'partial-call',reason:'EDITOR',provider:'CODEX',model:'gpt-6-luna',
+    startedAt:'2026-12-01T10:00:00Z',status:'MEASURED',counts};
+  const aggregate = {...counts,calls:1,pending:0,unmeasured:0,missingCacheCalls:1};
+  const html = renderToStaticMarkup(createElement(TokenUsageMeter,{locale:'pl',exerciseOpen:true,offline:false,
+    usage:{measurementId:'measurement',revision:2,startedAt:call.startedAt,storageError:false,
+      session:aggregate,project:aggregate,recent:[call]}}));
+  const recent = html.split('Ostatnie wywołania w projekcie')[1];
+  assert.match(recent,/≥ 500 świeże \+ wyjście · — cache/);
+  assert.match(recent,/Razem 1\s?500/);
+  assert.doesNotMatch(recent,/1\s?500 świeże/);
 });
 
 test('a token total without cache attribution shows only the verified lower bound', () => {

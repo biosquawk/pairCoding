@@ -1,4 +1,4 @@
-import { memo, useId } from 'react';
+import { memo, useId, useMemo } from 'react';
 import { estimateTokenCredits, type TokenCounts, type TokenUsageReason, type TokenUsageTotals, type TokenUsageView } from '../shared/token-usage';
 import { t } from '../i18n';
 
@@ -67,18 +67,24 @@ function partialIncrease(first: TokenUsageTotals, latest: TokenUsageTotals, lowe
     (lowerBound && (!latest.observedSubtotal || latest.freshInputTokens === undefined));
 }
 
-function sinceOpening(usage?: TokenUsageView, atOpen?: SessionReading) {
-  if (!usage || !atOpen || usage.measurementId !== atOpen.measurementId) return;
+function openingIncrease(usage: TokenUsageView, atOpen: SessionReading) {
   const before = measuredTokenCounts(atOpen);
   const now = measuredTokenCounts(usage);
   const fresh = now.fresh - before.fresh;
   const cached = now.cached - before.cached;
   const calls = usage.session.calls - atOpen.session.calls;
   if (fresh < 0 || cached < 0 || calls < 0) return;
+  return {fresh, cached, calls, lowerBound: now.lowerBound};
+}
+
+function sinceOpening(usage?: TokenUsageView, atOpen?: SessionReading) {
+  if (!usage || !atOpen || usage.measurementId !== atOpen.measurementId) return;
+  const delta = openingIncrease(usage, atOpen);
+  if (!delta) return;
   const first = atOpen.session;
   const latest = usage.session;
-  const incomplete = usage.storageError || atOpen.storageError || partialIncrease(first, latest, now.lowerBound);
-  return { fresh, cached, calls, incomplete, pendingAtOpen:first.pending,
+  const incomplete = usage.storageError || atOpen.storageError || partialIncrease(first, latest, delta.lowerBound);
+  return { ...delta, incomplete, pendingAtOpen:first.pending,
     credits:creditIncrease(first, latest), partialCredits:incomplete || newGaps(first, latest, 'missingCreditCalls') };
 }
 
@@ -88,16 +94,30 @@ function pendingReason(usage: TokenUsageView | undefined, offline: boolean) {
   return usage.recent.find(call => call.status === 'PENDING')?.reason;
 }
 
+function displayFormats(locale: 'pl' | 'en') {
+  const tag = locale === 'pl' ? 'pl-PL' : 'en-US';
+  return {
+    number: new Intl.NumberFormat(tag),
+    compact: new Intl.NumberFormat(tag, {notation: 'compact', maximumFractionDigits: 1}),
+    credits: new Intl.NumberFormat(tag, {maximumFractionDigits: 4}),
+    time: new Intl.DateTimeFormat(tag, {dateStyle: 'short', timeStyle: 'medium'}),
+  };
+}
+
+function callUsage(counts: TokenCounts) {
+  const input = freshInputFromCounts(counts);
+  const output = counts.outputTokens;
+  const fresh = input === null && output === null ? null : (input ?? 0) + (output ?? 0);
+  return {fresh, lowerBound: input === null || output === null, cached: counts.cachedInputTokens};
+}
+
 export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, locale, projectName, exerciseOpen, offline, receivedAt }: {
   atOpen?: SessionReading;
   usage?: TokenUsageView; locale: 'pl' | 'en'; projectName?: string; exerciseOpen: boolean; offline: boolean; receivedAt?: number;
 }) {
   const panel = useId();
   const text = (pl: string, en: string) => locale === 'pl' ? pl : en;
-  const localeTag = locale === 'pl' ? 'pl-PL' : 'en-US';
-  const number = new Intl.NumberFormat(localeTag);
-  const compact = new Intl.NumberFormat(localeTag, { notation: 'compact', maximumFractionDigits: 1 });
-  const time = new Intl.DateTimeFormat(localeTag, { dateStyle: 'short', timeStyle: 'medium' });
+  const {number, compact, credits, time} = useMemo(() => displayFormats(locale), [locale]);
   const format = (count: number | null, lowerBound = false) => count === null ? '—' : (lowerBound ? '≥ ' : '') + number.format(count);
   const label = text('Tokeny sesji', 'Session tokens');
   const delta = sinceOpening(usage, atOpen);
@@ -106,7 +126,6 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, lo
   const pending = usage?.session.pending ?? 0;
   const missing = usage?.session.unmeasured ?? 0;
   const { lowerBound, cached, fresh } = sessionTokenCounts(usage, !!projectName && !exerciseOpen && !offline);
-  const credits = new Intl.NumberFormat(localeTag, { maximumFractionDigits: 4 });
   const creditLabel = t('Szacowane kredyty', {}, locale);
   const caption = (f: Intl.NumberFormat) => {
     const show = (count: number | null) => count === null ? '—' : (lowerBound ? '≥ ' : '') + f.format(count);
@@ -117,7 +136,14 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, lo
   const inProgress = text('W toku', 'In progress') + (inFlight ? ' · ' + callLabel(inFlight) : '');
   const lastReading = offline && !!usage;
   const status = lastReading ? text('Ostatni odczyt', 'Last reading') : pending > 0 ? inProgress : '';
-  const unmeasured = missing ? format(missing)+' '+text('bez pomiaru', 'unmeasured') : '';
+  const unmeasured = missing ? format(missing)+' '+text('bez pomiaru w sesji', 'unmeasured in session') : '';
+  function callDetails(counts: TokenCounts) {
+    const reading = callUsage(counts);
+    return <>
+      <p>{format(reading.fresh, reading.lowerBound)} {t('świeże + wyjście', {}, locale)} · {format(reading.cached)} {text('cache','cached')}</p>
+      <p className="text-zinc-400">{text('Razem','Total')} {format(counts.totalTokens)} · {breakdown(counts)}</p>
+    </>;
+  }
   function breakdown(counts: TokenCounts, uncached = freshInputFromCounts(counts), partialFreshInput = false) {
     return text('Wejście', 'Input')+' '+format(counts.inputTokens)+' · '+text('z cache', 'cached')+' '+format(counts.cachedInputTokens)+
       ' · '+t('świeże wejście', {}, locale)+' '+format(uncached, partialFreshInput)+' · '+text('wyjście', 'output')+' '+format(counts.outputTokens)+
@@ -170,8 +196,8 @@ export const TokenUsageMeter = memo(function TokenUsageMeter({ usage, atOpen, lo
               const estimate = estimateTokenCredits(call);
               return <li key={call.callId}>
                 <p>{time.format(new Date(call.startedAt))} · {callLabel(call.reason)} · {call.provider} {call.model}</p>
-                <p className="text-zinc-400">{call.counts ? '+'+format(call.counts.totalTokens)+' · '+breakdown(call.counts) :
-                  call.status==='PENDING' ? text('W toku','In progress') : text('Bez pomiaru','Unmeasured')}</p>
+                {call.counts ? callDetails(call.counts) : <p className="text-zinc-400">
+                  {call.status==='PENDING' ? text('W toku','In progress') : text('Bez pomiaru','Unmeasured')}</p>}
                 <p className="text-zinc-400">{creditLabel} {estimate === undefined ? '—' : credits.format(estimate)}</p>
               </li>;
             })}
