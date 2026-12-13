@@ -113,7 +113,9 @@ export async function readInvocationUsage({ home, threadId, resumeId, previousRo
   completed: boolean;
   stdoutUsage?: NativeUsage;
 }): Promise<NativeUsage | undefined> {
-  const rollout = threadId ? await locateRollout(home, threadId).catch(() => undefined) : undefined;
+  // A resumed CLI can record usage before its stdout delivers thread.started.
+  // The pre-launch rollout identity and offset still bound that receipt to this invocation.
+  const rollout = await locateRollout(home, threadId ?? resumeId).catch(() => undefined);
   const offset = rollout ? turnUsageOffset(rollout, !!resumeId, previousRollout) : undefined;
   const fromRollout = rollout && offset !== undefined
     ? await readTurnUsage(rollout, offset).catch(() => undefined) : undefined;

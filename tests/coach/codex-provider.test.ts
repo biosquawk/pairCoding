@@ -185,6 +185,33 @@ test('resumed native stdout without a matching rollout cannot bill cumulative hi
   assert.equal(replies.length, 3);
 });
 
+test('a resumed Codex call with a new usage receipt and no stdout is never resent', async t => {
+  const f = await fake(t, `
+    ${nativeUsageFixture}
+    const resume=argv.indexOf('resume');
+    fs.appendFileSync(record+'.attempts',resume<0?'fresh\\n':'resume\\n');
+    if(resume>=0){
+      recordUsage(argv[resume+1],{input_tokens:140,cached_input_tokens:25,output_tokens:9},undefined,false);
+      process.exitCode=1;
+      return;
+    }
+    const id=require('node:crypto').randomUUID();
+    emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'Exercise response.'}})}});
+    recordUsage(id,{input_tokens:100,cached_input_tokens:0,output_tokens:5});
+  `);
+  const budget = new ModelBudget();
+  const provider = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000, undefined, undefined, undefined, budget);
+  const signal = new AbortController().signal;
+  await provider.decide(context, signal);
+  await assert.rejects(provider.decide(context, signal), {message:'COACH_CODEX_INCOMPLETE',requestStarted:true});
+  assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\n');
+  assert.deepEqual(budget.snapshot(), {calls:2,inputTokens:240,cachedInputTokens:25,outputTokens:14,unmeasuredAborts:0});
+
+  await provider.decide(context, signal);
+  assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
+});
+
 test('a saved exercise resumes without resending project memory, numbered source or backup choices', async t => {
   const f = await fake(t, `
     ${nativeUsageFixture}
