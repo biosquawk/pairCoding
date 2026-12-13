@@ -41,6 +41,7 @@ function formatChatTimestamp(timestamp: number): string {
 
 interface SessionPanelProps {
   sidebar?: boolean;
+  offerTaskEdit?: boolean;
   activeTab: 'task' | 'chat' | 'console' | 'report';
   taskContent: string;
   chatEntries: ChatEntry[];
@@ -181,8 +182,82 @@ function ChatHistory({ chatEntries, activeProposal, onProposalResponse }:
   </>;
 }
 
+type ChatPanelProps = Pick<SessionPanelProps, 'chatEntries' | 'activeProposal' | 'onProposalResponse' | 'onSendMessage' | 'offerTaskEdit'> &
+  { visible: boolean; failedRun: boolean };
+
+function ChatPanel({ visible, chatEntries, activeProposal, onProposalResponse, onSendMessage, offerTaskEdit, failedRun }: ChatPanelProps) {
+  const [inputText, setInputText] = useState('');
+  const composerRef=useRef<HTMLTextAreaElement>(null);
+  useEffect(()=>{if(visible)composerRef.current?.focus();},[visible]);
+  const inputRevisionRef = useRef(0);
+  const submissionRef = useRef(new EditorChatSubmissionP2());
+  const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  const missingTask = /^\/(?:zadanie|task)$/i.test(inputText.trim());
+  const draft = (text: string) => {
+    inputRevisionRef.current++;
+    setInputText(text);
+    setSendError(null);
+    composerRef.current?.focus();
+  };
+  const handleSend = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (missingTask) return;
+    void submissionRef.current.submit({ text: inputText, revision: inputRevisionRef.current,
+      currentRevision: () => inputRevisionRef.current, send: onSendMessage,
+      clear: () => setInputText(''), error: setSendError, busy: setIsSending });
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      handleSend();
+    }
+  };
+
+  if (!visible) return null;
+  return <div className="h-full flex flex-col">
+    <ChatHistory chatEntries={chatEntries} activeProposal={activeProposal} onProposalResponse={onProposalResponse} />
+    {!inputText && !isSending && (offerTaskEdit || failedRun) && (
+      <div className="flex flex-wrap gap-2 px-2 py-1 text-xs text-blue-200">
+        {failedRun && <button type="button" className="hover:underline"
+          onClick={() => draft(t('Wyjaśnij ostatni błąd w kontekście zadania. Daj mi jedną wskazówkę bez gotowego rozwiązania.'))}>
+          {t('Wyjaśnij błąd')}</button>}
+        {offerTaskEdit && <button type="button" className="hover:underline"
+          onClick={() => draft(getUiLocale() === 'en' ? '/task ' : '/zadanie ')}>
+          {t('Zmień zadanie')}</button>}
+      </div>
+    )}
+    {missingTask && <p id="pc-task-request-help" className="px-2 py-1 text-xs text-zinc-300">
+      {t('Dopisz, co chcesz przećwiczyć. Po wysłaniu trener może zmienić plik zadania.')}
+    </p>}
+    {sendError && <p role="alert" className="px-3 py-2 text-xs text-amber-300">{problemText(sendError)}</p>}
+    <form aria-busy={isSending} onSubmit={handleSend} className="p-2 border-t border-zinc-800 bg-zinc-950 flex items-center gap-2">
+      <textarea ref={composerRef} aria-label={t('Wiadomość do trenera')}
+        aria-describedby={missingTask ? 'pc-task-request-help' : undefined}
+        value={inputText}
+        onChange={(e) => { inputRevisionRef.current++; setInputText(e.target.value); }}
+        onKeyDown={handleKeyDown}
+        placeholder={t("Napisz do Trenera AI... (Shift+Enter dla nowej linii, w pełni zgodne z dyktowaniem Win+H)")}
+        rows={1}
+        className="pc-message-content flex-1 min-w-0 bg-zinc-900 border border-zinc-800 rounded px-3 py-2 text-xs text-zinc-100 resize-none focus:outline-none focus:border-blue-500"
+      />
+      <button
+        type="submit"
+        disabled={isSending || !inputText.trim() || missingTask}
+        className="p-2 bg-blue-600 hover:bg-blue-500 disabled:bg-zinc-800 disabled:text-zinc-600 text-white rounded transition-colors"
+        title={t("Wyślij wiadomość")}
+      >
+        <Send className="w-3.5 h-3.5" />
+      </button>
+    </form>
+  </div>;
+}
+
 export const SessionPanel: React.FC<SessionPanelProps> = ({
   sidebar=false,
+  offerTaskEdit=false,
   activeTab,
   taskContent,
   chatEntries,
@@ -201,27 +276,6 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
   onToggleCollapse,
   onToggleMaximize,
 }) => {
-  const [inputText, setInputText] = useState('');
-  const composerRef=useRef<HTMLTextAreaElement>(null);
-  useEffect(()=>{if(sidebar&&activeTab==='chat')composerRef.current?.focus();},[sidebar,activeTab]);
-  const inputRevisionRef = useRef(0);
-  const submissionRef = useRef(new EditorChatSubmissionP2());
-  const [isSending, setIsSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-
-  const handleSend = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    void submissionRef.current.submit({ text: inputText, revision: inputRevisionRef.current,
-      currentRevision: () => inputRevisionRef.current, send: onSendMessage,
-      clear: () => setInputText(''), error: setSendError, busy: setIsSending });
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      handleSend();
-    }
-  };
 
   return (
     <div
@@ -243,32 +297,9 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
           )}
 
           {/* TAB 2: Czat */}
-          {sidebar && activeTab === 'chat' && (
-            <div className="h-full flex flex-col">
-              <ChatHistory chatEntries={chatEntries} activeProposal={activeProposal} onProposalResponse={onProposalResponse} />
-
-              {/* Chat Input form (Native input/textarea supporting Windows+H dictation) */}
-              {sendError && <p role="alert" className="px-3 py-2 text-xs text-amber-300">{problemText(sendError)}</p>}
-              <form aria-busy={isSending} onSubmit={handleSend} className="p-2 border-t border-zinc-800 bg-zinc-950 flex items-center gap-2">
-                <textarea ref={composerRef}
-                  value={inputText}
-                  onChange={(e) => { inputRevisionRef.current++; setInputText(e.target.value); }}
-                  onKeyDown={handleKeyDown}
-                  placeholder={t("Napisz do Trenera AI... (Shift+Enter dla nowej linii, w pełni zgodne z dyktowaniem Win+H)")}
-                  rows={1}
-                  className="pc-message-content flex-1 min-w-0 bg-zinc-900 border border-zinc-800 rounded px-3 py-2 text-xs text-zinc-100 resize-none focus:outline-none focus:border-blue-500"
-                />
-                <button
-                  type="submit"
-                  disabled={isSending || !inputText.trim()}
-                  className="p-2 bg-blue-600 hover:bg-blue-500 disabled:bg-zinc-800 disabled:text-zinc-600 text-white rounded transition-colors"
-                  title={t("Wyślij wiadomość")}
-                >
-                  <Send className="w-3.5 h-3.5" />
-                </button>
-              </form>
-            </div>
-          )}
+          {sidebar && <ChatPanel visible={activeTab === 'chat'} chatEntries={chatEntries} activeProposal={activeProposal}
+            onProposalResponse={onProposalResponse} onSendMessage={onSendMessage}
+            offerTaskEdit={offerTaskEdit} failedRun={activeRun?.status === 'FAILED'} />}
 
           {activeTab === 'console' && <RunConsole activeRun={activeRun} />}
 

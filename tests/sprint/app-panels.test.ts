@@ -70,6 +70,7 @@ test('App keeps one current sprint and Next action across repeated task/environm
       saveProjectWorkspace:async()=>true,sendWindowState:()=>{},getEditorLanguageBinding:()=>null,getReportHistoryScope:()=>null};
     const root=createRoot(document.getElementById('root'));
     globalThis.__appPanels={
+      failedRun:()=>{state={...state,activeRun:{status:'FAILED',runId:'failed',testOutcome:'FAILED',logs:[]}};notify();},
       render:()=>act(async()=>root.render(React.createElement(App))),
       click:selector=>act(async()=>{
         const nodes=document.querySelectorAll(selector);
@@ -335,6 +336,21 @@ test('App keeps one current sprint and Next action across repeated task/environm
   await expect(page.getByRole('tab',{name:'Czat',exact:true})).toHaveCount(1);
   const chat=page.locator('#sidebar-panel-chat');
   const composer=chat.getByPlaceholder(/^Napisz do Trenera AI/);
+  await chat.getByRole('button',{name:'Zmień zadanie',exact:true}).click();
+  await expect(composer).toHaveValue('/zadanie ');
+  await expect(composer).toBeFocused();
+  await expect(chat.getByTitle('Wyślij wiadomość',{exact:true})).toBeDisabled();
+  await composer.press('Enter');
+  await expect(composer).toHaveValue('/zadanie ');
+  await page.locator('#sidebar-tab-files').click();
+  await chatTab.click();
+  await expect(composer).toHaveValue('/zadanie ');
+  await composer.fill('');
+  await page.evaluate(()=>(window as any).__appPanels.failedRun());
+  await chat.getByRole('button',{name:'Wyjaśnij błąd',exact:true}).click();
+  await expect(composer).toHaveValue(/ostatni błąd.*bez gotowego rozwiązania/);
+  await expect(composer).toBeFocused();
+  assert.deepEqual(await page.evaluate(()=>(window as any).__appPanels.state().messages),[]);
   const message='Fixture explicit current-task HINT';
   await composer.fill(message);
   await composer.dispatchEvent('keydown',{key:'Enter',isComposing:true});

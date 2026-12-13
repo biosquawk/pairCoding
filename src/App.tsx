@@ -38,6 +38,12 @@ import { MOCK_SCENARIOS } from './data/mockScenarios';
 
 const SIDEBAR_MAX_VIEWPORT_PERCENT = 70;
 
+function canDraftTaskEdit(state: ReturnType<typeof client.getState>) {
+  const { taskMode, taskFilePath } = state.scenario;
+  return taskMode === 'IMPLEMENTATION' && /\.md$/i.test(taskFilePath) && state.projectSettings.aiConsent &&
+    !state.taskReadError && state.files.some(file => file.path === taskFilePath && !file.readOnly && file.loaded !== false);
+}
+
 export default function App() {
   const [state, setState] = useState(client.getState());
   const locale=useLocale();
@@ -422,7 +428,8 @@ export default function App() {
             {/* Keep actions outside the chat/markdown scroll viewport. */}
             <div className="flex-1 min-h-[96px] overflow-hidden">
             <SessionPanel key={'session:'+(state.durableProject?.id??'empty')} sidebar activeTab={sidebarTab==='chat'?'chat':'task'} taskContent={taskMarkdownContent}
-              chatEntries={state.chatEntries} activeProposal={state.activeProposal} activeRun={null} report={null}
+              chatEntries={state.chatEntries} activeProposal={state.activeProposal} activeRun={state.activeRun} report={null}
+              offerTaskEdit={canDraftTaskEdit(state)}
               height={0} isMaximized={false} isCollapsed={false} onSelectTab={tab=>{if(tab==='task'||tab==='chat')setSidebarTab(tab);}}
               onSendMessage={msg=>client.sendChatMessage(msg)} onProposalResponse={(id,accept)=>client.respondToProposal(id,accept)}
               onRetryReport={()=>{}} onToggleCollapse={()=>{}} onToggleMaximize={()=>{}} />
