@@ -178,8 +178,8 @@ export class LiveBackend {
   private storage?: LiveOptions['storage'];
   private clientId: string;
   private lastSeq = 0;
-  // Token accounting consumes a wire sequence but cannot invalidate Run/Save evidence.
-  private lastNonUsageSeq = 0;
+  // Every message advances lastSeq. Only events affecting the runtime can invalidate a readback.
+  private lastRuntimeEventSeq = 0;
   private synced = false;
   private latestPresence: WindowPresence | null = null;
   private connecting = false;
@@ -1013,6 +1013,15 @@ export class LiveBackend {
       this.completeSnapshot(bundle, seq, generation, hello, readErrors.length ? readErrors.join('\n') : null);
     } catch (error) { this.fail(error); this.resync(); }
   }
+  private affectsRuntimeReadback(message: ServerMessage): boolean {
+    if (message.type === 'TOKEN_USAGE_UPDATED') return false;
+    if (message.type !== 'DURABLE_PROJECT_STATE') return true;
+    // Saving sidebar, tab or cursor position does not change the exercise being reconciled.
+    const before = this.state.durableProject, after = message.payload.durableProject;
+    return message.payload.projectError !== this.state.projectError ||
+      before?.id !== after?.id || before?.projectFile !== after?.projectFile ||
+      before?.directory !== after?.directory || before?.exercisePath !== after?.exercisePath;
+  }
   receive(message: ServerMessage) {
     const sequence = classifyServerSequence(message, this.session, this.lastSeq);
     if (sequence === 'REPLAY') return;
@@ -1021,7 +1030,7 @@ export class LiveBackend {
       this.resync();
       return;
     }
-    if (message.type !== 'TOKEN_USAGE_UPDATED') this.lastNonUsageSeq = message.seq;
+    if (this.affectsRuntimeReadback(message)) this.lastRuntimeEventSeq = message.seq;
     if (message.type === 'SESSION_SNAPSHOT') return this.receiveSnapshot(message.payload, message.seq);
     // Filtered presentation still consumes its wire sequence; the next ACK is not a gap.
     this.lastSeq = message.seq;
@@ -2406,9 +2415,9 @@ export class LiveBackend {
     } catch(error) {this.fail(error);}
   }
   private runtimeReadbackGuard(project:ProjectSnapshot,session:Wire.Session,signal:AbortSignal) {
-    const generation=this.generation, connection=this.connectionGeneration, seq=this.lastNonUsageSeq;
+    const generation=this.generation, connection=this.connectionGeneration, seq=this.lastRuntimeEventSeq;
     return () => !signal.aborted && this.synced && !this.stopped && this.generation===generation &&
-      this.connectionGeneration===connection && this.lastNonUsageSeq===seq &&
+      this.connectionGeneration===connection && this.lastRuntimeEventSeq===seq &&
       this.project===project && this.session===session;
   }
   async reconcileRuntimeMutation():Promise<boolean> {

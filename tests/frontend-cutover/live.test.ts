@@ -200,6 +200,27 @@ for(const delayed of [7_000,365_001])test('Run readback bounds the current readi
   assert.equal(f.live.getState().runtime?.reconciliationRequired,delayed>365_000);
   assert.equal(f.http.filter(v=>v.path==='/api/run').length,1);
 });
+for(const change of ['sidebar','exercise','project','directory','project file','project error'])test('Run readback during a durable change to '+change,async t=>{
+  const project={id:'training',name:'Training',directory:'/work',projectFile:'/work/project.paircoding.json',
+    exercisePath:'/work/one',locale:'pl',workspace:{openTabs:[],activePath:null,sidebarTab:'chat'}};
+  const next={...project,workspace:{...project.workspace,sidebarTab:'environment'}};
+  if(change==='exercise')next.exercisePath='/work/two';
+  if(change==='project')next.id='other';
+  if(change==='directory')next.directory='/new';
+  if(change==='project file')next.projectFile='/work/other.paircoding.json';
+  const f=await fixture(t,(path,body)=>{
+    if(path==='/api/run')throw new Error('lost response');
+    f.receive('DURABLE_PROJECT_STATE',{durableProject:next,locale:'pl',projectError:change==='project error'?'unavailable':null});
+    return {mutation:body.mutation,state:'COMMITTED',result:run(),current:{project:f.b.project,run:run()}};
+  });
+  f.receive('DURABLE_PROJECT_STATE',{durableProject:project,locale:'pl',projectError:null});
+  await f.live.run(true);
+  assert.equal(f.live.getState().runtime?.reconciliationRequired,true);
+  assert.equal(await f.live.reconcileRuntimeMutation(),change==='sidebar');
+  assert.equal(f.live.getState().runtime?.reconciliationRequired,change!=='sidebar');
+  assert.equal(f.live.getState().durableProject?.workspace.sidebarTab,'environment');
+  assert.equal(f.http.filter(v=>v.path==='/api/run').length,1);
+});
 test('a live token update during Run readback does not keep Run and Save blocked',async t=>{
   const usage={measurementId:'measurement',revision:2,startedAt:new Date().toISOString(),storageError:false,
     session:emptyTokenTotals(),project:emptyTokenTotals(),recent:[]};
