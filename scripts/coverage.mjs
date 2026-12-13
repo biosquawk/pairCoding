@@ -246,6 +246,17 @@ function summarizeCoverageFailure(file, lane) {
   return [`Coverage test failure in ${lane}`, ...cases.slice(0, 6)].join('\n');
 }
 
+// Reporting and cleanup can both fail after a test. Keep the primary cause
+// and still attempt every remaining cleanup, including the witness directory.
+function finishStep(primary, label, action) {
+  try { action(); }
+  catch (error) {
+    if (!primary) return error;
+    console.error(label + ': ' + error.message);
+  }
+  return primary;
+}
+
 export async function runCoverageGroups(root, groups, parentFixtureDirectory) {
   const target = path.join(root, 'target');
   const surefire = path.join(target, 'surefire-reports');
@@ -256,7 +267,7 @@ export async function runCoverageGroups(root, groups, parentFixtureDirectory) {
       !groups.every(group => ['tsx', 'nativeMjs'].includes(group.lane))) throw Error('Expected both bounded coverage lanes');
   const stage = fs.mkdtempSync(path.join(target, 'coverage-witness-'));
   const reports = path.join(stage, 'paircoach-coverage', 'surefire-reports');
-  let tmp;
+  let tmp, failure;
   try {
     tmp = parentFixtureDirectory ?? createFixtureDirectory(root);
     fs.mkdirSync(reports, { recursive: true });
@@ -310,10 +321,11 @@ export async function runCoverageGroups(root, groups, parentFixtureDirectory) {
     // surefire stay untouched, and Surefire readers can discover each witness.
     if (results.every(result => result.status === 'fulfilled')) fs.renameSync(path.dirname(reports), published);
     if (failures.length) throw Error(failures.join('\n'));
-  } finally {
-    try { if (tmp && !parentFixtureDirectory) removeFixtureDirectory(tmp); }
-    finally { fs.rmSync(stage, { recursive: true, force: true }); }
-  }
+  } catch (error) { failure = error; }
+  if (tmp && !parentFixtureDirectory)
+    failure = finishStep(failure, 'Coverage fixture cleanup also failed', () => removeFixtureDirectory(tmp));
+  failure = finishStep(failure, 'Coverage witness cleanup also failed', () => fs.rmSync(stage, { recursive: true, force: true }));
+  if (failure) throw failure;
 }
 async function tests() {
   const selection = boundedSelection(root);
@@ -340,14 +352,7 @@ async function collectCoverage() {
       process.execPath, 'scripts/coverage.mjs', '--tests'], { timeout: boundedCoverageMs,
       env: { ...process.env, PAIRCOACH_COVERAGE_OWNED_GROUP: '1', PAIRCOACH_COVERAGE_FIXTURES: fixtures } });
   } catch (error) { failure = error; }
-  finally {
-    try { removeFixtureDirectory(fixtures); }
-    catch (error) {
-      if (failure) console.error('Coverage fixture cleanup also failed: ' + error.message);
-      else failure = error;
-    }
-  }
-  return failure;
+  return finishStep(failure, 'Coverage fixture cleanup also failed', () => removeFixtureDirectory(fixtures));
 }
 
 function publishCoverageReport(directory, inventory, selection, failure) {
@@ -369,12 +374,9 @@ async function coverage() {
   // Fail before measurement for an unclassified/missing source, never silently shrink scope.
   const inventory = sourceInventory(root);
   const selection = boundedSelection(root);
-  const failure = await collectCoverage();
-  try { publishCoverageReport(directory, inventory, selection, failure); }
-  catch (error) {
-    if (!failure) throw error;
-    console.error('Coverage report unavailable after failed execution: ' + error.message);
-  }
+  const measured = await collectCoverage();
+  const failure = finishStep(measured, 'Coverage report unavailable after failed execution',
+    () => publishCoverageReport(directory, inventory, selection, measured));
   if (failure) throw failure;
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

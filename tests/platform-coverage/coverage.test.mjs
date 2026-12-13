@@ -126,6 +126,38 @@ test('a failed c8 start preserves its cause and removes reports from the previou
   assert.equal(fs.readFileSync(path.join(dir, 'target/surefire-reports/TEST-java.xml'), 'utf8'), 'previous report');
 });
 
+for (const failing of [false,true]) test('coverage cleanup propagates failure without hiding '+(failing?'a failed case':'the successful test outcome'), async t => {
+  const {runCoverageGroups} = await import('../../scripts/coverage.mjs');
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-cleanup-'));
+  const remove = fs.rmSync.bind(fs);
+  t.after(() => remove(checkout, {recursive:true,force:true}));
+  const groups = ['tsx','nativeMjs'].map(lane => {
+    const file = 'tests/'+lane+'.test.mjs';
+    const body = failing && lane === 'tsx' ? "throw Error('independent test fault')" : '';
+    write(checkout, file, "import test from 'node:test';test('real case',()=>{"+body+"});");
+    return {lane,args:['--test',file]};
+  });
+  let removed = false;
+  t.mock.method(fs,'rmSync',(file,options)=>{
+    remove(file,options);
+    if (path.basename(file).startsWith('coverage-witness-')) {
+      removed = true;
+      throw Object.assign(Error('cleanup acknowledgement lost'),{code:'EIO'});
+    }
+  });
+  const notes=[];
+  t.mock.method(console,'error',message=>notes.push(message));
+  const context = process.env.NODE_TEST_CONTEXT;
+  delete process.env.NODE_TEST_CONTEXT;
+  try {
+    await assert.rejects(runCoverageGroups(checkout,groups), failing ? /Coverage test failure in tsx[\s\S]*real case/ : /cleanup acknowledgement lost/);
+  } finally {
+    if (context !== undefined) process.env.NODE_TEST_CONTEXT=context;
+  }
+  assert.equal(removed,true);
+  if (failing) assert.match(notes.join(' '),/cleanup acknowledgement lost/);
+});
+
 test('a malformed JUnit event invalidates the witness while leaving the shared test stream draining', async t => {
   const { writeJunitWitness } = await import('../../scripts/coverage.mjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-invalid-reporter-'));
@@ -153,7 +185,10 @@ test('JUnit also records the real programmatic Node test stream in the instrumen
   write(dir,'sample.test.mjs',`
     import test from 'node:test';
     import assert from 'node:assert/strict';
-    test('works',()=>assert.equal(1,1));
+    test.describe('nested results',()=>{
+      test('works',()=>assert.equal(1,1));
+      test('nested failure',()=>assert.equal(2,3));
+    });
     test('skipped', {skip:true},()=>{});
     test('deferred requirement', {todo:'pending requirement'},()=>{ throw new Error('incomplete'); });
     test('fails',()=>assert.equal(1,2));
@@ -175,10 +210,12 @@ test('JUnit also records the real programmatic Node test stream in the instrumen
   const result = spawnSync(process.execPath,['run.mjs'],{cwd:dir,env,encoding:'utf8',timeout:10_000});
   assert.equal(result.status,0,result.stdout+result.stderr);
   const xml = fs.readFileSync(output+'.fail','utf8');
-  assert.match(xml,/tests="6" failures="1" errors="2" skipped="2"/);
+  assert.match(xml,/tests="7" failures="2" errors="2" skipped="2"/);
+  assert.match(xml,/name="nested results &gt; works"/);
+  assert.match(xml,/name="nested results &gt; nested failure".*<failure /);
   assert.match(xml, /name="deferred requirement"[^\n]*<skipped message="TODO: pending requirement"\/>/);
   assert.match(xml, /name="times out"[^\n]*<error[^\n]*test timed out/);
-  for (const name of ['works','skipped','fails','errors']) assert.match(xml,new RegExp(`name="${name}"`));
+  for (const name of ['skipped','fails','errors']) assert.match(xml,new RegExp(`name="${name}"`));
   assert.equal(fs.existsSync(output+'.pass'),false);
 });
 
