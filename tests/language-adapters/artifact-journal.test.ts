@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { ftruncateSync, mkdirSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hash } from '../runtime-contract/fixtures';
 import { snapshotFixture } from './snapshot-fixture';
@@ -106,4 +106,41 @@ test('a policy record cannot be detached from a receipt, even if every log is pr
   receipt.collection.files = receipt.collection.files.filter(f=>f.path !== 'collection-policy.json');
   journal.putReceipt(launchId, receipt);
   assert.throws(() => journal.readReceipt(launchId), /policy missing/);
+});
+
+test('a short write before publication leaves no intent or private temporary bytes', t => {
+  const { dir, records, intent, journal } = fixture(t);
+  const faulty = new DiskLanguageProcessJournal(dir, {
+    policy:'FILE_AND_DIRECTORY_FSYNC', directory() {},
+    file(fd) { ftruncateSync(fd,0); },
+  });
+  assert.throws(()=>faulty.putIntent(intent),/changed while writing/);
+  assert.deepEqual(readdirSync(records),[]);
+  journal.putIntent(intent);
+  assert.throws(()=>faulty.putIntent(intent),/changed during flush/);
+});
+
+test('a directory failure after rename must be reported even if the exact intent survived', t => {
+  const { dir, records, intent, journal, launchId } = fixture(t);
+  const faulty = new DiskLanguageProcessJournal(dir, {
+    policy:'FILE_AND_DIRECTORY_FSYNC', file() {},
+    directory(path) { if (path===records) throw new Error('test directory failure'); },
+  });
+  assert.throws(()=>faulty.putIntent(intent),/test directory failure/);
+  assert.deepEqual(journal.readIntent(launchId),intent);
+  journal.putIntent(intent);
+  assert.deepEqual(readdirSync(records),['intent.json']);
+});
+
+test('changed bytes while flushing a directory cannot be mistaken for a successful initial write or replay', t => {
+  const { dir, records, intent, journal } = fixture(t);
+  const path = join(records, 'intent.json');
+  const faulty = new DiskLanguageProcessJournal(dir, {
+    policy:'FILE_AND_DIRECTORY_FSYNC', file() {},
+    directory(directory) { if (directory===records) writeFileSync(path,'{}'); },
+  });
+  assert.throws(()=>faulty.putIntent(intent),/readback mismatch/);
+  unlinkSync(path);
+  journal.putIntent(intent);
+  assert.throws(()=>faulty.putIntent(intent),/changed after flush/);
 });
