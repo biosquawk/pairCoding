@@ -240,12 +240,13 @@ export class DurableProjectStore {
     };
   }
   coachContext() {
-    const state = this.snapshot();
+    this.assertCurrent();
+    const state = this.state;
     return {
       projectId: this.manifest.id, rules: state.rules.slice(-20).map(rule => rule.text), notes: state.notes.slice(-4),
       transitions: [],
       // RUN_STATE journal entries have no outcome. The coach receives verified run facts separately.
-      observations: state.observations.filter(item => item.kind !== 'RUN_STATE' && !item.kind.startsWith('EDIT_')).slice(-6),
+      observations: copy(state.observations.filter(item => item.kind !== 'RUN_STATE' && !item.kind.startsWith('EDIT_')).slice(-6)),
     };
   }
   close() {if (!this.closed) {this.closed = true; this.lease.close();}}

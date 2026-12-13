@@ -130,7 +130,12 @@ test('model context keeps coach edits without replaying repeated runner state ob
 
   const observations = project.snapshot().observations;
   assert.equal(observations.filter(item => item.kind === 'RUN_STATE').length, 9);
+  const context = project.coachContext();
+  assert.deepEqual(context.observations, [observations[0]]);
+  context.observations[0].kind = 'changed by caller';
+  context.notes.push('changed by caller');
   assert.deepEqual(project.coachContext().observations, [observations[0]]);
+  assert.deepEqual(project.coachContext().notes, []);
 });
 
 test('unsafe, unknown and model-origin rule updates are rejected; metadata excluded from source/context/snapshots',t=>{
