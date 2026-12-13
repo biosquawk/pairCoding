@@ -33,34 +33,52 @@ test('Monaco locks the right file during coach control and Undo, and renders the
     setUiLocale('pl');
     const file = {path:'main.txt', kind:'FILE', version:1, content:'student'};
     const other = {path:'notes.txt', kind:'FILE', version:1, content:'notes'};
-    const changes = [], historyRequests = [], listeners = new Set();
+    const changes = [], historyRequests = [], listeners = new Set(), closed = [];
+    const steps = new Set(), vetoes = new Set(), rendered = [];
+    const listen = set => handler => { set.add(handler); return () => set.delete(handler); };
+    const language = new Set(), retained = [], decisions = [];
+    const binding = { projectId:'fixture', readAuthority:()=>null, features:()=>null, subscribe:listen(language) };
     let releaseHistory;
     const state = {scenario:{id:'fixture'}, files:[file,other], writeOwner:'STUDENT', isOffline:false, transportMode:'LIVE_BACKEND'};
     const noop = () => {}, subscribe = () => noop;
     globalThis.panelClient = {
       getState:() => state, setBuiltinLanguageProvider:noop,
+      retainModelTombstone:(path,content)=>retained.push({path,content}),
       getEditorViewScope:() => null, clearEditorView:noop,
       onStateChanged(listener){listeners.add(listener);return () => listeners.delete(listener);},
-      onFileUpdated:subscribe, onCoachStep:subscribe, onVetoExecuted:subscribe,
-      fileHistory:async path => ({path, documentVersion:1, undo:path===file.path ? 1 : 0, redo:0}),
+      onFileUpdated:subscribe, onCoachStep:listen(steps), onVetoExecuted:listen(vetoes),
+      canApplyStep:step => state.writeOwner==='COACH' && step.controlEpoch===0,
+      stepRendered:(step,content) => rendered.push({id:step.stepId,content}),
+      fileHistory:async path => ({path, documentVersion:1, undo:path===file.path ? 1 : 0, redo:1}),
       changeFileHistory:(path, action) => {
         historyRequests.push({path,action});
         return new Promise(resolve => { releaseHistory=resolve; });
       },
     };
     const root = createRoot(document.getElementById('root'));
-    let activeHintBubble = null, activePath = file.path, fileConflict = null;
+    let activeHintBubble = null, activePath = file.path, fileConflict = null, activeProposal = null;
     function render() {
-      root.render(<EditorPanel projectId="fixture" files={state.files} activePath={activePath}
+      root.render(<EditorPanel projectId="fixture" files={state.files} activePath={activePath} languageBinding={binding}
         openTabs={[file.path,other.path]} writeOwner={state.writeOwner} controlEpoch={0} fileConflict={fileConflict}
-        activePointer={null} activeHintBubble={activeHintBubble} activeProposal={null}
-        isBottomPanelVisible={false} activeBottomTab="console" onSelectTab={path => {activePath = path;render();}} onCloseTab={noop}
+        activePointer={null} activeHintBubble={activeHintBubble} activeProposal={activeProposal}
+        isBottomPanelVisible={false} activeBottomTab="console" onSelectTab={path => {activePath = path;render();}} onCloseTab={path=>closed.push(path)}
         onContentChange={(filePath, content) => changes.push({filePath, content})}
         onDismissBubble={() => {activeHintBubble = null;render();}} onBubblePosChange={noop}
-        onProposalResponse={noop} onResolveConflict={noop}/>);
+        onProposalResponse={(id,accepted)=>{decisions.push({id,accepted});activeProposal=null;render();}} onResolveConflict={noop}/>);
     }
     globalThis.editorFixture = {
       changes:() => changes,
+      closed:() => closed,
+      decisions:() => decisions,
+      propose(id){activeProposal={id,questionText:'Zastosować?',yesLabel:'Tak',noLabel:'Nie'};render();},
+      renamed(path,newPath){for (const listener of language) listener({type:'FILE_OPERATION',operation:'RENAME',path,newPath});},
+      retained:()=>retained,
+      rendered:() => rendered,
+      veto(){for(const listener of vetoes)listener();},
+      step(path, stepId, text, controlEpoch=0){
+        const range={startLine:1,startColumn:1,endLine:1,endColumn:1};
+        for(const listener of steps) listener({path,stepId,text,range,controlEpoch,interventionId:'one'});
+      },
       historyRequests:() => historyRequests,
       releaseHistory:() => releaseHistory(null),
       setOwner(owner){state.writeOwner=owner;for(const listener of listeners)listener(state);render();},
@@ -103,6 +121,15 @@ test('Monaco locks the right file during coach control and Undo, and renders the
   await expect(lines).toContainText('student', { timeout: 15_000 }).catch(error => {
     throw new Error('Editor failed to mount. Browser errors ' + JSON.stringify(errors), { cause: error });
   });
+  for (const [id,label] of [['proposal-1','Nie'],['proposal-2','Tak']]) {
+    await page.evaluate(id=>(globalThis as any).editorFixture.propose(id),id);
+    await page.getByRole('button',{name:label,exact:true}).click();
+    await expect(input).toBeFocused();
+    await expect(page.getByText('Zastosować?',{exact:true})).toHaveCount(0);
+  }
+  assert.deepEqual(await page.evaluate('editorFixture.decisions()'),[
+    {id:'proposal-1',accepted:false},{id:'proposal-2',accepted:true},
+  ]);
   await input.focus();
   await page.keyboard.press('Control+End');
   await page.keyboard.insertText(' live');
@@ -160,6 +187,9 @@ test('Monaco locks the right file during coach control and Undo, and renders the
   await input.focus();
   await page.keyboard.insertText(' blocked during undo');
   await expect(lines).not.toContainText('blocked during undo');
+  await page.evaluate('editorFixture.veto()');
+  await page.keyboard.insertText(' premature unlock');
+  await expect(lines).not.toContainText('premature unlock', {timeout:1500});
   await page.getByRole('tab', { name: /notes.txt/ }).click();
   const notes = page.getByRole('textbox', { name: 'Edytor pliku notes.txt' });
   await notes.focus();
@@ -169,12 +199,54 @@ test('Monaco locks the right file during coach control and Undo, and renders the
     .toEqual({filePath:'notes.txt',content:'notes while undo waits'});
   await page.evaluate('editorFixture.releaseHistory()');
 
+  const mainTab = page.getByRole('tab', {name:/main.txt/});
+  await mainTab.getByRole('button').press('Enter');
+  assert.deepEqual(await page.evaluate('editorFixture.closed()'), ['main.txt']);
+  await expect(notes).toBeVisible();
+  await mainTab.press('Enter');
+  await expect(input).toBeVisible();
+  const redo = page.getByRole('button', {name:'Ponów zmianę', exact:true});
+  for (const [shortcut,action] of [['Control+z','UNDO'],['Control+y','REDO'],['Control+Shift+z','REDO']]) {
+    await expect(redo).toBeEnabled();
+    const n = await page.evaluate<number>('editorFixture.historyRequests().length');
+    await input.focus();
+    await page.keyboard.press(shortcut);
+    await expect.poll(()=>page.evaluate('editorFixture.historyRequests().length')).toBe(n+1);
+    assert.deepEqual(await page.evaluate('editorFixture.historyRequests().at(-1)'),{path:'main.txt',action});
+    await page.evaluate('editorFixture.releaseHistory()');
+  }
+  await expect(redo).toBeEnabled();
+  await input.focus();
+  await page.keyboard.press('Control+a');
+  const changesBeforeCoach = await page.evaluate('editorFixture.changes()');
+  await page.evaluate(() => {
+    const client = (globalThis as any).editorFixture;
+    client.step('main.txt','no-control','wrong');
+    client.setOwner('COACH');
+    client.step('main.txt','stale','wrong',1);
+    client.step('unknown.txt','missing','wrong');
+    client.step('main.txt','one','first\n');
+    client.step('main.txt','two','second\n');
+    client.step('notes.txt','other','also ');
+  });
+  assert.deepEqual(await page.evaluate('editorFixture.rendered()'),[
+    {id:'one',content:'first\nstudent live again'},
+    {id:'two',content:'second\nfirst\nstudent live again'},
+    {id:'other',content:'also notes while undo waits'},
+  ]);
+  assert.deepEqual(await page.evaluate('editorFixture.changes()'),changesBeforeCoach);
+  await page.evaluate('editorFixture.setOwner("STUDENT")');
+
   await page.evaluate('editorFixture.showOffTabConflict()');
   await expect(page.getByRole('textbox', { name: 'Edytor pliku notes.txt' })).toBeVisible();
   await page.getByRole('status').getByRole('button', { name: 'Otwórz plik main.txt', exact: true }).click({timeout:3000});
   await expect(page.getByRole('button', { name: 'Zachowaj mój lokalny draft', exact: true })).toBeVisible();
   await page.getByText('Porównaj zachowane wersje', {exact:true}).click();
   await expect(page.getByRole('textbox', { name: 'Draft lokalny konfliktu', exact: true })).toHaveValue('draft');
+  await page.evaluate('editorFixture.renamed("notes.txt","renamed.txt");editorFixture.renamed("missing.txt","none.txt")');
+  await page.getByRole('tab', {name:/notes.txt/}).click();
+  await expect.poll(()=>page.evaluate('editorFixture.retained()')).toEqual([{path:'notes.txt',content:'also notes while undo waits'}]);
+  await expect(lines).not.toContainText('while undo waits');
   // Monaco 0.55 can reject a pending WordHighlighter debounce on tab/view changes.
   const unexpected = errors.filter(error =>
     !(error.startsWith('Canceled: Canceled\n') && error.includes('Delayer.cancel') &&

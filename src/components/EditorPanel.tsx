@@ -73,6 +73,296 @@ export interface EditorPanelProps {
   onResolveConflict: (choice: 'KEEP_LOCAL' | 'LOAD_DISK') => void;
 }
 
+function modelPath(model: monacoType.editor.ITextModel | null, scope: string) {
+  try { return model ? fromModelUri(scope,model.uri.toString()) : null; } catch { return null; }
+}
+
+function editableFile(file: ProjectFile | undefined) {
+  return !!file && file.loaded !== false && !file.readOnly;
+}
+
+function editorLocked(file: ProjectFile | undefined, owner: WriteOwner, offline: boolean | undefined, historyBusy: boolean) {
+  return historyBusy || owner === 'COACH' || (owner === 'SYNCING' && !offline) || !editableFile(file);
+}
+
+function historyActions(status: EditHistoryStatus | undefined, file: ProjectFile | undefined, available: boolean, pending: boolean) {
+  const current = status && status.path === file?.path && status.documentVersion === file.version ? status : null;
+  return {canUndo:available && (pending || !!current?.undo), canRedo:available && !pending && !!current?.redo};
+}
+
+function historyKey(event: monacoType.IKeyboardEvent, monaco: Monaco): EditHistoryAction | undefined {
+  if ((!event.ctrlKey && !event.metaKey) || event.altKey) return;
+  if (event.keyCode === monaco.KeyCode.KeyZ) return event.shiftKey ? 'REDO' : 'UNDO';
+  if (event.keyCode === monaco.KeyCode.KeyY) return 'REDO';
+}
+
+type HistoryProps = Pick<EditorPanelProps, 'projectId' | 'activePath' | 'writeOwner' | 'isOffline' | 'fileConflict'> & {
+  activeFile: ProjectFile | undefined;
+  pendingEdit: boolean;
+  editorRef: React.RefObject<monacoType.editor.IStandaloneCodeEditor | null>;
+  monacoRef: React.RefObject<Monaco | null>;
+  editorGeneration: number;
+};
+
+function useEditorHistory({projectId,activePath,activeFile,writeOwner,isOffline,fileConflict,pendingEdit,
+  editorRef,monacoRef,editorGeneration}: HistoryProps) {
+  const liveHistory = client.getState().transportMode === 'LIVE_BACKEND';
+  const historyViewScope = client.getEditorViewScope();
+  const [history, setHistory] = useState<{scope: string | null; status: EditHistoryStatus} | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const historyInFlight = useRef<EditorFileScope | null>(null);
+  const historyScope = useRef({ projectId, activePath });
+  historyScope.current = { projectId, activePath };
+  const activeHistoryBusy = sameEditorFile(historyInFlight.current, projectId, activePath);
+  const editable = editableFile(activeFile);
+  const readOnly = editorLocked(activeFile, writeOwner, isOffline, activeHistoryBusy);
+  const historyEditable = liveHistory && editable && writeOwner === 'STUDENT' && !isOffline && !fileConflict;
+  const {canUndo,canRedo} = historyActions(history?.scope === historyViewScope ? history.status : undefined,
+    activeFile, historyEditable && !historyBusy, pendingEdit);
+  const syncEditorReadOnly = (state: ReturnType<typeof client.getState>) => {
+    const editor = editorRef.current;
+    const path = modelPath(editor?.getModel() ?? null, state.scenario.id);
+    const file = path ? state.files.find(item => item.path === path) : undefined;
+    const busy = sameEditorFile(historyInFlight.current, state.scenario.id, path);
+    editor?.updateOptions({ readOnly: editorLocked(file, state.writeOwner, state.isOffline, busy) });
+  };
+
+  useEffect(() => {
+    if (!historyEditable || pendingEdit) return;
+    const request = new AbortController();
+    const current = () => !request.signal.aborted && historyViewScope === client.getEditorViewScope();
+    void client.fileHistory(activePath, request.signal).then(status => {
+      if (current()) setHistory(status && {scope: historyViewScope, status});
+    }).catch(() => { if (current()) setHistory(null); });
+    return () => request.abort();
+  }, [projectId, activePath, activeFile?.version, historyEditable, pendingEdit, historyViewScope]);
+
+  const changeHistory = async (action: EditHistoryAction) => {
+    if (historyInFlight.current || (action === 'UNDO' ? !canUndo : !canRedo)) return;
+    historyInFlight.current = { projectId, activePath };
+    editorRef.current?.updateOptions({ readOnly: true });
+    setHistoryBusy(true);
+    try {
+      const status = await client.changeFileHistory(activePath, action);
+      if (sameEditorFile(historyScope.current, projectId, activePath) && historyViewScope === client.getEditorViewScope()) {
+        if (status) setHistory({scope: historyViewScope, status});
+        editorRef.current?.focus();
+      }
+    } finally {
+      historyInFlight.current = null;
+      syncEditorReadOnly(client.getState());
+      setHistoryBusy(false);
+    }
+  };
+  const historyShortcut = useRef(changeHistory);
+  historyShortcut.current = changeHistory;
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco || !liveHistory) return;
+    const listener = editor.onKeyDown(event => {
+      if (isOffline) return;
+      const action = historyKey(event,monaco);
+      if (!action) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void historyShortcut.current(action);
+    });
+    const paste = editor.onDidPaste(() => {
+      const path = modelPath(editor.getModel(), client.getState().scenario.id);
+      if (path) client.noteFilePaste(path);
+    });
+    return () => { listener.dispose(); paste.dispose(); };
+  }, [editorGeneration, liveHistory, isOffline]);
+  return {liveHistory,changeHistory,canUndo,canRedo,syncEditorReadOnly,readOnly};
+}
+
+type TabProps = Pick<EditorPanelProps, 'openTabs' | 'activePath' | 'onSelectTab' | 'onCloseTab' |
+  'emptyWorkspaceLabel' | 'writeOwner' | 'isOffline'> & Pick<ReturnType<typeof useEditorHistory>,
+  'liveHistory' | 'canUndo' | 'canRedo' | 'changeHistory'> & {activeFile?:ProjectFile;pendingPaths:string[]};
+
+function EditorTabs({openTabs,activePath,onSelectTab,onCloseTab,activeFile,emptyWorkspaceLabel,writeOwner,isOffline,
+  pendingPaths,liveHistory,canUndo,canRedo,changeHistory}: TabProps) {
+  return (
+    <div className="flex items-center justify-between bg-zinc-950 border-b border-zinc-800 px-2 py-1 select-none overflow-x-auto">
+      <div role="tablist" aria-label={t("Otwarte pliki")} className="flex items-center gap-1 min-w-0">
+        {openTabs.map((tabPath) => {
+          const isActive = tabPath === activePath;
+          const fileName = tabPath.split('/').pop() || tabPath;
+          return (
+            <div
+              key={tabPath}
+              role="tab"
+              tabIndex={0}
+              aria-selected={isActive}
+              onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onSelectTab(tabPath); } }}
+              onClick={() => onSelectTab(tabPath)}
+              className={`flex items-center gap-2 px-3 py-1 text-xs rounded-t cursor-pointer border-t-2 transition-all ${
+                isActive
+                  ? 'bg-zinc-900 text-zinc-100 border-blue-500 font-semibold'
+                  : 'bg-zinc-950/60 text-zinc-400 border-transparent hover:bg-zinc-900/40 hover:text-zinc-200'
+              }`}
+            >
+              <span className="truncate max-w-[140px]">{fileName}</span>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(tabPath);
+                }}
+                className="p-0.5 rounded hover:bg-zinc-800 text-zinc-500 hover:text-zinc-300"
+                title={t("Zamknij zakładkę (plik pozostaje w projekcie)")}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {liveHistory && activeFile && (
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <button type="button" aria-label={t('Cofnij zmianę')} title={t('Cofnij zmianę') + ' (Ctrl/Cmd+Z)'}
+            aria-keyshortcuts="Control+Z Meta+Z" disabled={!canUndo} onClick={() => void changeHistory('UNDO')}
+            className="rounded p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"><Undo2 size={16} /></button>
+          <button type="button" aria-label={t('Ponów zmianę')} title={t('Ponów zmianę') + ' (Ctrl+Y / Cmd+Shift+Z)'}
+            aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled={!canRedo} onClick={() => void changeHistory('REDO')}
+            className="rounded p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"><Redo2 size={16} /></button>
+        </div>
+      )}
+      {/* Right Tab Status Label */}
+      <div className="text-[11px] px-2 py-0.5 font-mono hidden sm:flex items-center gap-2">
+        {activeFile && (
+          <span className="text-zinc-500 text-[10px] bg-zinc-800/80 border border-zinc-700/60 px-1.5 py-0.5 rounded font-mono">
+            v{activeFile.version}
+          </span>
+        )}
+        {emptyWorkspaceLabel ? (
+          <span className="text-zinc-400">{t(emptyWorkspaceLabel)}</span>
+        ) : writeOwner === 'COACH' ? (
+          <span className="text-blue-400 font-semibold animate-pulse flex items-center gap-1">
+            <Bot className="w-3.5 h-3.5" />
+            {t("Pisze Trener AI")}{' '}</span>
+        ) : writeOwner === 'STUDENT' ? (
+          <div className="flex items-center gap-1.5">
+            <span className="text-red-400 font-medium">{t("Tryb ucznia (Piszesz Ty)")}</span>
+            <span className="text-zinc-600">·</span>
+            {pendingPaths.includes(activePath) ? (
+              <span className="text-amber-400 font-normal">{t("Zapis oczekuje na ACK")}</span>
+            ) : isOffline ? (
+              <span className="text-amber-400 font-normal">{t("Niezapisany draft (Offline)")}</span>
+            ) : (
+              <span className="text-emerald-400 font-normal">{t("Zapisano")}</span>
+            )}
+          </div>
+        ) : (
+          <span className="text-zinc-400">{isOffline ? t("Offline — lokalny draft") : t("Synchronizacja / Zapis niepotwierdzony")}</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ConflictBanner({fileConflict,activePath,onSelectTab,onResolveConflict}:
+  Pick<EditorPanelProps,'activePath'|'onSelectTab'|'onResolveConflict'> & {fileConflict:FileConflict}) {
+  return <>
+    {fileConflict.path !== activePath && (
+      <div role="status" className="flex flex-wrap items-center gap-2 border-b border-amber-500 bg-amber-950 px-4 py-2 text-xs text-amber-200">
+        <AlertTriangle className="h-4 w-4 shrink-0" />
+        <strong>{t("Konflikt synchronizacji:")}</strong>
+        <button type="button" onClick={() => onSelectTab(fileConflict.path)} className="font-medium underline underline-offset-2">
+          {t("Otwórz plik {0}", { 0: fileConflict.path })}
+        </button>
+      </div>
+    )}
+    {fileConflict.path === activePath && (
+      <div className="bg-amber-950/95 border-b-2 border-amber-500 px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200 z-30 shadow-lg">
+        <div className="flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            <strong>{t("Konflikt synchronizacji:")}</strong> {fileConflict.diskDeleted ? t("Plik usunięto na dysku; lokalny draft zachowano. Zachowanie draftu odtworzy plik po Twojej decyzji.") : t("Plik na dysku uległ zmianie, ale posiadasz lokalny niepotwierdzony draft.")}
+          </span>
+        </div>
+        <details className="w-full">
+          <summary className="cursor-pointer">{t("Porównaj zachowane wersje")}</summary>
+          <div className="grid sm:grid-cols-2 gap-2 mt-2">
+            <label>{t("Draft lokalny")}<textarea aria-label={t("Draft lokalny konfliktu")} readOnly value={fileConflict.localDraftContent} className="w-full h-28 bg-zinc-900 text-zinc-100" /></label>
+            <label>{t("Wersja z dysku")}<textarea aria-label={t("Wersja z dysku konfliktu")} readOnly value={fileConflict.diskContent} className="w-full h-28 bg-zinc-900 text-zinc-100" /></label>
+          </div>
+        </details>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => onResolveConflict('KEEP_LOCAL')}
+            className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-600 font-medium text-xs transition-colors"
+          >
+            {t("Zachowaj mój lokalny draft")}{' '}</button>
+          <button
+            onClick={() => onResolveConflict('LOAD_DISK')}
+            className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs shadow transition-colors"
+          >
+            {t("Załaduj wersję z dysku")}{' '}</button>
+        </div>
+      </div>
+    )}
+  </>;
+}
+
+function editorPlaceholder(file: ProjectFile | undefined, mounted: boolean) {
+  if (!file) return t("Brak otwartego pliku. Wybierz plik z drzewa po lewej stronie.");
+  if (mounted && file.loaded !== false) return null;
+  if (file.loadError) return t("Nie można otworzyć pliku: {0}. Wybierz inny plik.",{0:problemText(file.loadError)});
+  return file.loaded === false ? t("Wczytywanie pliku…") : t("Uruchamianie edytora…");
+}
+
+function editorDefaults(file: ProjectFile | undefined) {
+  return {
+    language: file ? languageForPath(file.path) : 'plaintext',
+    content: file?.content ?? '',
+    label: file && file.loaded !== false ? t("Edytor pliku {0}",{0:file.path}) : t("Edytor bez otwartego pliku"),
+  };
+}
+
+function EditorProposal({activeProposal,onOpenChat,isBottomPanelVisible,activeBottomTab,onProposalResponse,focusEditor}:
+  Pick<EditorPanelProps, 'activeProposal'|'onOpenChat'|'isBottomPanelVisible'|'activeBottomTab'|'onProposalResponse'> &
+  {focusEditor:()=>void}) {
+  const shouldShowFloatingProposal =
+    activeProposal && (!isBottomPanelVisible || activeBottomTab !== 'chat');
+  return <>
+    {activeProposal && onOpenChat && <button type="button" onClick={onOpenChat}
+      className="absolute bottom-2 left-2 z-40 rounded border border-purple-700 bg-purple-950 px-3 py-2 text-xs text-purple-200">{t('Otwórz czat')}</button>}
+    {/* Floating Action Proposal (if bottom panel collapsed or not on Chat) */}
+    {shouldShowFloatingProposal && (
+      <div className="absolute bottom-4 right-4 max-w-md bg-zinc-900 border-2 border-purple-500 rounded-lg p-3 shadow-2xl z-30 animate-in fade-in slide-in-from-bottom-2 text-zinc-100">
+        <div className="flex items-center gap-2 mb-1.5 text-purple-400 font-bold text-xs">
+          <Bot className="w-4 h-4" />
+          <span>{t("Szybka Decyzja Trenera")}</span>
+        </div>
+        <p className="text-xs text-zinc-200 mb-3">{activeProposal.questionText}</p>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => {
+              onProposalResponse(activeProposal.id, true);
+              focusEditor();
+            }}
+            className="px-3 py-1.5 rounded bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs shadow transition-all"
+          >
+            {activeProposal.yesLabel}
+          </button>
+          <button
+            onClick={() => {
+              onProposalResponse(activeProposal.id, false);
+              focusEditor();
+            }}
+            className="px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs transition-all"
+          >
+            {activeProposal.noLabel}
+          </button>
+        </div>
+      </div>
+    )}
+  </>;
+}
+
 export const EditorPanel: React.FC<EditorPanelProps> = ({
   emptyWorkspaceLabel,
   theme='darcula',
@@ -111,7 +401,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   const isApplyingCoachStepRef = useRef(false);
   const publishedModelVersions = useRef(new WeakMap<monacoType.editor.ITextModel, number>());
   const [editorGeneration, setEditorGeneration] = useState(0);
-  const interventionModelsRef = useRef(new Map<string, monacoType.editor.ITextModel>());
+  const interventionModelsRef = useRef(new Map<monacoType.editor.ITextModel, string>());
   const decorationsRef = useRef<string[]>([]);
   const viewStatesRef = useRef<Map<string, monacoType.editor.ICodeEditorViewState | null>>(new Map());
 
@@ -122,82 +412,15 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   const [selectionNotice, setSelectionNotice] = useState<string | null>(null);
 
   const activeFile = files.find((f) => f.path === activePath);
-  const liveHistory = client.getState().transportMode === 'LIVE_BACKEND';
-  const pendingEdit = pendingPaths.includes(activePath);
-  const historyViewScope = client.getEditorViewScope();
-  const [history, setHistory] = useState<{scope: string | null; status: EditHistoryStatus} | null>(null);
-  const [historyBusy, setHistoryBusy] = useState(false);
-  const historyInFlight = useRef<EditorFileScope | null>(null);
-  const historyScope = useRef({ projectId, activePath });
-  historyScope.current = { projectId, activePath };
-  const activeHistoryBusy = sameEditorFile(historyInFlight.current, projectId, activePath);
-  const historyEditable = liveHistory && !!activeFile && activeFile.loaded !== false && !activeFile.readOnly &&
-    writeOwner === 'STUDENT' && !isOffline && !fileConflict;
-  const historyStatus = history?.scope === historyViewScope ? history?.status : undefined;
-  const currentHistory = historyStatus?.path === activePath && historyStatus.documentVersion === activeFile?.version ? historyStatus : null;
-  const canUndo = historyEditable && !historyBusy && (pendingEdit || !!currentHistory?.undo);
-  const canRedo = historyEditable && !historyBusy && !pendingEdit && !!currentHistory?.redo;
-  const syncEditorReadOnly = (state: ReturnType<typeof client.getState>) => {
-    const editor = editorRef.current;
-    const path = pathForModel(editor?.getModel() ?? null, state.scenario.id);
-    const file = path ? state.files.find(item => item.path === path) : undefined;
-    editor?.updateOptions({ readOnly: sameEditorFile(historyInFlight.current, state.scenario.id, path) || state.writeOwner === 'COACH' ||
-      (state.writeOwner === 'SYNCING' && !state.isOffline) || !file || file.loaded === false || !!file.readOnly });
-  };
-
-  useEffect(() => {
-    if (!historyEditable || pendingEdit) return;
-    const request = new AbortController();
-    const current = () => !request.signal.aborted && historyViewScope === client.getEditorViewScope();
-    void client.fileHistory(activePath, request.signal).then(status => {
-      if (current()) setHistory(status && {scope: historyViewScope, status});
-    }).catch(() => { if (current()) setHistory(null); });
-    return () => request.abort();
-  }, [projectId, activePath, activeFile?.version, historyEditable, pendingEdit, historyViewScope]);
-
-  const changeHistory = async (action: EditHistoryAction) => {
-    if (historyInFlight.current || (action === 'UNDO' ? !canUndo : !canRedo)) return;
-    historyInFlight.current = { projectId, activePath };
-    editorRef.current?.updateOptions({ readOnly: true });
-    setHistoryBusy(true);
-    try {
-      const status = await client.changeFileHistory(activePath, action);
-      if (sameEditorFile(historyScope.current, projectId, activePath) && historyViewScope === client.getEditorViewScope()) {
-        if (status) setHistory({scope: historyViewScope, status});
-        editorRef.current?.focus();
-      }
-    } finally {
-      historyInFlight.current = null;
-      syncEditorReadOnly(client.getState());
-      setHistoryBusy(false);
-    }
-  };
-  const historyShortcut = useRef(changeHistory);
-  historyShortcut.current = changeHistory;
-
-  useEffect(() => {
-    const editor = editorRef.current;
-    const monaco = monacoRef.current;
-    if (!editor || !monaco || !liveHistory) return;
-    const listener = editor.onKeyDown(event => {
-      if (isOffline || (!event.ctrlKey && !event.metaKey) || event.altKey) return;
-      const undoKey = event.keyCode === monaco.KeyCode.KeyZ;
-      if (!undoKey && event.keyCode !== monaco.KeyCode.KeyY) return;
-      event.preventDefault();
-      event.stopPropagation();
-      void historyShortcut.current(undoKey && !event.shiftKey ? 'UNDO' : 'REDO');
-    });
-    const paste = editor.onDidPaste(() => {
-      const path = pathForModel(editor.getModel(), client.getState().scenario.id);
-      if (path) client.noteFilePaste(path);
-    });
-    return () => { listener.dispose(); paste.dispose(); };
-  }, [editorGeneration, liveHistory, isOffline]);
+  const placeholder = editorPlaceholder(activeFile, !!editorRef.current);
+  const initial = editorDefaults(activeFile);
+  const {liveHistory, changeHistory, canUndo, canRedo, syncEditorReadOnly, readOnly} = useEditorHistory({
+    projectId, activePath, activeFile, writeOwner, isOffline, fileConflict, pendingEdit:pendingPaths.includes(activePath),
+    editorRef, monacoRef, editorGeneration,
+  });
 
   const modelUri = (monaco: Monaco, path: string) => monaco.Uri.parse(toModelUri(projectId,path));
-  const pathForModel = (model: monacoType.editor.ITextModel | null, scope = projectId) => {
-    try { return model ? fromModelUri(scope,model.uri.toString()) : null; } catch { return null; }
-  };
+  const pathForModel = (model: monacoType.editor.ITextModel | null, scope = projectId) => modelPath(model,scope);
 
   // Handle Monaco Editor mount
   const handleEditorMount: OnMount = (editor, monaco) => {
@@ -491,7 +714,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
 
   // Protocol 3.0 has no stepIndex/totalSteps. Close the whole intervention at STUDENT/veto.
   const closeInterventions = () => {
-    interventionModelsRef.current.forEach(model => { if (!model.isDisposed()) model.pushStackElement(); });
+    interventionModelsRef.current.forEach((_, model) => { if (!model.isDisposed()) model.pushStackElement(); });
     interventionModelsRef.current.clear();
   };
   useEffect(() => {
@@ -500,7 +723,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
 
   useEffect(() => client.onVetoExecuted(() => {
     closeInterventions();
-    editorRef.current?.updateOptions({ readOnly: false });
+    syncEditorReadOnly(client.getState());
   }), []);
 
   // Subscribe to Coach Step Edits directly on Monaco model
@@ -546,10 +769,10 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         }
       }
 
-      // Grouping undo stack: before step 1
-      if (!interventionModelsRef.current.has(step.interventionId)) {
+      // Each touched Monaco model owns its own undo stack.
+      if (interventionModelsRef.current.get(model) !== step.interventionId) {
         model.pushStackElement();
-        interventionModelsRef.current.set(step.interventionId, model);
+        interventionModelsRef.current.set(model, step.interventionId);
       }
 
       isApplyingCoachStepRef.current = true;
@@ -594,8 +817,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     const editor = editorRef.current;
     if (!editor) return;
 
-    editor.updateOptions({ readOnly: activeHistoryBusy || writeOwner === 'COACH' || (writeOwner === 'SYNCING' && !isOffline) || !activeFile || activeFile.loaded === false || !!activeFile.readOnly, domReadOnly: false });
-  }, [activeHistoryBusy, writeOwner, isOffline, activeFile?.readOnly, activeFile?.loaded, activePath, editorGeneration]);
+    editor.updateOptions({ readOnly, domReadOnly: false });
+  }, [readOnly, activePath, editorGeneration]);
 
   // Handle Coach Pointer highlighting
   useEffect(() => {
@@ -662,127 +885,14 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     return 'border-zinc-500'; // #6b7280 (syncing/offline)
   };
 
-  const shouldShowFloatingProposal =
-    activeProposal && (!isBottomPanelVisible || activeBottomTab !== 'chat');
 
   return (
     <div className={`h-full flex flex-col bg-zinc-950 border-[4px] ${getBorderColor()} transition-colors duration-200 relative`}>
       {retiredDrafts.length>0 && <details className="shrink-0 max-h-32 overflow-auto border border-amber-700 bg-zinc-950 p-2 text-xs"><summary>{t("Odzyskane modele przed ponownym użyciem ścieżki (")}{retiredDrafts.length})</summary>{retiredDrafts.map((d,i)=><div key={i}><label htmlFor={`retired-${i}`}>{d.path} {' '}{t("— tylko kopia odzyskiwania; bez publikacji")}</label><textarea id={`retired-${i}`} readOnly value={d.content} className="w-full bg-zinc-900" /></div>)}</details>}
-      {/* Tabs Header */}
-      <div className="flex items-center justify-between bg-zinc-950 border-b border-zinc-800 px-2 py-1 select-none overflow-x-auto">
-        <div role="tablist" aria-label={t("Otwarte pliki")} className="flex items-center gap-1 min-w-0">
-          {openTabs.map((tabPath) => {
-            const isActive = tabPath === activePath;
-            const fileName = tabPath.split('/').pop() || tabPath;
-            return (
-              <div
-                key={tabPath}
-                role="tab"
-                tabIndex={0}
-                aria-selected={isActive}
-                onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelectTab(tabPath); } }}
-                onClick={() => onSelectTab(tabPath)}
-                className={`flex items-center gap-2 px-3 py-1 text-xs rounded-t cursor-pointer border-t-2 transition-all ${
-                  isActive
-                    ? 'bg-zinc-900 text-zinc-100 border-blue-500 font-semibold'
-                    : 'bg-zinc-950/60 text-zinc-400 border-transparent hover:bg-zinc-900/40 hover:text-zinc-200'
-                }`}
-              >
-                <span className="truncate max-w-[140px]">{fileName}</span>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseTab(tabPath);
-                  }}
-                  className="p-0.5 rounded hover:bg-zinc-800 text-zinc-500 hover:text-zinc-300"
-                  title={t("Zamknij zakładkę (plik pozostaje w projekcie)")}
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
+      <EditorTabs {...{openTabs,activePath,onSelectTab,onCloseTab,activeFile,emptyWorkspaceLabel,writeOwner,isOffline,
+        pendingPaths,liveHistory,canUndo,canRedo,changeHistory}} />
 
-        {liveHistory && activeFile && (
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <button type="button" aria-label={t('Cofnij zmianę')} title={t('Cofnij zmianę') + ' (Ctrl/Cmd+Z)'}
-              aria-keyshortcuts="Control+Z Meta+Z" disabled={!canUndo} onClick={() => void changeHistory('UNDO')}
-              className="rounded p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"><Undo2 size={16} /></button>
-            <button type="button" aria-label={t('Ponów zmianę')} title={t('Ponów zmianę') + ' (Ctrl+Y / Cmd+Shift+Z)'}
-              aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled={!canRedo} onClick={() => void changeHistory('REDO')}
-              className="rounded p-1 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"><Redo2 size={16} /></button>
-          </div>
-        )}
-        {/* Right Tab Status Label */}
-        <div className="text-[11px] px-2 py-0.5 font-mono hidden sm:flex items-center gap-2">
-          {activeFile && (
-            <span className="text-zinc-500 text-[10px] bg-zinc-800/80 border border-zinc-700/60 px-1.5 py-0.5 rounded font-mono">
-              v{activeFile.version}
-            </span>
-          )}
-          {emptyWorkspaceLabel ? (
-            <span className="text-zinc-400">{t(emptyWorkspaceLabel)}</span>
-          ) : writeOwner === 'COACH' ? (
-            <span className="text-blue-400 font-semibold animate-pulse flex items-center gap-1">
-              <Bot className="w-3.5 h-3.5" />
-              {t("Pisze Trener AI")}{' '}</span>
-          ) : writeOwner === 'STUDENT' ? (
-            <div className="flex items-center gap-1.5">
-              <span className="text-red-400 font-medium">{t("Tryb ucznia (Piszesz Ty)")}</span>
-              <span className="text-zinc-600">·</span>
-              {pendingPaths.includes(activePath) ? (
-                <span className="text-amber-400 font-normal">{t("Zapis oczekuje na ACK")}</span>
-              ) : isOffline ? (
-                <span className="text-amber-400 font-normal">{t("Niezapisany draft (Offline)")}</span>
-              ) : (
-                <span className="text-emerald-400 font-normal">{t("Zapisano")}</span>
-              )}
-            </div>
-          ) : (
-            <span className="text-zinc-400">{isOffline ? t("Offline — lokalny draft") : t("Synchronizacja / Zapis niepotwierdzony")}</span>
-          )}
-        </div>
-      </div>
-
-      {fileConflict && fileConflict.path !== activePath && (
-        <div role="status" className="flex flex-wrap items-center gap-2 border-b border-amber-500 bg-amber-950 px-4 py-2 text-xs text-amber-200">
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <strong>{t("Konflikt synchronizacji:")}</strong>
-          <button type="button" onClick={() => onSelectTab(fileConflict.path)} className="font-medium underline underline-offset-2">
-            {t("Otwórz plik {0}", { 0: fileConflict.path })}
-          </button>
-        </div>
-      )}
-      {fileConflict && fileConflict.path === activePath && (
-        <div className="bg-amber-950/95 border-b-2 border-amber-500 px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200 z-30 shadow-lg">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>
-              <strong>{t("Konflikt synchronizacji:")}</strong> {fileConflict.diskDeleted ? t("Plik usunięto na dysku; lokalny draft zachowano. Zachowanie draftu odtworzy plik po Twojej decyzji.") : t("Plik na dysku uległ zmianie, ale posiadasz lokalny niepotwierdzony draft.")}
-            </span>
-          </div>
-          <details className="w-full">
-            <summary className="cursor-pointer">{t("Porównaj zachowane wersje")}</summary>
-            <div className="grid sm:grid-cols-2 gap-2 mt-2">
-              <label>{t("Draft lokalny")}<textarea aria-label={t("Draft lokalny konfliktu")} readOnly value={fileConflict.localDraftContent} className="w-full h-28 bg-zinc-900 text-zinc-100" /></label>
-              <label>{t("Wersja z dysku")}<textarea aria-label={t("Wersja z dysku konfliktu")} readOnly value={fileConflict.diskContent} className="w-full h-28 bg-zinc-900 text-zinc-100" /></label>
-            </div>
-          </details>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => onResolveConflict('KEEP_LOCAL')}
-              className="px-3 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-600 font-medium text-xs transition-colors"
-            >
-              {t("Zachowaj mój lokalny draft")}{' '}</button>
-            <button
-              onClick={() => onResolveConflict('LOAD_DISK')}
-              className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs shadow transition-colors"
-            >
-              {t("Załaduj wersję z dysku")}{' '}</button>
-          </div>
-        </div>
-      )}
+      {fileConflict && <ConflictBanner {...{fileConflict,activePath,onSelectTab,onResolveConflict}} />}
 
       {/* Editor Body */}
       <div ref={contentContainerRef} data-testid="editor-content-container" className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
@@ -793,8 +903,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         <div className="flex-1 min-h-0" hidden={!editorRef.current || !activeFile || activeFile.loaded === false}>
           <Editor
             height="100%"
-            defaultLanguage={activeFile ? languageForPath(activeFile.path) : 'plaintext'}
-            defaultValue={activeFile?.content ?? ''}
+            defaultLanguage={initial.language}
+            defaultValue={initial.content}
             theme={monacoThemeName(theme)}
             onMount={handleEditorMount}
             onChange={(newVal) => {
@@ -811,8 +921,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
             }}
             options={{
               ...SAFE_SUGGEST_OPTIONS,
-              readOnly: activeHistoryBusy || !editorRef.current || writeOwner === 'COACH' || (writeOwner === 'SYNCING' && !isOffline) || !activeFile || activeFile.loaded === false || !!activeFile.readOnly,
-              ariaLabel: activeFile && activeFile.loaded !== false ? t("Edytor pliku {0}",{0: activeFile.path}) : t("Edytor bez otwartego pliku"),
+              readOnly: !editorRef.current || readOnly,
+              ariaLabel: initial.label,
               quickSuggestions: false,
               suggestOnTriggerCharacters: false,
               wordBasedSuggestions: 'off',
@@ -834,10 +944,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
             }}
           />
         </div>
-        {(!editorRef.current || !activeFile || activeFile.loaded === false) && (
-          <div className="h-full flex items-center justify-center text-zinc-500 text-sm">
-            {activeFile?.loadError ? t("Nie można otworzyć pliku: {0}. Wybierz inny plik.",{0: problemText(activeFile.loadError)}) : activeFile?.loaded === false ? t("Wczytywanie pliku…") : activeFile ? t("Uruchamianie edytora…") : t("Brak otwartego pliku. Wybierz plik z drzewa po lewej stronie.")}
-          </div>
+        {placeholder !== null && (
+          <div className="h-full flex items-center justify-center text-zinc-500 text-sm">{placeholder}</div>
         )}
 
         {/* Selection intersection warning note */}
@@ -848,38 +956,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
           </div>
         )}
 
-        {activeProposal && onOpenChat && <button type="button" onClick={onOpenChat}
-          className="absolute bottom-2 left-2 z-40 rounded border border-purple-700 bg-purple-950 px-3 py-2 text-xs text-purple-200">{t('Otwórz czat')}</button>}
-        {/* Floating Action Proposal (if bottom panel collapsed or not on Chat) */}
-        {shouldShowFloatingProposal && (
-          <div className="absolute bottom-4 right-4 max-w-md bg-zinc-900 border-2 border-purple-500 rounded-lg p-3 shadow-2xl z-30 animate-in fade-in slide-in-from-bottom-2 text-zinc-100">
-            <div className="flex items-center gap-2 mb-1.5 text-purple-400 font-bold text-xs">
-              <Bot className="w-4 h-4" />
-              <span>{t("Szybka Decyzja Trenera")}</span>
-            </div>
-            <p className="text-xs text-zinc-200 mb-3">{activeProposal.questionText}</p>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => {
-                  onProposalResponse(activeProposal.id, true);
-                  editorRef.current?.focus();
-                }}
-                className="px-3 py-1.5 rounded bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs shadow transition-all"
-              >
-                {activeProposal.yesLabel}
-              </button>
-              <button
-                onClick={() => {
-                  onProposalResponse(activeProposal.id, false);
-                  editorRef.current?.focus();
-                }}
-                className="px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs transition-all"
-              >
-                {activeProposal.noLabel}
-              </button>
-            </div>
-          </div>
-        )}
+        <EditorProposal {...{activeProposal,onOpenChat,isBottomPanelVisible,activeBottomTab,onProposalResponse}}
+          focusEditor={() => editorRef.current?.focus()} />
       </div>
     </div>
   );
