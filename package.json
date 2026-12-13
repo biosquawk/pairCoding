@@ -13,6 +13,7 @@
     "start": "tsx src/server/index.ts",
     "dev:full": "concurrently --kill-others \"npm run server\" \"npm run dev\"",
     "test": "node scripts/runtime-test.mjs",
+    "test:smoke": "node scripts/runtime-test.mjs --smoke",
     "typecheck": "tsc --noEmit",
     "runtime:prepare": "node scripts/runtime-prepare-cli.mjs",
     "coverage": "node scripts/coverage.mjs",

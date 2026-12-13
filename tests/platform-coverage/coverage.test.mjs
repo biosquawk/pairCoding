@@ -11,20 +11,16 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const json = name => JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
 const write = (dir, name, body) => { const file = path.join(dir, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); };
 
-test('coverage is explicit ACTIVE subset; canonical full test and retirement filters remain intact', () => {
+test('coverage selects active standard tests without title filters', () => {
   const canonical = selectTests(root), selection = boundedSelection(root);
   assert.equal(json('package.json').scripts.test, 'node scripts/runtime-test.mjs');
   assert.equal(new Set(boundedFiles).size, boundedFiles.length);
   assert.ok(selection.notRun.length > 0);
   assert.deepEqual(new Set([...selection.active, ...selection.notRun]), new Set(canonical.active));
-  assert.deepEqual(selection.superseded, canonical.superseded);
-  assert.deepEqual(selection.supersededCases, canonical.supersededCases);
   for (const group of testArguments(selection)) {
     if (group.lane === 'tsx') assert.deepEqual(group.args.slice(0, 2), ['--import', 'tsx']);
     else assert.ok(!group.args.includes('tsx'));
-    for (const c of selection.supersededCases.filter(c => group.args.includes(c.file))) {
-      assert.ok(group.args.includes('--test-skip-pattern'), c.file);
-    }
+    assert.ok(!group.args.includes('--test-skip-pattern'));
   }
 });
 test('QG and c8 cover identical production roots including tooling, no complexity exclusions', () => {

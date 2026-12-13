@@ -65,7 +65,7 @@ test('real synthetic Git -> ZIP exact closure -> trusted archive -> verified dis
   const manifestPath = path.join(output, 'manifest.json'), rawManifest = fs.readFileSync(manifestPath), manifest = JSON.parse(rawManifest);
   assert.equal(manifest.sourceCommit, f.revision); assert.equal(manifest.sourceVerification.execution, 'NOT_RUN_BY_PACKAGER');
   // Coverage task 2026-11-13 adds two bounded commands to the existing eleven.
-  assert.equal(manifest.commands.length, 13);
+  assert.equal(manifest.commands.length, 14);
   assert.deepEqual(manifest.commands.map(({ name, command }) => [name, command]).sort(), [
     ['build', 'vite build'],
     ['clean', 'node scripts/clean.mjs'],
@@ -79,6 +79,7 @@ test('real synthetic Git -> ZIP exact closure -> trusted archive -> verified dis
     ['start', 'tsx src/server/index.ts'],
     ['test', 'node scripts/runtime-test.mjs'],
     ['test:coverage', 'node scripts/coverage.mjs --tests'],
+    ['test:smoke', 'node scripts/runtime-test.mjs --smoke'],
     ['typecheck', 'tsc --noEmit'],
   ]);
   assert.deepEqual(manifest.sourceVerification.recoveryTests, ['tests/snapshots/snapshot-crash.test.ts']);

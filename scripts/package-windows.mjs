@@ -202,6 +202,7 @@ function commandClosure(pkg, paths) {
     typecheck: ['tsc --noEmit', ['tsconfig.json'], ['typescript']],
     coverage: ['node scripts/coverage.mjs', ['scripts/coverage.mjs', 'scripts/coverage-policy.mjs', 'scripts/runtime-test.mjs', 'scripts/runtime-test-policy.mjs', '.c8rc.json', '.quality-policy.json', '.quality-runner.json'], ['c8', 'tsx'], 'BOUNDED_SUBSET_NOT_FULL_SUITE; all production sources including unexecuted files; see README coverage'],
     'test:coverage': ['node scripts/coverage.mjs --tests', ['scripts/coverage.mjs', 'scripts/coverage-policy.mjs', 'scripts/runtime-test.mjs', 'scripts/runtime-test-policy.mjs'], ['tsx'], 'Same explicit bounded subset as coverage; NOT npm test/full suite'],
+    'test:smoke': ['node scripts/runtime-test.mjs --smoke', ['scripts/runtime-test.mjs', 'scripts/runtime-test-policy.mjs'], ['tsx', '@playwright/test', 'vite'], 'Requires Playwright Chromium'],
     test: ['node scripts/runtime-test.mjs', ['scripts/runtime-test.mjs', 'scripts/runtime-test-policy.mjs', 'playwright.config.ts', ...(runtimeTestImporters.some(p => paths.has(p)) ? [runtimeTestSupport] : [])], ['tsx'], 'Test sources included; browser campaigns need browser/environment and separate explicit invocation'],
   };
   validateCommands(pkg, paths);

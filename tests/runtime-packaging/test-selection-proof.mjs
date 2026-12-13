@@ -34,8 +34,6 @@ export function proveSelection({ source, evidence, native = false }) {
     `tests/deep/one/two/leaf.test.${extension}`, `tests/space dir/spaced file.test.${extension}`,
   ]).sort();
   const excluded = [
-    'tests/language-runtime/retired.test.ts', 'tests/language-runtime/retired.test.mjs',
-    'tests/language-bounded-stage-integration/retired.test.ts',
     'tests/support/helper.ts', 'tests/support/helper.mjs', 'tests/not-a-test.ts',
     'tests/not-a-test.mjs', 'tests/root.test.js', 'examples/shallow/example.test.ts',
     'examples/shallow/example.test.mjs', 'test/outside.test.ts', 'test/outside.test.mjs',

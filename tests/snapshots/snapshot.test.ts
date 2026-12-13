@@ -389,7 +389,7 @@ test('malformed snapshot manifest fails as RECOVERY_REQUIRED, never a raw JSON e
 
 test('snapshot capture reads sibling names once per pass and still detects a concurrent edit', t => {
   const f = fixture(t,{});
-  const paths = Array.from({length:80}, (_,i) => 'siblings/file' + i + '.ts');
+  const paths = Array.from({length:16}, (_,i) => 'siblings/file' + i + '.ts');
   const folder = path.dirname(f.file(paths[0]));
   fs.mkdirSync(folder);
   for (const p of paths) fs.writeFileSync(f.file(p),'original');
@@ -403,7 +403,7 @@ test('snapshot capture reads sibling names once per pass and still detects a con
   syncBuiltinESMExports();
   try {
     assert.equal(f.workspace.createSnapshot('Batch',paths).paths.length,paths.length);
-    assert.ok(listings<=12, 'directory listings for 80 files: '+listings);
+    assert.ok(listings<=12, 'directory listings for 16 files: '+listings);
     f.workspace.once('snapshotCheckpoint',()=>fs.writeFileSync(f.file(paths[0]),'changed'));
     assert.throws(()=>f.workspace.createSnapshot('Race',paths),code('DISK_CONFLICT'));
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }

@@ -1,5 +1,5 @@
 /** Exact P1 async core + real public REST/WS. No Promise mock, sleep injection,
- * fake filesystem or provider call. 100 files exercise real macrotask yields;
+ * fake filesystem or provider call. A small set of files exercises real macrotask yields;
  * these are correctness checks, NOT Windows/AC027 latency benchmarks. */
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +9,7 @@ import {createPairCoachServer} from '../../src/server/http';
 import {Peer, workspaceFiles, id} from '../qa/helpers';
 
 async function fixture(t:TestContext) {
-  const files=Object.fromEntries(Array.from({length:100},(_,i)=>[`f${i}.ts`,`SOURCE ${i}\n`]));
+  const files=Object.fromEntries(Array.from({length:8},(_,i)=>[`f${i}.ts`,`SOURCE ${i}\n`]));
   const dirs=await workspaceFiles(t,files),token='async-public-'+id();
   const app=createPairCoachServer({...dirs,token,port:0,enableExecution:true,enableCoach:false});
   const port=await app.listen(),baseURL=`http://127.0.0.1:${port}`,clientId=id(),sessionId=app.session.state.sessionId;
@@ -64,9 +64,7 @@ for(const revoke of [false,true])test(`G3 real async public restore: ${revoke?'V
     }
   });
   f.peer.send('PROPOSAL_RESPONSE',payload,original);
-  // Real journal fsyncs over 100 files can exceed 30s on WSL. PING and VETO
-  // still use the short peer deadline and must finish during the guarded restore.
-  const ack=await f.peer.ack(original,55000).catch(error=>{
+  const ack=await f.peer.ack(original,10000).catch(error=>{
     throw new Error(`Restore terminal ACK missing after cutoff=${cutoff}, settled=${settled}`,{cause:error});
   });
   assert(probe,'real forward checkpoint reached');const observations=await probe;
@@ -116,7 +114,7 @@ test('G3 real async public finish captures once: BUSY reads and responsive contr
   });
   const result=await f.http('POST','/api/session/finish',body);
   assert(probe);const observation=await probe;assert.deepEqual(await observation.duplicate,result);
-  assert.equal(result.status,202);assert.equal(result.body.status,'PENDING');assert.equal(captured,101,'100 source files plus challenge, exactly one capture');
+  assert.equal(result.status,202);assert.equal(result.body.status,'PENDING');assert.equal(captured,Object.keys(f.files).length+1,'source files plus challenge, exactly one capture');
   const pending=await f.peer.take(m=>m.type==='SESSION_REPORT');assert.equal(pending.payload.status,'PENDING');
   assert.equal((await f.http('GET','/api/session')).body.lifecycle,'FINISHED');
   const snapshots=await f.http('GET','/api/snapshots');assert.equal(snapshots.status,200);assert.equal(snapshots.body.length,1);

@@ -332,6 +332,21 @@ wykluczony z Gita.
 - [Kontrakt REST](src/shared/openapi.json) i [schemat WebSocket](src/shared/ws.schema.json).
 - [Testy](tests/) oraz [opis ostatnich poprawek](docs/windows-coach-report-solarized.md).
 
+Po `npm ci` są dwa poziomy testów. Polecenia wypisują czas wykonania.
+
+| Polecenie | Zakres | Cel na WSL |
+|---|---|---|
+| `npm run test:smoke` | Monaco w Chromium, zapis i potwierdzenie, czat, podpowiedzi, uruchomienie trenera i budżet kontekstu | do 60 s |
+| `npm test` | Wszystkie bieżące pliki `*.test.ts` i `*.test.mjs`, łącznie ze smoke | do 5 min |
+
+Smoke wymaga Chromium z Playwright (`npx playwright install chromium`).
+Odpowiedzi trenera są kontrolowane i nie zużywają tokenów usługi.
+Na WSL operator uruchamia standard przez `~/.local/bin/paircoach-test-full "$PWD"`,
+który przygotowuje prywatny katalog tymczasowy i buduje interfejs.
+Lista plików jest dostępna przez `npm run test:smoke -- --list` i `npm test -- --list`.
+Sam wybór plików nie uruchamia testów. Przekroczenie celu czasowego
+nie wyłącza testów ani asercji.
+
 ```sh
 npm run typecheck
 npx tsx --test tests/integration/coach-http.test.ts tests/integration/run-event-order.test.ts
@@ -360,7 +375,7 @@ uses c8/V8 plus tsx source maps, retains unexecuted production TS/TSX at zero,
 and checks that every production inventory entry has exactly one LCOV record.
 Expected output: `coverage/lcov.info`, `coverage-summary.json`, `coverage-final.json`,
 `inventory.json` (individual exclusions and reasons), `selection.json` (selected,
-NOT_RUN and SUPERSEDED), and `measurement.json`. A failed test, timeout or missing
+and unselected files), and `measurement.json`. A failed test, timeout or missing
 source is an error, not a PASS. The runner uses `test_timeout` from
 `.quality-policy.json` and reserves time to publish coverage and the test witness.
 On timeout it kills the owned process group
@@ -380,7 +395,7 @@ is retained. Exercises under `examples/`/`java-puzzlers/` (except that utility),
 historical QA/research in `docs/`/`investigations/`, test sources/support and
 `.d.ts` declarations are not platform runtime. No source is excluded for low
 coverage or high complexity. New unclassified source files fail inventory.
-The canonical `npm test` selector/retirement policy is unchanged.
+The standard runner uses no retirement or title filters. Retired LSP cases remain in Git history.
 
 `.quality-policy.json` uses the same production roots. The Quality Guard Node
 adapter runs `npm run coverage` once for both JavaScript and TypeScript in this

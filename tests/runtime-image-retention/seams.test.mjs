@@ -4,27 +4,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import path from 'node:path';
-import { fixture, dockerModel as baseDockerModel, put, json, hash } from './fixture.mjs';
+import { fixture, dockerModel as baseDockerModel, json, hash } from './fixture.mjs';
 const dockerModel = (...args) => { const model = baseDockerModel(...args); model.nameDerived = true; return model; };
 const configAbsent = p => assert.equal(fs.existsSync(p.runtimeConfig),false);
 async function publicPlan(f,name) {
  const project=f.project(name),output=path.join(f.root,name+'-output');
  return f.cli.buildPublicPreparePlan(['--project',project,'--profile','javascript-node','--output',output]);
-}
-function languageUnit(root,lock,{run,save,receipt}) {
- receipt.language=[];
- for(const name of ['jdt','pylsp']){
-  const tag='paircoach/language-'+name+':stage09';run(['build','--pull=false','--network=none','--tag',tag,'UNIT-context-no-real-build']);
-  const actual=JSON.parse(run(['image','inspect',tag]).stdout)[0];receipt.language.push({observedImage:actual,imageTag:tag,engine:receipt.engine});save();
- }
-}
-async function operatorFixture(t) {
- const f=await fixture(t),root=path.join(f.root,'operator');fs.mkdirSync(root,{mode:0o700});f.stageTools(path.join(root,'stage/tools'));
- fs.mkdirSync(path.join(root,'download-journal'));put(path.join(root,'download-journal/receipt.json'),{status:'STAGED_NOT_PREPARED'});
- const plan=f.operator.buildOperatorPlan(root);plan.jobs=plan.jobs.filter(j=>['java-maven-21--java-pattern','java-maven-21--spring-counter'].includes(j.id));
- const model=dockerModel(plan.operatorEngine);
- const deps={buildPlan:()=>structuredClone(plan),spawnSync:model.spawn,prepareLanguageImages:languageUnit};
- return {f,root,plan,model,deps};
 }
 test('REGRESSION public actual producer: two independent same-profile outputs retain first OCI index before retarget',async t=>{
  const f=await fixture(t),m=dockerModel(),p=await publicPlan(f,'pure'),q=await publicPlan(f,'later');
@@ -47,24 +32,6 @@ test('REGRESSION public boundary catches prior pin loss with unchanged old cache
  }}),/Unknown\/failed Docker operation/);
  configAbsent(q);assert.deepEqual(fs.readFileSync(path.join(first.cacheEvidence.root,'tools.json')),bytes);assert.equal(m.builds.length,2);
  assert.equal(json(path.join(q.output,'receipt.json')).status,'FAILED_RETAIN_AND_RECONCILE');
-});
-test('UNIT finite two-job operator -> actual producer Pure21/Spring21 protects first index and both LANGUAGE pins', { skip: 'SUPERSEDED_BY_OWNER_LIGHTWEIGHT_POLICY: LANGUAGE operator stage/pins removed; Run retention guards remain ACTIVE' },async t=>{
- const {root,plan,model:m,deps,f}=await operatorFixture(t);
- const result=f.operator.executeOperatorPlan(plan,deps);assert.equal(result.status,'PREPARE_ONLY_COMPLETE_OFFLINE_DEFERRED_NOT_PRODUCT_ACCEPTANCE');
- assert.equal(result.jobs.length,2);assert.equal(m.builds.length,4,'two Run + two stub language builds; zero offline/probes');assert.deepEqual(m.removed,[]);assert.equal(m.containers.size,0);
- const first=json(path.join(plan.jobs[0].request.outputRoot,'receipt.json'));assert.ok(m.images.has(first.imageId));
- assert.equal(result.imageRetention.pins.length,4);for(const entry of result.imageRetention.pins)assert.ok(m.images.has(entry.pin.observedImage.Id));
- assert.equal(json(path.join(root,'session/receipt.json')).imageRetention.status,'ALL_REQUIRED_IDS_AND_REFERENCES_EXACT_CHECKED');
-});
-test('UNIT finite operator final check detects old pin loss after LANGUAGE with unchanged cache', { skip: 'SUPERSEDED_BY_OWNER_LIGHTWEIGHT_POLICY: LANGUAGE operator stage/pins removed; Run retention guards remain ACTIVE' },async t=>{
- const {plan,model:m,deps,f,root}=await operatorFixture(t);let savedBytes,firstId;
- deps.prepareLanguageImages=(...args)=>{
-  const first=json(path.join(plan.jobs[0].request.outputRoot,'receipt.json'));firstId=first.imageId;savedBytes=fs.readFileSync(path.join(first.cacheEvidence.root,'tools.json'));
-  languageUnit(...args);m.images.delete(firstId);
- };
- assert.throws(()=>f.operator.executeOperatorPlan(plan,deps),/Unknown\/failed Docker operation/);const first=json(path.join(plan.jobs[0].request.outputRoot,'receipt.json'));
- assert.deepEqual(fs.readFileSync(path.join(first.cacheEvidence.root,'tools.json')),savedBytes);assert.equal(first.imageId,firstId);
- assert.equal(json(path.join(root,'session/receipt.json')).status,'FAILED_RETAIN_AND_RECONCILE');assert.equal(m.builds.length,4);
 });
 test('UNIT public unknown tag or build outcome stops with durable intent and no subsequent Docker mutation',async t=>{
  for(const failure of ['tag','build']){

@@ -82,6 +82,7 @@ To statyczna kontrola wejść, nie dowód wykonania ani pełny parser importów.
 | `npm.cmd run preview` | Najpierw build; frontend preview bez API, nie odbiór produktu. |
 | `npm.cmd run runtime:prepare -- …` | `node scripts/runtime-prepare-cli.mjs`; jawny projekt/profil i NOWY prywatny output według [przewodnika](windows-polyglot.md#3-publiczne-przygotowanie-wybranego-środowiska). Domyślnie `PLAN_ONLY`, nie gotowość; osobne `--execute` wymaga przyjętej spójnej rewizji i pinów/Docker. Nie uruchamia go pakieter. |
 | `npm.cmd test` | Źródła obu rodzin są w ZIP; `node scripts/runtime-test.mjs`. Teraz tylko izolowany dowód selekcji; pełne wykonanie wymaga spójnej rewizji i właściwego środowiska, nie jest częścią samego pakowania. |
+| `npm.cmd run test:smoke` | `node scripts/runtime-test.mjs --smoke` sprawdza edytor, zapis i trenera. Wymaga Chromium z Playwright. |
 
 Paczka zachowuje wszystkie wybrane testy i ich zależności. Obok skryptów runtime
 publicznego przepływu skończona allowlista dopuszcza pojedynczy prywatny test-support

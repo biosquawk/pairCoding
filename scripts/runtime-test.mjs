@@ -1,84 +1,83 @@
-/** Portable active TS+MJS campaign. Selection follows the owner's Lightweight matrix.
- * Retired source is reported SUPERSEDED, never PASS. No shell expansion or implicit installs. */
+/** Two suites. Discover every standard test and reject an incomplete smoke checkout. */
 import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {spawnSync} from 'node:child_process';
-import {supersededDirectories,supersededCases} from './runtime-test-policy.mjs';
+import { availableParallelism } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { isolatedFiles, smokeFiles } from './runtime-test-policy.mjs';
 
-export function selectTests(root=process.cwd()) {
-  const files=[];
-  function visit(directory,relative) {
-    for(const item of fs.readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))) {
-      const name=relative+'/'+item.name;
-      if(item.isSymbolicLink())throw Error('Symlink in test sources: '+name);
-      if(item.isDirectory())visit(path.join(directory,item.name),name);
-      else if(item.isFile() && /\.test\.(?:ts|mjs)$/.test(item.name))files.push(name);
-    }
+function discover(directory, relative, files) {
+  for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
+    const name = relative + '/' + item.name;
+    if (item.isSymbolicLink()) throw Error('Symlink in test sources: ' + name);
+    if (item.isDirectory()) discover(path.join(directory, item.name), name, files);
+    else if (item.isFile() && /\.test\.(ts|mjs)$/.test(item.name)) files.push(name);
   }
-  visit(path.join(root,'tests'),'tests');
-  const superseded=files.filter(file=>supersededDirectories.some(dir=>file.startsWith(dir+'/')));
-  const active=files.filter(file=>!superseded.includes(file));
-  for(const extension of ['ts','mjs'])if(!active.some(file=>file.endsWith('.test.'+extension)))throw Error('No active '+extension+' test sources');
-  // This MJS test imports the actual TS consumer. Native MJS public-prepare tests must NOT
-  // inherit a global tsx hook: Node22 registerHooks/CommonJS would conflict with it.
-  const tsxMjs=new Set(['tests/runtime-prepare-cli/prepared-selector.test.mjs']);
-  return {active,superseded,status:'SELECTION_ONLY_NOT_TEST_RESULTS',
-    supersededCases:[...supersededCases],
-    tsx:active.filter(file=>file.endsWith('.ts') || tsxMjs.has(file)),
-    nativeMjs:active.filter(file=>file.endsWith('.mjs') && !tsxMjs.has(file))};
 }
-const escape=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-const isolatedFiles = new Set([
-  'tests/backend-cutover/execution-composition.test.ts',
-  'tests/backend-cutover/http-run-recovery.test.ts',
-  'tests/backend-cutover/http-run-report.test.ts',
-  'tests/execution/runner.test.ts',
-  'tests/executor-short-process-output/output.test.ts',
-  'tests/integration/g3-public.test.ts',
-]);
-export function testArguments(selection) {
-  const groups=[];
-  for(const [lane,files] of [['tsx',selection.tsx],['nativeMjs',selection.nativeMjs]]) {
-    const cases=selection.supersededCases;
-    // Lifecycle and durable I/O fixtures have fixed deadlines. Run each file
-    // in its own unfiltered group so another fixture cannot contend in that group.
-    const isolated=files.filter(file=>isolatedFiles.has(file));
-    const matched=files.filter(file=>cases.some(c=>c.file===file));
-    const ordinary=files.filter(file=>!matched.includes(file)&&!isolated.includes(file));
-    // Bound simultaneous filesystem-heavy fixtures; keep the exact same active files/cases and deadlines.
-    const flags=[...(lane==='tsx'?['--import','tsx']:[]),'--test','--test-concurrency=2'];
-    let batch=[...flags],length=batch.join(' ').length;
-    for(const file of ordinary){
-      if(length+file.length+3>22000 && batch.length>flags.length){groups.push({lane,args:batch});batch=[...flags];length=batch.join(' ').length;}
-      batch.push(file);length+=file.length+3;
+
+export function selectTests(root = process.cwd(), smoke = false) {
+  const files = [];
+  discover(path.join(root, 'tests'), 'tests', files);
+  const active = smoke ? [...smokeFiles] : files.sort();
+  if (smoke) {
+    for (const file of active) if (!files.includes(file)) throw Error('Missing smoke test: ' + file);
+  }
+  // The selector exercises the TypeScript consumer. Native CLI tests must not inherit tsx.
+  const needsTsx = file => file.endsWith('.ts') || file === 'tests/runtime-prepare-cli/prepared-selector.test.mjs';
+  const tsx = active.filter(needsTsx);
+  const nativeMjs = active.filter(file => !needsTsx(file));
+  if (!tsx.length) throw Error('No active ts test sources');
+  if (!smoke && !nativeMjs.length) throw Error('No active mjs test sources');
+  return { active, tsx, nativeMjs, status: 'SELECTION_ONLY_NOT_TEST_RESULTS' };
+}
+
+function batches(lane, files) {
+  const parallel = Math.min(availableParallelism(), lane === 'tsx' ? 4 : 2);
+  const flags = [...(lane === 'tsx' ? ['--import', 'tsx'] : []), '--test', '--test-concurrency=' + parallel];
+  const groups = [];
+  let batch = [], length = 0;
+  // Stay below the Windows command line limit even when paths require quotes.
+  for (const file of files) {
+    if (isolatedFiles.has(file)) continue;
+    if (length + file.length + 3 > 22000 && batch.length) {
+      groups.push({ lane, args: [...flags, ...batch] });
+      batch = [];
+      length = 0;
     }
-    if(batch.length>flags.length)groups.push({lane,args:batch});
-    for(const file of isolated)groups.push({lane,args:[...flags,file]});
-    // File-bound, anchored literal titles: an ordinary case with the SAME title in
-    // another file is still active. Mixed files are never blanket-excluded.
-    for(const file of matched){
-      const skip='^(?:'+cases.filter(c=>c.file===file).map(c=>escape(c.title)).join('|')+')$';
-      groups.push({lane,args:[...flags,'--test-skip-pattern',skip,file]});
-    }
+    batch.push(file);
+    length += file.length + 3;
+  }
+  if (batch.length) groups.push({ lane, args: [...flags, ...batch] });
+  for (const file of files) {
+    if (isolatedFiles.has(file)) groups.push({ lane, args: [...flags, file] });
   }
   return groups;
 }
-export function runTests(root=process.cwd()) {
-  const selection=selectTests(root);
-  process.stdout.write(JSON.stringify({activeFiles:selection.active.length,supersededFiles:selection.superseded,
-    supersededCases:selection.supersededCases,reason:'SUPERSEDED_BY_OWNER_LIGHTWEIGHT_POLICY_NOT_PASS'})+'\n');
-  let failed=false;
-  for(const group of testArguments(selection)){
-    const result=spawnSync(process.execPath,group.args,{cwd:root,stdio:'inherit',shell:false,env:process.env});
-    if(result.error || result.signal || result.status!==0)failed=true;
-  }
-  return failed?1:0;
+
+export function testArguments(selection) {
+  return [...batches('tsx', selection.tsx), ...batches('nativeMjs', selection.nativeMjs)];
 }
-if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  try {
-    if(process.argv.length===3 && process.argv[2]==='--list')console.log(JSON.stringify(selectTests(),null,2));
-    else if(process.argv.length===2)process.exitCode=runTests();
-    else throw Error('Usage: node scripts/runtime-test.mjs [--list]');
-  } catch(error){console.error(error.message);process.exitCode=1;}
+
+export function runTests(root = process.cwd(), smoke = false) {
+  const selection = selectTests(root, smoke);
+  const suite = smoke ? 'smoke' : 'standard';
+  const start = performance.now();
+  console.log(suite + ': ' + selection.active.length + ' files');
+  let failed = false;
+  for (const group of testArguments(selection)) {
+    const result = spawnSync(process.execPath, group.args, { cwd: root, stdio: 'inherit', shell: false });
+    if (result.error || result.signal || result.status !== 0) failed = true;
+  }
+  console.log(suite + ': ' + ((performance.now() - start) / 1000).toFixed(1) + ' s');
+  return failed ? 1 : 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const options = new Set(process.argv.slice(2));
+  for (const arg of options) {
+    if (arg !== '--list' && arg !== '--smoke') throw Error('Usage: node scripts/runtime-test.mjs [--smoke] [--list]');
+  }
+  const smoke = options.has('--smoke');
+  if (options.has('--list')) console.log(JSON.stringify(selectTests(process.cwd(), smoke), null, 2));
+  else process.exitCode = runTests(process.cwd(), smoke);
 }

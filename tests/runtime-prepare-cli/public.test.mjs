@@ -286,37 +286,6 @@ test('actual producer default plan compatible; optional explicit transport logs 
   assert.throws(() => actual(req, true, Infinity, null, { endpoint, configDirectory, clientState }), /credential pool entry/); assert.equal(fs.existsSync(req.outputRoot), false);
 });
 
-test('actual language primitive selected-only and default BOTH complete real FS/injected Docker probes', { skip: 'SUPERSEDED_BY_OWNER_LIGHTWEIGHT_POLICY c905 §2: JDT/pylsp acquisition/probes withdrawn; body/history retained, not PASS' }, t => {
-  const f = fixture(t), jdt = Buffer.from('UNIT jdt artifact'), wheel = Buffer.from('UNIT wheel artifact');
-  const lock = { images: Object.fromEntries(['java11', 'java17', 'java21', 'java27', 'python'].map(k => [k, { reference: k + '@' + digest }])), language: {
-    pylsp: { pythonVersion: '3.13.9' }, artifacts: [{ kind: 'jdt', bytes: jdt.length, sha256: hash(jdt) }, { kind: 'language-wheel', name: 'unit-package', version: '1.0.0', filename: 'unit.whl', bytes: wheel.length, sha256: hash(wheel) }],
-  } };
-  const javaVersion = json(path.join(repo, 'runtimes/catalog.json')).profiles.find(p => p.id === 'java-maven-27').language.serverJvm;
-  for (const kinds of [['python'], ['java'], undefined]) {
-    const root = path.join(f.root, 'language-' + (kinds?.join('-') ?? 'default')); fs.mkdirSync(root); fs.mkdirSync(path.join(root, 'stage')); fs.mkdirSync(path.join(root, 'stage/language')); fs.mkdirSync(path.join(root, 'stage/wheels'));
-    put(path.join(root, 'stage/language/jdt.tar.gz'), jdt); put(path.join(root, 'stage/wheels/unit.whl'), wheel);
-    const commands = [], created = new Map(); let current;
-    const run = args => {
-      commands.push(args);
-      if (args[0] === 'image') return { stdout: JSON.stringify([{ Id: id, Descriptor: descriptor, RepoDigests: [], Config: { User: '10001:10001' } }]), stderr: '' };
-      if (args[0] === 'create') { current = args[args.indexOf('--name') + 1]; created.set(current, args); }
-      if (args[0] === 'start') {
-        const name = args.at(-1), version = name.includes('jdt-server-java') || name.endsWith('-27') ? javaVersion : name.endsWith('-11') ? '11.0.33' : name.endsWith('-17') ? '17.0.21' : '21.0.13';
-        return { stdout: name.includes('python') ? JSON.stringify({ python: '3.13.9', packages: { 'unit-package': '1.0.0' } }) : name.includes('jdt-server-java') ? 'openjdk version "' + version + '"\n' : 'javac ' + version + '\n', stderr: '' };
-      }
-      if (args[0] === 'inspect') return { stdout: JSON.stringify([{ Id: 'c'.repeat(64), State: { Running: false, ExitCode: 0 }, Config: { Image: id, Labels: { 'paircoach.installation': 'stage09-runtime-assets', 'paircoach.role': 'language-tool-probe' } } }]), stderr: '' };
-      if (args[0] === 'rm') assert.equal(args[1], 'c'.repeat(64));
-      return { stdout: '', stderr: '' };
-    };
-    const receipt = { engine }, result = prepareLanguageImages(root, lock, { run, save: () => {}, receipt }, kinds);
-    assert.deepEqual(result.map(i => i.key), (kinds ?? ['java', 'python']).map(k => k === 'java' ? 'jdt-runtime-27' : 'pylsp-runtime-3.13'));
-    assert.ok(result.every(i => i.tools.every(t => t.status === 'TOOL_PROBE_PASS_REMOVED')));
-    assert.equal(commands.filter(a => a[0] === 'build').length, kinds?.length ?? 2);
-  }
-});
-
-// This case was mixed: remove ONLY the withdrawn pylsp requirement, keeping actual
-// publication, observed-tool inventory and config-loader checks ACTIVE for Python.
 test('UNIT Python builtin prepares only selected runtime tools and passes existing config loader without language acquisition', async t => {
   const f = fixture(t, { profile: 'python-3.13', example: 'python-calculator' }), p = await buildPublicPreparePlan(f.argv), producers = unitProducers(), transport = unitTransport(f.output);
   assert.equal(p.profile.language.provider, 'builtin'); assert.equal(p.languageRequired, null);

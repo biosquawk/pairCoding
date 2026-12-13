@@ -9,7 +9,7 @@ import {randomUUID} from 'node:crypto';
 import WebSocket from 'ws';
 import catalogData from '../../runtimes/catalog.json';
 import {createPairCoachServer} from '../../src/server/http';
-import {until} from './http-language-owner-fixture';
+async function until(check:()=>boolean,detail:string){const end=Date.now()+15000;while(!check()&&Date.now()<end)await new Promise(r=>setTimeout(r,10));assert.ok(check(),detail);}
 import {loadRuntimeConfiguration} from '../../src/server/runtime-config';
 
 for(const provider of ['builtin','off'] as const)test(`HTTP LANG ${provider} owner without receipt supports ordinary save/nonACK without remote verification`,async t=>{
