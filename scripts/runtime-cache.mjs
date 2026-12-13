@@ -13,9 +13,13 @@ const env = { PATH:'/opt/paircoach/node/bin:/opt/java/openjdk/bin:/usr/share/mav
 mkdirSync(env.HOME,{recursive:true});
 const run = (exe,args,runCwd=cwd,capture=false) => {
   const r=spawnSync(exe,args,{cwd:runCwd,env,shell:false,stdio:capture?'pipe':'inherit',encoding:'utf8',maxBuffer:4*1024*1024});
-  if(capture) { process.stdout.write(r.stdout??''); process.stderr.write(r.stderr??''); }
-  if(r.error || r.signal || r.status !== 0) throw new Error(`Prepare failed ${r.error?.message ?? r.signal ?? r.status}`);
-  return (r.stdout??'')+'\n'+(r.stderr??'');
+  const stdout = r.stdout ?? '', stderr = r.stderr ?? '';
+  if (capture) {
+    process.stdout.write(stdout);
+    process.stderr.write(stderr);
+  }
+  if (r.error || r.signal || r.status !== 0) throw new Error(`Prepare failed ${r.error?.message ?? r.signal ?? r.status}`);
+  return stdout + '\n' + stderr;
 };
 if (family === 'node' || family === 'typescript') {
   // Lock required for dependencies. No task lifecycle scripts during preparation.

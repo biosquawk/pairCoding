@@ -136,6 +136,7 @@ export const boundedFiles = [
   'tests/run-dispatch-recovery/journal.test.ts',
   'tests/runtime-adapters/adapters.test.ts',
   'tests/runtime-adapters/descriptors.test.ts',
+  'tests/runtime-adapters/dispatcher.test.mjs',
   'tests/runtime-adapters/prepare-phase.test.ts',
   'tests/runtime-adapters/prepare-portability.test.ts',
   'tests/runtime-adapters/production-assets.test.ts',
