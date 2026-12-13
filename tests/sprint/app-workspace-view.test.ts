@@ -93,7 +93,8 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     function publish(patch){state={...state,...patch};for(const listener of listeners)listener(state);}
     function confirm(project){publish({durableProject:project,locale:project.locale,activePath:project.workspace.activePath,workspaceVersion:0,coachSessionLifecycle:'READY',isOffline:false});}
     let finish=null, holdNext=false, rejectNext=false, closeCalls=0, holdClose=false, finishClose=null, folderUnavailable=false;
-    let releaseFolderRead, releaseOldReport, reportListAttempts=0;
+    let releaseFolderRead, releaseOldReport, reportListAttempts=0, vetoCalls=0;
+    const realDateNow=Date.now;
     globalThis.workspaceClient={transportMode:'LIVE_BACKEND',getState:()=>state,onStateChanged:cb=>{listeners.add(cb);return()=>listeners.delete(cb);},
       openDurableProject:async path=>{if(path.endsWith('/unavailable.paircoding.json'))return false;confirm(ordinary);return true;},
       listFolders:async path=>{
@@ -108,7 +109,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
         if(holdClose){holdClose=false;return new Promise(resolve=>{finishClose=resolve;});}
         publish({durableProject:null,workspaceVersion:0,coachSessionLifecycle:undefined,activePath:''});return true;
       },
-      sendWindowState:()=>{},getEditorLanguageBinding:()=>null,
+      sendWindowState:()=>{},getEditorLanguageBinding:()=>null,triggerVeto:()=>{vetoCalls++;},
       getReportHistoryScope:()=>state.isOffline?null:state.durableProject?.exercisePath??null,
       listReports:async()=>{
         if(++reportListAttempts===1)throw Error('Report list temporarily unavailable.');
@@ -130,6 +131,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
       mount:()=>act(async()=>{window.localStorage.setItem('paircoach:recent-projects:v1',JSON.stringify([{name:'ordinary',projectFile:ordinary.projectFile}]));root.render(React.createElement(App));}),
       start:()=>act(async()=>confirm(start)),next:()=>act(async()=>confirm(next)),
       setFolderUnavailable:value=>{folderUnavailable=value;},
+      setKeyTime:time=>{Date.now=time===undefined?realDateNow:()=>time;},vetoCalls:()=>vetoCalls,
       finishFolderRead:()=>act(async()=>{releaseFolderRead();}),
       finishOldReport:()=>act(async()=>{releaseOldReport();}),
       hold:()=>{holdNext=true;},reject:()=>{rejectNext=true;},closeCalls:()=>closeCalls,release:()=>act(async()=>{finish(true);}),
@@ -195,6 +197,8 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await expect(picker).toBeFocused({timeout:1500});
   await page.keyboard.press('Tab');
   await expect(picker.getByRole('button', { name: /^(Cancel|Anuluj)$/ })).toBeFocused();
+  const firstEscape = Date.now();
+  await run(`workspaceFixture.setKeyTime(${firstEscape})`);
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
   await expect(openProject).toBeFocused();
@@ -226,9 +230,18 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await pathInput.press('Enter');
   await expect(projectFile).toBeEnabled();
   await expect(picker.getByRole('alert')).toHaveCount(0);
+  await run(`workspaceFixture.setKeyTime(${firstEscape + 200})`);
   await pathInput.press('Escape');
   await expect(picker).toHaveCount(0);
   await expect(openProject).toBeFocused();
+  assert.equal(await run('workspaceFixture.vetoCalls()'),0,'Escape in two different dialogs is not a double Escape');
+  await run(`workspaceFixture.setKeyTime(${firstEscape + 300})`);
+  await page.keyboard.press('Escape');
+  assert.equal(await run('workspaceFixture.vetoCalls()'),0,'closing the picker does not start a veto outside it');
+  await run(`workspaceFixture.setKeyTime(${firstEscape + 400})`);
+  await page.keyboard.press('Escape');
+  assert.equal(await run('workspaceFixture.vetoCalls()'),1,'double Escape outside a dialog still sends VETO');
+  await run('workspaceFixture.setKeyTime()');
   await run(`workspaceFixture.click('button[title="/fixture/ordinary.paircoding.json"]')`);
   await expect(page.locator('#sidebar-tab-chat')).toHaveAttribute('aria-selected','true');
   await expect.poll(() => run('document.documentElement.lang')).toBe('en');

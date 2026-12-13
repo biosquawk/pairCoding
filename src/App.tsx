@@ -148,9 +148,6 @@ export default function App() {
   const isDraggingHorizontalRef = useRef(false);
   const isDraggingVerticalRef = useRef(false);
 
-  // Double-escape detection ref
-  const lastEscapeTimeRef = useRef<number>(0);
-
   // Subscribe to client state changes
   useEffect(() => {
     const unsub = client.onStateChanged((newState) => {
@@ -168,19 +165,20 @@ export default function App() {
 
   // Handle Double-Escape Keydown for VETO (<= 400ms interval, !e.repeat)
   useEffect(() => {
+    let lastEscape: { time: number; modal: Element | null } | undefined;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.repeat) {
-        const now = Date.now();
-        const diff = now - lastEscapeTimeRef.current;
-        if (diff > 0 && diff <= 400) {
-          // Double Escape detected!
-          e.preventDefault();
-          e.stopPropagation();
-          client.triggerVeto('KEY_DOUBLE_ESC');
-          lastEscapeTimeRef.current = 0;
-        } else {
-          lastEscapeTimeRef.current = now;
-        }
+      if (e.key !== 'Escape' || e.repeat) return;
+      const modal = e.target instanceof Element ? e.target.closest('[role="dialog"][aria-modal="true"]') : null;
+      const now = Date.now();
+      const elapsed = lastEscape ? now - lastEscape.time : Infinity;
+      // Dismissing a dialog must not arm a veto in another dialog or in the editor.
+      if (lastEscape?.modal === modal && elapsed > 0 && elapsed <= 400) {
+        e.preventDefault();
+        e.stopPropagation();
+        client.triggerVeto('KEY_DOUBLE_ESC');
+        lastEscape = undefined;
+      } else {
+        lastEscape = { time: now, modal };
       }
     };
 
