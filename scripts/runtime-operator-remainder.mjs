@@ -39,6 +39,31 @@ export function artifactInventory(root) {
     }
   }; visit(root); return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
+// The oldest producer receipts predate createdContainerId. If present it
+// must match exactly, even when all other labels and checksums are valid.
+function matchesCreation(receipt,id) {
+  return typeof id==='string' && /^[a-f0-9]{64}$/.test(id) &&
+    (!Object.hasOwn(receipt,'createdContainerId') || receipt.createdContainerId===id);
+}
+
+function cleanupProof(command,client,id) {
+  const argv=command?.argv;
+  if(command?.exit!==0 || command.error || command.signal || !Array.isArray(argv)) return false;
+  if(equal(argv,['docker','rm',id]))return true;
+  if(!client || argv.length!==7) return false;
+  return argv[0]==='docker' && argv[1]==='--host' &&
+    ['unix:///var/run/docker.sock','npipe:////./pipe/docker_engine'].includes(argv[2]) &&
+    argv[3]==='--config' && typeof argv[4]==='string' && path.dirname(argv[4])===client.configDirectory &&
+    /^command-[0-9]{6}$/.test(path.basename(argv[4])) && argv[5]==='rm' && argv[6]===id;
+}
+
+function verifiedOwner(receipt,r) {
+  const container = receipt.container;
+  check(container && matchesCreation(receipt,container.Id) && container.State?.Running === false && container.State.ExitCode === 0 && container.Config?.Image === receipt.imageId && container.Config.Labels?.['paircoach.installation'] === r.installationId && container.Config.Labels?.['paircoach.role'] === 'prepare', 'Reuse collected terminal ownership mismatch');
+  check(receipt.commands.some(c=>cleanupProof(c,receipt.clientState,container.Id)), 'Reuse exact-ID cleanup evidence missing');
+  return container.Id;
+}
+
 export function verifyPreparedReuse(job, engine) {
   validateProductionRequest(validatePrepareRequest(job.request));
   const file = path.join(job.request.outputRoot, 'receipt.json'), receipt = json(file), r = receipt.request;
@@ -53,15 +78,13 @@ export function verifyPreparedReuse(job, engine) {
   check(hash(tools.bytes) === evidence.tools?.sha256 && equal(actual, evidence.tools.actual) && hash(deps.bytes) === evidence.dependencies?.sha256 && equal(dependency, evidence.dependencies.actual), 'Reuse real cache proof changed');
   check(Array.isArray(actual) && r.expectedTools.every(t => actual.some(a => a.name === t.name && a.version === t.version)) && equal(actual, dependency.tools) && dependency.family === r.family && dependency.workingDirectory === r.workingDirectory && dependency.dependencySha256 === r.dependencySha256, 'Reuse actual tool/dependency identity mismatch');
   const lockedImage = measuredImageEntry(job.profile.imageLockKey, r.imageTag, receipt.observedImage, receipt.imageId, actual);
-  const container = receipt.container;
-  check(container && /^[a-f0-9]{64}$/.test(container.Id) && container.State?.Running === false && container.State.ExitCode === 0 && container.Config?.Image === receipt.imageId && container.Config.Labels?.['paircoach.installation'] === r.installationId && container.Config.Labels?.['paircoach.role'] === 'prepare', 'Reuse collected terminal ownership mismatch');
-  check(receipt.commands.some(c => c.exit === 0 && (equal(c.argv, ['docker', 'rm', container.Id]) || receipt.clientState && c.argv.length === 7 && c.argv[0] === 'docker' && c.argv[1] === '--host' && ['unix:///var/run/docker.sock', 'npipe:////./pipe/docker_engine'].includes(c.argv[2]) && c.argv[3] === '--config' && path.dirname(c.argv[4]) === receipt.clientState.configDirectory && /^command-[0-9]{6}$/.test(path.basename(c.argv[4])) && c.argv[5] === 'rm' && c.argv[6] === container.Id)), 'Reuse exact-ID cleanup evidence missing');
+  const collectedContainerId=verifiedOwner(receipt,r);
   return { id: job.id, receipt: digestFile(file), request: r, engine: receipt.engine, toolchainHash: identity.toolchainHash, imageId: receipt.imageId, observedImage: receipt.observedImage,
-    lockedImage, collectedContainerId: container.Id, cacheRoot: cache, cacheInventory: artifactInventory(cache) };
+    lockedImage, collectedContainerId, cacheRoot: cache, cacheInventory: artifactInventory(cache) };
 }
-export function buildRemainderPlan(options) {
+function previousPlan(options) {
   check(options && Object.keys(options).sort().join(',') === 'failureEvidenceDirectory,outputRoot,previousPlanFile,previousPlanSha256,previousRoot', 'Explicit remainder source/root/failure options required');
-  for (const k of ['previousRoot', 'outputRoot', 'previousPlanFile', 'failureEvidenceDirectory']) check(path.isAbsolute(options[k]) && path.resolve(options[k]) === options[k] && !/[,\x00-\x1f\x7f]/.test(options[k]), 'Explicit canonical remainder path required');
+  for (const k of ['previousRoot', 'outputRoot', 'previousPlanFile', 'failureEvidenceDirectory']) check(typeof options[k]==='string' && path.isAbsolute(options[k]) && path.resolve(options[k]) === options[k] && !/[,\x00-\x1f\x7f]/.test(options[k]), 'Explicit canonical remainder path required');
   canonicalDirectory(options.previousRoot); canonicalDirectory(path.dirname(options.outputRoot));
   try { fs.lstatSync(options.outputRoot); throw new Error('Remainder output already exists; no resume/overwrite'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const rel = path.relative(options.previousRoot, options.outputRoot);
@@ -72,7 +95,10 @@ export function buildRemainderPlan(options) {
   check(old.phase === 'PREPARE_ONLY' && old.offlineFixtureContainers === 0 && old.operatorRoot === options.previousRoot && old.jobs.length === 9 && equal(old.operatorEngine, fresh.operatorEngine), 'Original phase/engine/scope differs');
   const sessionFile = path.join(options.previousRoot, 'session/receipt.json'), session = json(sessionFile);
   check(session.status === 'FAILED_RETAIN_AND_RECONCILE' && session.planSha256 === options.previousPlanSha256 && equal(session.engine, fresh.operatorEngine), 'Original terminal failure not evidenced');
-  const reuse = previousIds.map(id => { const jobs = old.jobs.filter(j => j.id === id); check(jobs.length === 1, 'Original reuse job missing/duplicated'); return verifyPreparedReuse(jobs[0], fresh.operatorEngine); });
+  return {old,fresh};
+}
+
+function verifiedStaging(options,old) {
   const stagingRoot = path.join(options.previousRoot, 'stage'), stagingInventory = artifactInventory(stagingRoot);
   const originalTools = artifactInventory(old.jobs[0].request.tools.root).map(({ path, sha256 }) => ({ path, sha256 }));
   check(equal(originalTools, old.jobs[0].request.tools.files), 'Original staged tool inventory mismatch');
@@ -85,20 +111,32 @@ export function buildRemainderPlan(options) {
   check(equal(stagingInventory.map(({ path, sha256 }) => ({ path, sha256 })), [...approvedStage].map(([path, sha256]) => ({ path, sha256 })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)), 'Original staged public artifact inventory differs from installed hashlock');
   const stagingReceipt = path.join(options.previousRoot, 'download-journal/receipt.json');
   check(json(stagingReceipt).status === 'STAGED_NOT_PREPARED', 'Original asset staging missing');
+  return {root:stagingRoot,receipt:digestFile(stagingReceipt),files:stagingInventory};
+}
+
+function reviewedFailure(options,old,fresh) {
   const failed = old.jobs.find(j => j.id === remainingIds[0]), failedFile = path.join(failed.request.outputRoot, 'receipt.json'), failure = json(failedFile);
-  check(failure.status === 'FAILED_RETAIN_AND_RECONCILE' && equal(failure.request, failed.request) && equal(failure.engine, fresh.operatorEngine) && sha.test(failure.imageId), 'Original Java27 failure correlation differs');
+  check(failure.status === 'FAILED_RETAIN_AND_RECONCILE' && equal(failure.request, failed.request) && equal(failure.engine, fresh.operatorEngine) && typeof failure.imageId==='string' && sha.test(failure.imageId), 'Original Java27 failure correlation differs');
   const mismatchFile = path.join(options.failureEvidenceDirectory, 'tool-mismatch.json'), collectionFile = path.join(options.failureEvidenceDirectory, 'collection-receipt.json');
   const observed = json(mismatchFile);
   check(['java', 'javac'].every(n => observed.actual.some(t => t.name === n && t.version === '27.0.1.0.2') && observed.expected.some(t => t.name === n && t.version === '27.0.1.0')), 'Actual Java27 metadata correction evidence differs');
   const inspectFile = path.join(options.failureEvidenceDirectory, 'inspect-exact.stdout'), terminal = json(inspectFile);
-  check(/^[a-f0-9]{64}$/.test(terminal.Id) && terminal.State?.Running === false && terminal.State.ExitCode === 1 && terminal.State.OOMKilled === false && terminal.ConfigImage === failure.imageId && terminal.Labels?.['paircoach.installation'] === failed.request.installationId && terminal.Labels?.['paircoach.role'] === 'prepare', 'Failed exact terminal identity unconfirmed');
+  check(matchesCreation(failure,terminal.Id) && terminal.State?.Running === false && terminal.State.ExitCode === 1 && terminal.State.OOMKilled === false && terminal.ConfigImage === failure.imageId && terminal.Labels?.['paircoach.installation'] === failed.request.installationId && terminal.Labels?.['paircoach.role'] === 'prepare', 'Failed exact terminal identity unconfirmed');
+  return { receipt: digestFile(failedFile), mismatch: digestFile(mismatchFile), collection: digestFile(collectionFile), inspect: digestFile(inspectFile), exactContainerId: terminal.Id, expectedImageId: failure.imageId,
+      cleanup: 'SEPARATE_EXPLICIT_K_ROOT_REVIEW_REQUIRED_NOT_AUTHORIZED_BY_THIS_PLAN', requiredBeforeExecute: 'FRESH_EXACT_ID_INSPECT_NO_SUCH_CONTAINER' };
+}
+
+export function buildRemainderPlan(options) {
+  const {old,fresh}=previousPlan(options);
+  const reuse = previousIds.map(id => { const jobs = old.jobs.filter(j => j.id === id); check(jobs.length === 1, 'Original reuse job missing/duplicated'); return verifyPreparedReuse(jobs[0], fresh.operatorEngine); });
+  const staging=verifiedStaging(options,old);
+  const failure=reviewedFailure(options,old,fresh);
   const jobs = remainingIds.map(id => { const job = fresh.jobs.find(j => j.id === id); check(job, 'Remainder job missing'); return job; });
   return { schemaVersion: 1, phase: 'PREPARE_ONLY_REMAINDER_AFTER_REVIEWED_FAILURE', scope: 'REUSE6_READONLY_PREPARE3_RUN_ONLY_NO_OFFLINE_OR_PRODUCT_ACCEPTANCE',
     options, maxHeavyConcurrency: 1, maxElapsedMs: 2700000, maxCommandMs: 480000, offlineFixtureContainers: 0, engine: fresh.operatorEngine,
-    sourceInventory: fresh.sourceInventory, reuse, staging: { root: stagingRoot, receipt: digestFile(stagingReceipt), files: stagingInventory }, jobs,
-    failure: { receipt: digestFile(failedFile), mismatch: digestFile(mismatchFile), collection: digestFile(collectionFile), inspect: digestFile(inspectFile), exactContainerId: terminal.Id, expectedImageId: failure.imageId,
-      cleanup: 'SEPARATE_EXPLICIT_K_ROOT_REVIEW_REQUIRED_NOT_AUTHORIZED_BY_THIS_PLAN', requiredBeforeExecute: 'FRESH_EXACT_ID_INSPECT_NO_SUCH_CONTAINER' } };
+    sourceInventory:fresh.sourceInventory,reuse,staging,jobs,failure };
 }
+
 function make(dir, mode = 0o700) { canonicalDirectory(path.dirname(dir)); fs.mkdirSync(dir, { mode }); canonicalDirectory(dir); }
 function put(file, bytes, mode = 0o600) {
   canonicalDirectory(path.dirname(file)); const fd = fs.openSync(file, 'wx', mode);
@@ -114,6 +152,39 @@ function materialize(root, entries) {
 }
 /** NOT called in developer checks. Requires independent K admission + separate ROOT exact-failure
  * collection/cleanup. Injected calls in tests are UNIT, never acquisition proof. */
+function prepareRemainingJob(job,{root,receipt,save,plan,deadline,retention,transport,producer}) {
+  materialize(job.request.project.root, job.assets);
+  put(path.join(root, 'requests', job.id + '.json'), Buffer.from(JSON.stringify(job.request, null, 2) + '\n'));
+  const item = { id: job.id, status: 'PREPARE_INTENT' }; receipt.jobs.push(item); save();
+  const prepared = producer(job.request,true,deadline,plan.engine,transport,retention.pins());
+  check(prepared.status === 'PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION' && equal(prepared.request, job.request) && equal(prepared.engine, plan.engine) && prepared.toolchainHash === resolvePreparedToolchainIdentity(job.request).toolchainHash, 'Remainder prepared correlation differs');
+  check(equal(json(path.join(job.request.outputRoot, 'receipt.json')), prepared), 'New durable prepared receipt differs');
+  check(prepared.imageId && prepared.imageInspect?.Id===prepared.imageId,'Prepared image identity differs from inspection');
+  retention.add(imagePin(plan.engine, prepared.imageInspect, path.join(job.request.outputRoot, 'receipt.json')));
+  check(Array.isArray(prepared.imageRetention?.pins), 'Producer retained prior-pin set missing');
+  for (const entry of prepared.imageRetention.pins) retention.add(entry.pin);
+  item.prepareReceipt = path.join(job.request.outputRoot, 'receipt.json'); item.status = 'PREPARED_TOOLS_CHECKED_OFFLINE_DEFERRED'; save();
+}
+
+function checkDockerResult(args,raw,absent,missingImage) {
+  if(missingImage) {imageCommandOutput(args,raw,true); return;}
+  const problem='Docker operation unknown/failed or old failed resource still exists; retain/reconcile';
+  check(!raw.error && !raw.signal,problem);
+  if(!absent) {check(raw.status===0,problem);return;}
+  const failure=/^Error(?: response from daemon)?: No such (?:object|container): ([a-f0-9]{64})$/.exec(raw.stderr?.trim());
+  check(raw.status===1 && failure?.[1]===args[2] && ['','[]'].includes(raw.stdout?.trim()),problem);
+}
+
+function copyVerifiedStaging(staging,root) {
+  make(path.join(root, 'stage'));
+  // Reuse frozen public downloaded bytes, not a second network acquisition.
+  for (const file of staging.files) {
+    let dir = path.join(root, 'stage');
+    for (const part of file.path.split('/').slice(0, -1)) { dir = path.join(dir, part); try { make(dir); } catch (e) { if (e.code !== 'EEXIST') throw e; canonicalDirectory(dir); } }
+    const bytes = readPrivate(path.join(staging.root, file.path), 128 * 1024 * 1024).bytes; check(hash(bytes) === file.sha256, 'Staging changed'); put(path.join(root, 'stage', file.path), bytes);
+  }
+}
+
 export function executeRemainderPlan(plan, dependencies = {}) {
   check(equal((dependencies.buildPlan ?? buildRemainderPlan)(plan.options), plan), 'Frozen remainder/source/prior evidence differs');
   const root = plan.options.outputRoot, deadline = Date.now() + plan.maxElapsedMs;
@@ -127,11 +198,16 @@ export function executeRemainderPlan(plan, dependencies = {}) {
     check(plan.sourceInventory.every(f => hash(readPrivate(path.join(repo, f.path), 4 * 1024 * 1024).bytes) === f.sha256), 'Frozen remainder source changed; retain/reconcile');
     const issued = beginDockerCommand(clientState), env = issued.env;
     const argv = ['--host', endpoint, '--config', issued.configDirectory, ...args], start = new Date().toISOString();
-    const raw = (dependencies.spawnSync ?? spawnSync)('docker', argv, { shell: false, env, encoding: 'utf8', timeout: Math.max(1, Math.min(plan.maxCommandMs, deadline - Date.now())), maxBuffer: 4 * 1024 * 1024 });
+    const timeout=Math.min(plan.maxCommandMs,deadline-Date.now());
+    if(!(timeout>0)) {
+      finishDockerCommand(clientState,issued);
+      throw new Error('Remainder budget exceeded; retain/reconcile');
+    }
+    const raw = (dependencies.spawnSync ?? spawnSync)('docker', argv, { shell: false, env, encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024 });
     receipt.commands.push({ argv: ['docker', ...argv], startedAt: start, finishedAt: new Date().toISOString(), exit: raw.status, signal: raw.signal, error: raw.error?.message ?? null, stdout: raw.stdout, stderr: raw.stderr }); save();
     finishDockerCommand(clientState, issued);
-    if (missingImage) imageCommandOutput(args, raw, true);
-    else check(!raw.error && !raw.signal && (absent ? raw.status === 1 && /No such (?:object|container)/i.test(raw.stderr) : raw.status === 0), 'Docker operation unknown/failed or old failed resource still exists; retain/reconcile'); return raw;
+    checkDockerResult(args,raw,absent,missingImage);
+    return raw;
   };
   const engineArgs = ['info', '--format', '{"ID":{{json .ID}},"ServerVersion":{{json .ServerVersion}},"OSType":{{json .OSType}},"Architecture":{{json .Architecture}}}'];
   const run = (args, missingImage = false) => { check(equal(JSON.parse(invoke(engineArgs).stdout), plan.engine), 'Remainder engine changed'); return invoke(args, false, missingImage); };
@@ -152,25 +228,11 @@ export function executeRemainderPlan(plan, dependencies = {}) {
     }
     const retention = createImageRetention({ engine: plan.engine, requiredPins, run, receipt, save });
     retention.retainRequired();
-    make(path.join(root, 'stage'));
-    // Reuse frozen public downloaded bytes, not a second network acquisition.
-    for (const file of plan.staging.files) {
-      let dir = path.join(root, 'stage');
-      for (const part of file.path.split('/').slice(0, -1)) { dir = path.join(dir, part); try { make(dir); } catch (e) { if (e.code !== 'EEXIST') throw e; canonicalDirectory(dir); } }
-      const bytes = readPrivate(path.join(plan.staging.root, file.path), 128 * 1024 * 1024).bytes; check(hash(bytes) === file.sha256, 'Staging changed'); put(path.join(root, 'stage', file.path), bytes);
-    }
+    copyVerifiedStaging(plan.staging,root);
     for (const sub of ['projects', 'jobs', 'requests']) make(path.join(root, sub));
+    const transport={endpoint,configDirectory,clientState,...(dependencies.spawnSync?{spawnSync:dependencies.spawnSync}:{})};
     for (const job of plan.jobs) {
-      materialize(job.request.project.root, job.assets);
-      put(path.join(root, 'requests', job.id + '.json'), Buffer.from(JSON.stringify(job.request, null, 2) + '\n'));
-      const item = { id: job.id, status: 'PREPARE_INTENT' }; receipt.jobs.push(item); save();
-      const prepared = (dependencies.prepare ?? prepare)(job.request, true, deadline, plan.engine, { endpoint, configDirectory, clientState, ...(dependencies.spawnSync ? { spawnSync: dependencies.spawnSync } : {}) }, retention.pins());
-      check(prepared.status === 'PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION' && equal(prepared.request, job.request) && equal(prepared.engine, plan.engine) && prepared.toolchainHash === resolvePreparedToolchainIdentity(job.request).toolchainHash, 'Remainder prepared correlation differs');
-      check(equal(json(path.join(job.request.outputRoot, 'receipt.json')), prepared), 'New durable prepared receipt differs');
-      retention.add(imagePin(plan.engine, prepared.imageInspect, path.join(job.request.outputRoot, 'receipt.json')));
-      check(Array.isArray(prepared.imageRetention?.pins), 'Producer retained prior-pin set missing');
-      for (const entry of prepared.imageRetention.pins) retention.add(entry.pin);
-      item.prepareReceipt = path.join(job.request.outputRoot, 'receipt.json'); item.status = 'PREPARED_TOOLS_CHECKED_OFFLINE_DEFERRED'; save();
+      prepareRemainingJob(job,{root,receipt,save,plan,deadline,retention,transport,producer:dependencies.prepare??prepare});
     }
     // Every prior receipt/cache byte is re-proven after new preparation; never rewrite old evidence.
     const old = json(plan.options.previousPlanFile);
