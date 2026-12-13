@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createPairCoachServer } from '../../src/server/http';
+// Start the HTTP deadline after loading the TypeScript graph, before any server work.
+process.send!('IMPORTED');
 const [rootPath,receipt]=process.argv.slice(2),token='http-save-local-only-token';
 const app=createPairCoachServer({rootPath,token,port:0,runtimeEnvironment:{},runtimeArguments:['--runtime-config',path.join(path.dirname(rootPath),'missing.json')]});
 const port=await app.listen();

@@ -87,10 +87,25 @@ test('actual HTTP source failure is recovered as abort without replacing malform
 });
 test('actual HTTP authority COMMITTED→SIGKILL before response recovers original Project in new session without effect replay/current-state inference',async t=>{
   const f=fixture(t),receipt=path.join(f.root,'original-request.json');
-  const child=spawn(process.execPath,['--import','tsx',fileURLToPath(new URL('./http-save-child.ts',import.meta.url)),f.project,receipt],{env:{...process.env,TSX_DISABLE_CACHE:'1'},stdio:['ignore','pipe','pipe']});
+  const started=performance.now();
+  const child=spawn(process.execPath,['--import','tsx',fileURLToPath(new URL('./http-save-child.ts',import.meta.url)),f.project,receipt],{env:{...process.env,TSX_DISABLE_CACHE:'1'},stdio:['ignore','pipe','pipe','ipc']});
+  assert.ok(child.stdout && child.stderr);
   let output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
-  const exit=await new Promise<{code:number|null;signal:string|null}>((resolve,reject)=>{const timer=setTimeout(()=>{child.kill('SIGKILL');reject(Error('actual HTTP commit boundary not reached '+output));},10000);child.once('error',reject);child.once('exit',(code,signal)=>{clearTimeout(timer);resolve({code,signal});});});
-  assert.equal(exit.signal,'SIGKILL',output);const original=JSON.parse(fs.readFileSync(receipt,'utf8'));
+  let imported=0;
+  let timeout:string|undefined;
+  const expire=(stage:string)=>{timeout=stage;child.kill('SIGKILL');};
+  let timer=setTimeout(()=>expire('child import'),15_000);
+  child.once('message',message=>{
+    if(message!=='IMPORTED'||timeout)return;
+    imported=performance.now();
+    clearTimeout(timer);
+    timer=setTimeout(()=>expire('actual HTTP commit boundary'),10_000);
+  });
+  const [,signal]=await once(child,'exit').finally(()=>clearTimeout(timer));
+  assert.equal(timeout,undefined,timeout+' not reached '+output);
+  assert.ok(imported>0,'missing child import notification '+output);
+  t.diagnostic('Import '+Math.round(imported-started)+' ms, HTTP commit and exit '+Math.round(performance.now()-imported)+' ms');
+  assert.equal(signal,'SIGKILL',output);const original=JSON.parse(fs.readFileSync(receipt,'utf8'));
   const a=f.app(),port=await a.listen(),p=await f.bind(port);assert.notEqual(p.sessionId,original.mutation.request.sessionId);assert.equal(p.workspaceVersion,1);
   const result=await f.http(port,'POST','/api/runtime/mutation/reconcile',original);assert.equal(result.status,200,JSON.stringify(result));assert.ok(validateMutationOutcomeV2(result.body));assert.equal(result.body.state,'COMMITTED');
   assert.ok(result.body.result && 'settings' in result.body.result);assert.equal(result.body.result.sessionId,original.mutation.request.sessionId);assert.deepEqual(result.body.result.settings,original.mutation.request.settings);assert.equal(result.body.result.workspaceVersion,1);
