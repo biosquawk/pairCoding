@@ -12,6 +12,20 @@ export interface RuntimeSettingsV2Props {
   onSave(settings: SettingsV2, expectedWorkspaceVersion: number): Promise<SettingsSaveResultV2>;
   onClose(): void;
 }
+
+const dialogControls = (dialog: HTMLDivElement) =>
+  Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled)'));
+
+function wrapDialogTab(event: KeyboardEvent, dialog: HTMLDivElement) {
+  const controls = dialogControls(dialog);
+  const first = controls[0], last = controls.at(-1);
+  const active = document.activeElement;
+  const wraps = event.shiftKey ? active === first || active === dialog : active === last;
+  if (controls.length && !wraps) return;
+  event.preventDefault();
+  ((event.shiftKey ? last : first) ?? dialog).focus();
+}
+
 export function RuntimeSettingsV2(props: RuntimeSettingsV2Props) {
   const { open, settings, expectedWorkspaceVersion, execution, migrationDraft, connected, canSave, onSave, onClose } = props;
   const validExecution = open && execution && validateExecutionView(execution) ? execution : null;
@@ -36,21 +50,19 @@ export function RuntimeSettingsV2(props: RuntimeSettingsV2Props) {
       setGeneration(executionGeneration);
   }, [open, generation, executionGeneration, version, expectedWorkspaceVersion]);
   useEffect(() => {
-    if (!open) return;
+    const element = dialog.current;
+    if (!open || !element) return;
     const previous = document.activeElement as HTMLElement | null;
-    const elements = () => Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled)') ?? []);
-    (elements()[0] ?? dialog.current)?.focus();
+    (dialogControls(element)[0] ?? element).focus();
     const keys = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); if (!saveLock.current) closeCallback.current(); }
-      if (e.key !== 'Tab') return;
-      const all = elements(), first = all[0], last = all[all.length - 1];
-      if (!all.length) { e.preventDefault(); dialog.current?.focus(); }
-      else if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      if (e.key === 'Tab') wrapDialogTab(e, element);
     };
-    dialog.current?.addEventListener('keydown', keys);
-    return () => { dialog.current?.removeEventListener('keydown', keys); previous?.focus(); };
+    element.addEventListener('keydown', keys);
+    return () => { element.removeEventListener('keydown', keys); previous?.focus(); };
   }, [open]);
+  // Save disables the focused submit button along with the other controls.
+  useLayoutEffect(() => { if (saving) dialog.current?.focus(); }, [saving]);
   useEffect(() => { if (error) { errorElement.current?.focus(); errorElement.current?.scrollIntoView({block:'nearest'}); } }, [error]);
   if (!open) return null;
   const migrationRequired = validExecution?.runtime.state === 'CONFIG_ERROR'

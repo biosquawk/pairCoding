@@ -76,6 +76,12 @@ try {
   await dialog.getByLabel('Ścieżki testów').fill('old/paths.txt');
   await save.click();
   await expect(dialog).toHaveAttribute('aria-busy','true');
+  await page.keyboard.press('Tab');
+  assert.equal(await dialog.evaluate(el => el.contains(document.activeElement)), true,
+    'Tab stays inside the settings dialog while all save controls are disabled');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await dialog.evaluate(el => el.contains(document.activeElement)), true,
+    'Shift+Tab also stays inside the settings dialog during the save');
   await fixtureClick('Zamknij z zewnątrz');
   await dialog.waitFor({state:'detached'});
   await fixtureClick('Wstrzymaj następny zapis');
