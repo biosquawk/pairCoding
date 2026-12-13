@@ -199,3 +199,54 @@ test('Spring startup budget follows the explicitly approved 15min Run timeout, n
  assert.equal(plan.service?.bindHost,'127.0.0.1'); assert.equal(plan.service?.healthPath,'/ready'); assert.equal(plan.isolation.network,'loopback');
  for(const budget of [0,3600001]) {const invalid=structuredClone(r);invalid.timeoutMs=budget;assert.equal((await new JavaMavenAdapter(javaDeps(21)).validate(p,invalid)).valid,false);}
 });
+
+test('JUnit never hides nested test results or outcomes attached to a suite', async () => {
+  for (const body of [
+    '<testcase><testcase><failure/></testcase></testcase>',
+    '<testcase><testsuite tests="1"><testcase><error/></testcase></testsuite></testcase>',
+    '<testcase/><failure/>', '<testcase/><error/>', '<testcase/><skipped/>',
+  ]) {
+    const xml = '<testsuite tests="1">' + body + '</testsuite>';
+    for (const dialect of ['strict', 'node'] as const) assert.equal(parseJUnit(xml, dialect), null, xml);
+    assert.equal((await outcome(xml)).testOutcome, 'UNKNOWN');
+  }
+});
+test('a report needs an affirmative boolean freshness receipt', async () => {
+  const result = await outcome(xmls[0], 0, a => Object.assign(a.files[0], { freshForRun: 'false' }));
+  assert.equal(result.testOutcome, 'UNKNOWN');
+  assert.equal(result.status, 'FAILED');
+  assert.equal(result.testCount, null);
+});
+test('Node relaxed JUnit requires an authentic array of arguments and string pins', async () => {
+  const xml = '<testsuites><testcase name="node"/></testsuites>';
+  assert.equal((await outcome(xml)).testOutcome, 'PASSED');
+  for (const alter of [
+    (p: ExecutionPlan) => Object.assign(p.lockedImage, { digest: [p.lockedImage.digest] }),
+    (p: ExecutionPlan) => Object.assign(p.command, { args: { ...p.command.args, length: 2 } }),
+    (p: ExecutionPlan) => Object.assign(p.command, { args: [p.command.args[0], [p.command.args[1]]] }),
+  ]) assert.equal((await outcome(xml, 0, undefined, alter)).testOutcome, 'UNKNOWN');
+});
+
+test('plan rejects coerced pins, identities and writable or non-list caches before dispatch', async () => {
+  for (const change of [
+    (c:PlanContext) => Object.assign(c.lockedImage,{digest:[I]}),
+    (c:PlanContext) => Object.assign(c.input.identity,{manifestSha256:[H]}),
+    (c:PlanContext) => Object.assign(c.caches[0],{toolchainHash:[H]}),
+    (c:PlanContext) => Object.assign(c.caches[0],{readOnly:'false'}),
+    (c:PlanContext) => Object.assign(c,{caches:{0:c.caches[0],length:1}}),
+  ]) {
+    const c = structuredClone(context(profile()));
+    change(c);
+    await assert.rejects(new NodeAdapter().buildPlan(c, run()), { code: /^(PREPARE_REQUIRED|RUN_INPUT_CHANGED)$/ });
+  }
+});
+test('a Node JUnit report must use the exact specification of the completed run', async () => {
+  const xml = '<testsuites><testcase name="node"/></testsuites>';
+  for (const change of [
+    (p:ExecutionPlan) => Object.assign(p.lockedImage,{tools:[]}),
+    (p:ExecutionPlan) => Object.assign(p.profile,{expectedTools:[]}),
+    (p:ExecutionPlan) => Object.assign(p.command,{args:[p.command.args[0],'invalid!']}),
+    (p:ExecutionPlan) => Object.assign(p.command,{executable:'/usr/bin/node'}),
+    (p:ExecutionPlan) => Object.assign(p.command,{args:[p.command.args[0],encodeSpec({...decode(p),runId:'other'})]}),
+  ]) assert.equal((await outcome(xml,0,undefined,change)).testOutcome,'UNKNOWN');
+});

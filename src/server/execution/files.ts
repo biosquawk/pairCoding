@@ -26,22 +26,22 @@ export async function canonicalDirectory(directory: string) {
   for (const part of ['', ...directory.slice(current.length).split(path.sep).filter(Boolean)]) {
     if (part) current = path.join(current, part);
     const st = await fs.lstat(current, { bigint: true });
-    requireThat(st.isDirectory() && !st.isSymbolicLink(), 'Noncanonical directory ancestry');
+    requireThat(st.isDirectory() && !st.isSymbolicLink(), 'Noncanonical directory ancestry (parent)');
     // On Linux realpath walks the entire chain. Resolve it once after the
     // ordered no-link checks. Other platforms can alias a component by name.
     if (process.platform !== 'linux' || current === directory) {
-      requireThat(await fs.realpath(current) === current, 'Noncanonical directory ancestry');
+      requireThat(await fs.realpath(current) === current, 'Noncanonical directory ancestry (parent)');
     }
   }
 }
-export async function readRegular(file: string, maxBytes: number) {
+export async function readRegular(file: string, maxBytes: number, useNoFollow = true) {
   requireThat(Number.isSafeInteger(maxBytes) && maxBytes >= 0, 'Invalid read bound');
   await canonicalDirectory(path.dirname(file));
   const initial = await fs.lstat(file, { bigint: true });
   const safe = (st: typeof initial) => st.isFile() && !st.isSymbolicLink() && st.nlink === 1n && st.size >= 0n && st.size <= BigInt(maxBytes);
   const stamp = (st: typeof initial) => [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs, st.mode, st.nlink].join(':');
-  requireThat(safe(initial), 'Unsafe or oversized file');
-  const fd = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  requireThat(safe(initial), 'Unsafe or oversized file (expected single-link regular file)');
+  const fd = await fs.open(file, constants.O_RDONLY | (useNoFollow ? constants.O_NOFOLLOW ?? 0 : 0));
   try {
     const opened = await fd.stat({ bigint: true });
     requireThat(safe(opened) && stamp(initial) === stamp(opened), 'File changed while opening');
