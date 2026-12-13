@@ -245,6 +245,32 @@ export class DockerExecutor implements ExecutionPort {
     await chmodDirs(p.input.buildDirectory);
     await fs.chmod(p.input.artifactsDirectory,0o777);
   }
+  private async verifyServiceNetwork(p: ExecutionPlan) {
+    const identity = this.policy.serviceNetworkIdentity;
+    const currentName = `paircoach-${this.policy.installationId}-service-http-v1`;
+    if (this.policy.serviceNetwork !== currentName && !identity) {
+      // Retained original policies are never relabeled or silently upgraded during recovery.
+      const net=JSON.parse((await this.checked(['network','inspect',this.policy.serviceNetwork!])).stdout);
+      requireThat(Array.isArray(net)&&net.length===1&&net[0].Name===this.policy.serviceNetwork&&net[0].Internal===true&&net[0].Driver==='bridge','Service requires approved internal bridge');
+      return;
+    }
+    requireThat(identity && identity.schemaVersion===1 && identity.status==='PREPARED' &&
+      identity.installationId===this.policy.installationId && identity.engineId===this.policy.engineId && typeof identity.projectId==='string' &&
+      identity.projectId===p.input.projectId && identity.name===currentName && identity.name===this.policy.serviceNetwork &&
+      typeof identity.networkId === 'string' && /^[a-f0-9]{64}$/.test(identity.networkId),'Service requires exact approved current network identity');
+    await this.verifyBridge(identity);
+  }
+
+  private async verifyBridge(identity: NonNullable<DockerExecutorOptions['policy']['serviceNetworkIdentity']>) {
+    const net=JSON.parse((await this.checked(['network','inspect',identity.networkId])).stdout);
+    const labels={'paircoach.installation':identity.installationId,'paircoach.project':identity.projectId,
+      'paircoach.engine':identity.engineId,'paircoach.role':'service-network','paircoach.purpose':'http-nat-v1'};
+    requireThat(Array.isArray(net)&&net.length===1&&net[0].Id===identity.networkId&&net[0].Name===identity.name&&
+      net[0].Internal===false&&net[0].Driver==='bridge'&&net[0].Scope==='local'&&canonicalJson(net[0].Labels)===canonicalJson(labels),
+      'Service requires exact owned HTTP NAT bridge');
+    await this.engine();
+  }
+
   async start(incoming:ExecutionPlan):Promise<ExecutionHandle>{
     return this.exclusive(async()=>{
       await this.journal.initialize();
@@ -262,27 +288,7 @@ export class DockerExecutor implements ExecutionPort {
       await validatePlan(this.policy,p);
       const ready=await this.readiness(p.profile,p.input.identity.configurationGeneration);
       requireThat(ready.modes[p.mode].canRun,ready.modes[p.mode].problem?.message??'Not ready');
-      if(p.service){
-        const identity=this.policy.serviceNetworkIdentity;
-        const currentName=`paircoach-${this.policy.installationId}-service-http-v1`;
-        if(this.policy.serviceNetwork===currentName || identity) {
-          requireThat(identity && identity.schemaVersion===1 && identity.status==='PREPARED' &&
-            identity.installationId===this.policy.installationId && identity.engineId===this.policy.engineId && typeof identity.projectId==='string' &&
-            identity.projectId===p.input.projectId && identity.name===currentName && identity.name===this.policy.serviceNetwork &&
-            /^[a-f0-9]{64}$/.test(identity.networkId),'Service requires exact approved current network identity');
-          const net=JSON.parse((await this.checked(['network','inspect',identity.networkId])).stdout);
-          const labels={'paircoach.installation':identity.installationId,'paircoach.project':identity.projectId,
-            'paircoach.engine':identity.engineId,'paircoach.role':'service-network','paircoach.purpose':'http-nat-v1'};
-          requireThat(Array.isArray(net)&&net.length===1&&net[0].Id===identity.networkId&&net[0].Name===currentName&&
-            net[0].Internal===false&&net[0].Driver==='bridge'&&net[0].Scope==='local'&&canonicalJson(net[0].Labels)===canonicalJson(labels),
-            'Service requires exact owned HTTP NAT bridge');
-          await this.engine();
-        } else {
-          // Retained original policies are never relabeled or silently upgraded during recovery.
-          const net=JSON.parse((await this.checked(['network','inspect',this.policy.serviceNetwork!])).stdout);
-          requireThat(Array.isArray(net)&&net.length===1&&net[0].Name===this.policy.serviceNetwork&&net[0].Internal===true&&net[0].Driver==='bridge','Service requires approved internal bridge');
-        }
-      }
+      if (p.service) await this.verifyServiceNetwork(p);
       await this.stage(p);
       const handle:ExecutionHandle={
         runId:p.ownership.runId,opaqueId:randomUUID()
@@ -669,22 +675,29 @@ export class DockerExecutor implements ExecutionPort {
     await this.verifyUnstartedInventory(dir, evidence.files);
   }
 
-  private async verifyUnstartedEvidence(r:JournalRecord) {
+  private async readUnstartedEvidence(r:JournalRecord) {
     const c=r.unstartedCancellation,runRoot=path.join(this.policy.runRoot,r.handle.runId);
     requireThat(r.ownership.engineId===this.policy.engineId && r.ownership.installationId===this.policy.installationId,'Recovery engine/installation differs from original owner');
     requireThat(c && r.startDispatch==='REVOKED' && (c.kind==='ABSENT_INTENT' ? r.containerId===null : !!r.containerId) && !r.exit && !r.collection && !r.outcome,'Missing no-process evidence');
     const dir=path.dirname(c.evidencePath);
     requireThat(path.dirname(dir)===runRoot && /^unstarted-[a-f0-9-]{36}$/.test(path.basename(dir)) && path.basename(c.evidencePath)==='evidence.json','No-process evidence containment');
-    const bytes=await readRegular(c.evidencePath,EXECUTOR_LIMITS.inspectBytes),e=JSON.parse(bytes.toString());
-    if(c.kind==='ABSENT_INTENT') {
+    const bytes = await readRegular(c.evidencePath, EXECUTOR_LIMITS.inspectBytes);
+    requireThat(sha256(bytes) === c.evidenceSha256, 'No-process evidence digest mismatch');
+    const evidence = JSON.parse(bytes.toString());
+    requireThat(evidence?.version === 1 && evidence.startDispatch === 'REVOKED' && this.matchesUnstartedBinding(r,evidence),
+      'No-process evidence binding mismatch');
+    return {dir, kind:c.kind, evidence};
+  }
+
+  private async verifyUnstartedEvidence(r:JournalRecord) {
+    const {dir, kind, evidence:e} = await this.readUnstartedEvidence(r);
+    if(kind==='ABSENT_INTENT') {
       this.requireAbsentIntent(r);
-      requireThat(sha256(bytes)===c.evidenceSha256 && e.version===1 && e.kind==='NO_PROCESS_ABSENT_INTENT' && e.startDispatch==='REVOKED' &&
+      requireThat(e.kind==='NO_PROCESS_ABSENT_INTENT' &&
         e.containerId===null && e.engineId===r.ownership.engineId && e.target===r.ownership.containerName &&
-        this.matchesUnstartedBinding(r,e) &&
         e.reply && namedAbsence(e.reply,e.target),'Absent intent evidence mismatch');
     } else {
-      requireThat(sha256(bytes)===c.evidenceSha256 && e.version===1 && e.kind==='NO_PROCESS_CANCELLATION' &&
-        e.startDispatch==='REVOKED' && e.artifactEncoding==='base64' && this.matchesUnstartedBinding(r,e) &&
+      requireThat(e.kind==='NO_PROCESS_CANCELLATION' && e.artifactEncoding==='base64' &&
         e.container?.Id===r.containerId && e.container.Name==='/'+r.ownership.containerName &&
         e.container.Image===r.ownership.imageId && Array.isArray(e.files) && e.files.length<=EXECUTOR_LIMITS.artifactFiles,'No-process evidence mismatch');
       await this.verifyUnstartedCollection(r,dir,e);

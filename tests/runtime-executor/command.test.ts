@@ -50,6 +50,8 @@ const cases:Record<string,(p:any,s:any)=>void>={
     p.caches.push({
       ...p.caches[0]
     });
+  }, 'array-like cache object':p=>{
+    p.caches={...p.caches, length:p.caches.length};
   }, 'altered env':(p,s)=>{
     p.command.environment.LANG='en_US.UTF-8';
   }, 'missing env':(p,s)=>{
@@ -79,6 +81,9 @@ test('UNIT independent dispatcher grammar: canonical positive, malformed/duplica
   const f=await fixture();
   try{
     assert.deepEqual(validateRuntimeCommand(f.plan),f.spec);
+    const arrayLike = structuredClone(f.plan);
+    arrayLike.command.args = {...arrayLike.command.args, length:2} as any;
+    assert.throws(()=>validateRuntimeCommand(arrayLike),/TASK_CONFIG_INVALID/);
     const encoded=f.plan.command.args[1];
     const bad=[encoded+'=',encoded+'+',Buffer.from(JSON.stringify(f.spec,null,2)).toString('base64url'),Buffer.from('{"mode":"RUN_TESTS",'+canonicalJson(f.spec).slice(1)).toString('base64url'),Buffer.from([0xff,0xfe]).toString('base64url'),'a'.repeat(4097)];
     for(const value of bad){

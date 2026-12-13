@@ -153,6 +153,30 @@ function authority(input: RuntimeServiceNetworkContext) {
     return net.Id;
   }
   const binding = {installationId:layout.installationId,projectId:layout.projectId,engineId,name};
+  function readReceipt(last: Intent | undefined, responses: Map<number, Response>): Receipt | null {
+    const bytes = read('receipt.json');
+    if (!bytes) return null;
+    const value = decode(bytes);
+    requireState(last && exact(value,['schemaVersion','status',...Object.keys(binding),'networkId','intentSha256']) &&
+      value.schemaVersion === 1 && value.status === 'PREPARED' && id64(value.networkId) &&
+      Object.entries(binding).every(([k,v])=>value[k]===v) && value.intentSha256 === sha256(Buffer.from(canonical(last)+'\n')),
+      'foreign or corrupt receipt');
+    const response = responses.get(last.sequence);
+    requireState(response?.outcome !== 'INVALID_SUCCESS' && (response?.networkId == null || response.networkId === value.networkId),
+      'receipt contradicts persisted create response');
+    return {schemaVersion:1,status:'PREPARED',...binding,networkId:value.networkId as string,intentSha256:value.intentSha256 as string};
+  }
+  function readResponses(entries: string[], intents: Intent[]) {
+    const responses=new Map<number,Response>();
+    for (const file of entries.filter(e=>e.startsWith('response-'))) {
+      const n=Number(file.slice(9,12)), intent=intents[n-1], value=decode(read(file)!);
+      requireState(intent && exact(value,['schemaVersion','kind','intentSha256','outcome','networkId']) && value.schemaVersion===1 && value.kind==='CREATE_RESPONSE' &&
+        ['CONFIRMED_ID','UNKNOWN','INVALID_SUCCESS'].includes(value.outcome as string) && (value.outcome==='CONFIRMED_ID'?id64(value.networkId):value.networkId===null) &&
+        value.intentSha256===sha256(Buffer.from(canonical(intent)+'\n')), 'corrupt create response');
+      responses.set(n,value as Response);
+    }
+    return responses;
+  }
   function ledger() {
     guard();
     const entries=fs.readdirSync(directory);
@@ -173,24 +197,9 @@ function authority(input: RuntimeServiceNetworkContext) {
       requireState(intent && exact(value,['schemaVersion','kind','intentSha256']) && value.schemaVersion===1 && value.kind==='ABSENCE_CONFIRMED' &&
         value.intentSha256===sha256(Buffer.from(canonical(intent)+'\n')), 'corrupt absence proof');
     }
-    const responses=new Map<number,Response>();
-    for (const file of entries.filter(e=>e.startsWith('response-'))) {
-      const n=Number(file.slice(9,12)), intent=intents[n-1], value=decode(read(file)!);
-      requireState(intent && exact(value,['schemaVersion','kind','intentSha256','outcome','networkId']) && value.schemaVersion===1 && value.kind==='CREATE_RESPONSE' &&
-        ['CONFIRMED_ID','UNKNOWN','INVALID_SUCCESS'].includes(value.outcome as string) && (value.outcome==='CONFIRMED_ID'?id64(value.networkId):value.networkId===null) &&
-        value.intentSha256===sha256(Buffer.from(canonical(intent)+'\n')), 'corrupt create response');
-      responses.set(n,value as Response);
-    }
+    const responses = readResponses(entries, intents);
     for (const i of intents.slice(0,-1)) requireState(entries.includes(absenceFile(i.sequence)), 'unreconciled prior intent');
-    const bytes=read('receipt.json'); let receipt:Receipt|null=null;
-    if (bytes) {
-      const value=decode(bytes), last=intents.at(-1);
-      requireState(last && exact(value,['schemaVersion','status',...Object.keys(binding),'networkId','intentSha256']) && value.schemaVersion===1 && value.status==='PREPARED' && id64(value.networkId) &&
-        Object.entries(binding).every(([k,v])=>value[k]===v) && value.intentSha256===sha256(Buffer.from(canonical(last)+'\n')), 'foreign or corrupt receipt');
-      const response=responses.get(last.sequence);
-      requireState(response?.outcome!=='INVALID_SUCCESS' && (response?.networkId==null || response.networkId===value.networkId), 'receipt contradicts persisted create response');
-      receipt={schemaVersion:1,status:'PREPARED',...binding,networkId:value.networkId as string,intentSha256:value.intentSha256 as string};
-    }
+    const receipt = readReceipt(intents.at(-1), responses);
     return {intents,receipt,entries,responses};
   }
   return {guard,exists,read,write,run,engine,observe,binding,ledger,directory,labels,purpose,

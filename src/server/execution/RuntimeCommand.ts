@@ -28,25 +28,29 @@ export interface RuntimeTaskSpec {
   task:TaskRunConfig;
   cache:'/cache/0'
 }
+function decodeTaskSpec(plan: ExecutionPlan): RuntimeTaskSpec {
+  const c=plan.command;
+  requireThat(c.executable===RUNTIME_EXECUTABLE&&Array.isArray(c.args)&&c.args.length===2&&c.args[0]===RUNTIME_DISPATCHER,'Exact trusted dispatcher/executable required');
+  requireThat(c.workingDirectory==='/workspace'&&canonicalJson(c.environment)===canonicalJson(EXECUTION_COMMAND_ENV),'Exact cwd/environment required');
+  const encoded=c.args[1];
+  requireThat(typeof encoded==='string'&&encoded.length>0&&encoded.length<=4096&&/^[A-Za-z0-9_-]+$/.test(encoded),'Strict bounded unpadded base64url required');
+  const bytes=Buffer.from(encoded,'base64url');
+  requireThat(bytes.toString('base64url')===encoded,'Noncanonical base64url');
+  const json=new TextDecoder('utf-8',{
+    fatal:true
+  }).decode(bytes);
+  const value=JSON.parse(json);
+  requireThat(value&&typeof value==='object'&&!Array.isArray(value)&&canonicalJson(value)===json,'Canonical JSON required (no duplicate keys)');
+  const keys=['cache','family','manifestSha256','mode','preview','release','runId','schemaVersion','task'];
+  requireThat(canonicalJson(Object.keys(value).sort())===canonicalJson(keys),'Exact task specification fields required');
+  return value;
+}
+
 export function validateRuntimeCommand(plan:ExecutionPlan):RuntimeTaskSpec {
   try {
-    const c=plan.command;
-    requireThat(c.executable===RUNTIME_EXECUTABLE&&c.args.length===2&&c.args[0]===RUNTIME_DISPATCHER,'Exact trusted dispatcher/executable required');
-    requireThat(c.workingDirectory==='/workspace'&&canonicalJson(c.environment)===canonicalJson(EXECUTION_COMMAND_ENV),'Exact cwd/environment required');
-    const encoded=c.args[1];
-    requireThat(typeof encoded==='string'&&encoded.length>0&&encoded.length<=4096&&/^[A-Za-z0-9_-]+$/.test(encoded),'Strict bounded unpadded base64url required');
-    const bytes=Buffer.from(encoded,'base64url');
-    requireThat(bytes.toString('base64url')===encoded,'Noncanonical base64url');
-    const json=new TextDecoder('utf-8',{
-      fatal:true
-    }).decode(bytes);
-    const value=JSON.parse(json);
-    requireThat(value&&typeof value==='object'&&!Array.isArray(value)&&canonicalJson(value)===json,'Canonical JSON required (no duplicate keys)');
-    const keys=['cache','family','manifestSha256','mode','preview','release','runId','schemaVersion','task'];
-    requireThat(canonicalJson(Object.keys(value).sort())===canonicalJson(keys),'Exact task specification fields required');
-    const spec=value as RuntimeTaskSpec;
+    const spec = decodeTaskSpec(plan);
     requireThat(spec.schemaVersion===1&&spec.family===plan.profile.adapterFamily&&spec.release===plan.profile.compilerRelease&&spec.preview===plan.profile.analysis.preview&&spec.runId===plan.ownership.runId&&spec.manifestSha256===plan.input.identity.manifestSha256&&spec.mode===plan.mode&&spec.cache==='/cache/0','Task specification identity mismatch');
-    requireThat(plan.caches.length===1&&plan.caches[0].readOnly===true,'Exactly one prepared read-only cache required');
+    requireThat(Array.isArray(plan.caches)&&plan.caches.length===1&&plan.caches[0].readOnly===true,'Exactly one prepared read-only cache required');
     requireThat(validateTaskForProfile(plan.profile,{
       kind:spec.mode,task:spec.task,timeoutMs:plan.timeoutMs
     }),'Task does not match approved profile');

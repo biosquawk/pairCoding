@@ -462,15 +462,17 @@ for(const [title,mutate] of Object.entries({
     assert.equal(f.fake.calls.some(a=>a[0]==='create'),false);
   }finally{await f.cleanup();}
 });
-for(const title of ['missing','wrongID','wrongEngine','wrongProject','wrongName'])test(`UNIT current NAT trusted identity ${title} cannot downgrade to legacy`,async()=>{
+for(const title of ['missing','wrongID','arrayID','wrongEngine','wrongProject','wrongName'])test(`UNIT current NAT trusted identity ${title} cannot downgrade to legacy`,async()=>{
   const f=await fixture();try {
     currentServiceFixture(f);
     if(title==='missing')delete f.policy.serviceNetworkIdentity;
     if(title==='wrongID')(f.policy.serviceNetworkIdentity as any).networkId='bad';
+    if(title==='arrayID')(f.policy.serviceNetworkIdentity as any).networkId=['f'.repeat(64)];
     if(title==='wrongEngine')(f.policy.serviceNetworkIdentity as any).engineId='foreign';
     if(title==='wrongProject')(f.policy.serviceNetworkIdentity as any).projectId='foreign';
     if(title==='wrongName')(f.policy.serviceNetworkIdentity as any).name='paircoach-install-service';
     setServiceFixture(f);await assert.rejects(f.executor.start(f.plan),/exact approved current network identity/);
+    assert.equal(f.fake.calls.some(a=>a[0]==='network'),false);
     assert.equal(f.fake.calls.some(a=>a[0]==='create'),false);
   }finally{await f.cleanup();}
 });

@@ -354,8 +354,42 @@ for(const mode of ['SCRIPT','TESTS','missingMain'])test(`explicit new prepare re
   }finally{await m.close();}
 });
 
+test('maintenance rejects a malformed request before writing any pending record',async t=>{
+  const f=generations(t),m=f.owner();
+  const before=f.bytes(f.directory);
+  try {
+    let dispatched=false;
+    await assert.rejects(m.execute({...f.request('invalid'),controlEpoch:-1},()=>{},async()=>{
+      dispatched=true;throw Error('must not dispatch');
+    }),{code:'VALIDATION_ERROR'});
+    assert.equal(dispatched,false);
+    assert.deepEqual(f.bytes(f.directory),before);
+  }finally{await m.close();}
+});
+test('maintenance rejects a corrupted bridge identity before acknowledging it or reusing it on restart',async t=>{
+  const f=generations(t),m=f.owner();
+  const malformed={schemaVersion:1,status:'PREPARED',installationId:INSTALL,projectId:f.layout.projectId,
+    engineId:'approved-engine',name:nameOf(INSTALL),networkId:[ID]} as any;
+  try {
+    await assert.rejects(m.execute(f.request('bad-identity'),()=>{},async(_r,_c,stage)=>{
+      stage({layout:f.layout,engineId:'approved-engine'});
+      return malformed;
+    }),{code:'SERVICE_NETWORK_OUTCOME_UNKNOWN'});
+  }finally{await m.close();}
+  const file=path.join(f.directory,fs.readdirSync(f.directory).find(n=>n.endsWith('.json'))!);
+  const envelope=JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.equal(envelope.body.state,'PENDING');
+  envelope.body.state='PREPARED';
+  envelope.body.result=malformed;
+  const {sha256}=await import('../../src/server/runtime-coordinator/storage');
+  envelope.sha256=sha256(canonical(envelope.body));
+  fs.writeFileSync(file,canonical(envelope));
+  assert.throws(()=>f.owner(),/Invalid maintenance record/);
+  assert.equal(f.calls.length,0);
+});
+
 test('private maintenance context refuses unknown purpose/extra fields before dispatch and on restart',async t=>{
-  for(const delta of [{purpose:'unknown'},{extra:true}]) {
+  for(const delta of [{purpose:'unknown'},{extra:true},{engineId:['approved-engine']},{layout:{projectId:'foreign'}}]) {
     const f=generations(t),m=f.owner();
     try {
       await assert.rejects(m.execute(f.request('bad-context'),()=>{},async(_r,_c,stage)=>{
