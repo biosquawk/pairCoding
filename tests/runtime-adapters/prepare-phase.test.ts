@@ -61,7 +61,8 @@ test('UNIT operator rechecks the shared deadline after frozen-plan validation be
 for (const [mode, scope, removed] of [
  ['offline', 'UNIT_OFFLINE_EXACT_ID', 18],
  ['offline-unconfirmed', 'UNIT_OFFLINE_UNCONFIRMED_CREATE', 0],
- ] as const) test(`UNIT operator ${mode} uses the create receipt to authorize subsequent container operations`, () => {
+ ['inconsistent-image', 'UNIT_CONFLICTING_IMAGE', 0],
+ ] as const) test(`UNIT operator ${mode} checks the producer identity and create receipt before using a container`, () => {
  const result = spawnSync(process.execPath, ['tests/runtime-adapters/prepare-orchestration-counter.mjs', mode],
   { encoding:'utf8', env:{...process.env}, maxBuffer:1024*1024 });
  assert.equal(result.status, 0, result.stdout + result.stderr);

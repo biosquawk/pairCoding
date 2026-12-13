@@ -2,31 +2,35 @@
 // intercepted Docker calls and isolated real filesystem. Never real assets or runtime evidence.
 import fs from 'node:fs';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import childProcess from 'node:child_process';
 import {createRequire, syncBuiltinESMExports} from 'node:module';
 import assert from 'node:assert/strict';
 const repo=path.resolve('.'),tmp=fs.mkdtempSync(path.join(process.env.TMPDIR,'prepare-orchestration-')),fixture=path.join(tmp,'installed'),root=path.join(tmp,'operator');
-fs.mkdirSync(fixture);fs.writeFileSync(path.join(fixture,'package.json'),'{"type":"module"}');
-for(const dir of ['scripts','docker','runtimes','examples'])fs.cpSync(path.join(repo,dir),path.join(fixture,dir),{recursive:true});
-const sha=b=>createHash('sha256').update(b).digest('hex'),lock=JSON.parse(fs.readFileSync(path.join(fixture,'runtimes/production-inputs.lock.json')));
+// Use the checked-in producer validation and dispatcher identity. Supply only
+// the two synthetic tool entries to the isolated process instead of copying
+// scripts and replacing the validation, preparation and language modules.
+process.on('exit',()=>fs.rmSync(tmp,{recursive:true,force:true}));
+const lockPath=path.join(repo,'runtimes/production-inputs.lock.json');
+const sha=b=>createHash('sha256').update(b).digest('hex'),lock=JSON.parse(fs.readFileSync(lockPath));
 const mode = process.argv[2];
 const parserModule = 'module.exports = require(' + JSON.stringify(createRequire(import.meta.url).resolve('fast-xml-parser')) + ');';
 lock.artifacts = [
  {kind:'npm',name:'fixture',files:[{path:'index.js',sha256:sha('unit')}]},
  {kind:'npm',name:'fast-xml-parser',files:[{path:'index.js',sha256:sha(parserModule)}]},
 ];
-fs.writeFileSync(path.join(fixture,'runtimes/production-inputs.lock.json'),JSON.stringify(lock));
+fs.writeFileSync(fixture,JSON.stringify(lock));
+for(const method of ['openSync','lstatSync']){
+ const original=fs[method];
+ fs[method]=(file,...args)=>original(file===lockPath?fixture:file,...args);
+}
 const image='sha256:'+'a'.repeat(64),calls=[],prepared=[],refs=new Set(),imageInspect={Id:'sha256:'+'a'.repeat(64),RepoDigests:[],Descriptor:{digest:'sha256:'+'d'.repeat(64),size:123,mediaType:'application/vnd.oci.image.manifest.v1+json'},Config:{User:'10001:10001',Entrypoint:null}};
 const offline = new Map(), removed = [];
-globalThis.unitPrepare=(r,execute,deadline,engine)=>{
+const unitPrepare=(r,execute,deadline,engine)=>{
  assert.equal(execute,true);assert.deepEqual(engine,lock.operatorLane);prepared.push(r);
- fs.mkdirSync(r.outputRoot);const result={engine,request:r,toolchainHash:'b'.repeat(64),imageId:image,imageInspect,imageRetention:{pins:[]},status:'PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION'};
+ fs.mkdirSync(r.outputRoot);const result={engine,request:r,toolchainHash:resolvePreparedToolchainIdentity(r).toolchainHash,imageId:mode==='inconsistent-image'?'sha256:'+'5'.repeat(64):image,imageInspect,imageRetention:{pins:[]},status:'PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION'};
  fs.writeFileSync(path.join(r.outputRoot,'receipt.json'),JSON.stringify(result));return result;
 };
-fs.writeFileSync(path.join(fixture,'scripts/runtime-prepare.mjs'),"export {createDockerClientState,beginDockerCommand,finishDockerCommand,dockerClientEnvironment} from "+JSON.stringify(pathToFileURL(path.join(repo,'scripts/runtime-prepare.mjs')).href)+"; export const validatePrepareRequest=r=>r,validateProductionRequest=r=>r,resolvePreparedToolchainIdentity=r=>({toolchainHash:'b'.repeat(64),dispatcherFiles:[]}),prepare=(...args)=>globalThis.unitPrepare(...args);\n");
-fs.writeFileSync(path.join(fixture,'scripts/runtime-language-prepare.mjs'),"export function prepareLanguageImages(root,lock,{receipt,save}) {throw Error('retired language producer must never run');}\n");
 childProcess.spawnSync=(exe,args)=>{assert.equal(exe,'docker');assert.equal(args[0],'--host');assert.equal(args[2],'--config');assert.deepEqual(fs.readdirSync(args[3]),[]);args=args.slice(4);calls.push(args);let stdout;
  if(args[0]==='info')stdout=JSON.stringify(lock.operatorLane);
  else if(args[0]==='image'){assert.equal(args[1],'inspect');if(args[2]!==image&&!refs.has(args[2]))return {status:1,stdout:'[]',stderr:`Error: No such image: ${args[2]}`,signal:null};stdout=JSON.stringify([imageInspect]);}
@@ -74,7 +78,16 @@ fs.mkdirSync(root);fs.mkdirSync(path.join(root,'stage/tools/node_modules/fixture
 fs.mkdirSync(path.join(root, 'stage/tools/node_modules/fast-xml-parser'));
 fs.writeFileSync(path.join(root, 'stage/tools/node_modules/fast-xml-parser/index.js'), parserModule);
 fs.mkdirSync(path.join(root,'download-journal'));fs.writeFileSync(path.join(root,'download-journal/receipt.json'),'{"status":"STAGED_NOT_PREPARED"}');
-const mod=await import(pathToFileURL(path.join(fixture,'scripts/runtime-operator.mjs')).href),plan=mod.buildOperatorPlan(root);
+const {resolvePreparedToolchainIdentity}=await import('../../scripts/runtime-prepare.mjs');
+const mod=await import('../../scripts/runtime-operator.mjs'),plan=mod.buildOperatorPlan(root);
+if(mode==='inconsistent-image'){
+ assert.throws(()=>mod.executeOperatorPlan(plan,{prepare:unitPrepare}),/Prepared image identity differs/);
+ assert.equal(prepared.length,1);
+ assert.equal(calls.some(args=>args[0]==='image' || args[0]==='create'),false);
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'session/receipt.json'))).status,'FAILED_RETAIN_AND_RECONCILE');
+ console.log(JSON.stringify({scope:'UNIT_CONFLICTING_IMAGE',removed:0}));
+ process.exit(0);
+}
 if (mode === 'deadline') {
  const now = Date.now, started = now();
  let validations = 0, elapsed = 0;
@@ -94,7 +107,7 @@ if (mode === 'deadline') {
  process.exit(0);
 }
 const offlineCheck = mode === 'offline' || mode === 'offline-unconfirmed';
-const result=mod.executeOperatorPlan(plan);
+const result=mod.executeOperatorPlan(plan,{prepare:unitPrepare});
 assert.equal(result.phase,'PREPARE_ONLY');assert.equal(result.status,'PREPARE_ONLY_COMPLETE_OFFLINE_DEFERRED_NOT_PRODUCT_ACCEPTANCE');assert.equal(prepared.length,9);assert.equal(new Set(prepared.map(r=>r.key)).size,7);assert.equal(Object.hasOwn(result,'language'),false);
 assert.equal(result.jobs.every(j=>j.offline.length===0 && j.status==='PREPARED_TOOLS_CHECKED_OFFLINE_DEFERRED'),true);
 assert.equal(fs.existsSync(path.join(root,'offline')),false);assert.equal(fs.existsSync(path.join(root,'final-qa-session')),false);assert.equal(calls.some(a=>['create','start','rm'].includes(a[0])),false);

@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {prepare,validatePrepareRequest,validateProductionRequest,resolvePreparedToolchainIdentity,createDockerClientState,beginDockerCommand,finishDockerCommand} from './runtime-prepare.mjs';
-import {createImageRetention,imagePin,imageCommandOutput} from './runtime-image-retention.mjs';
+import {assertImagePin,createImageRetention,imagePin,imageCommandOutput} from './runtime-image-retention.mjs';
 import {canonicalDirectory,readPrivate,receiptWriter} from './runtime-files.mjs';
 import {dependencyHash} from './runtime-dependencies.mjs';
 import {encodeSpec} from './runtime-spec.mjs';
@@ -227,24 +227,7 @@ function runOfflineFixture({root, job, imageId, artifactParser, task, cache, ite
  save();
 }
 
-export function executeOperatorPlan(plan,dependencies={}) {
- validateFrozen(plan,dependencies.buildPlan);const root=canonicalDirectory(plan.operatorRoot),start=Date.now();
- const deadline = start + plan.maxElapsedMs;
- const actualTools=walk(path.join(root,'stage/tools')).map(({path,sha256})=>({path,sha256})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
- if(JSON.stringify(actualTools)!==JSON.stringify(plan.jobs[0].request.tools.files))throw new Error('Staged tool inventory differs');
- // Published staging receipt is necessary but never sufficient for readiness.
- if(json(path.join(root,'download-journal/receipt.json')).status!=='STAGED_NOT_PREPARED')throw new Error('Assets not staged');
- const session=path.join(root,plan.phase==='PREPARE_ONLY'?'session':'final-qa-session');
- const publish=receiptWriter(session),receipt={phase:plan.phase,scope:plan.scope,status:'STARTED',startedAt:new Date().toISOString(),planSha256:hash(JSON.stringify(plan,null,2)+'\n'),jobs:[],commands:[]};
- let publicationFailed=false;let clientState;
- const endpoint=process.platform==='win32'?'npipe:////./pipe/docker_engine':'unix:///var/run/docker.sock',configDirectory=path.join(session,'docker-config');
- const save=()=>{try{return publish(receipt);}catch(e){publicationFailed=true;throw e;}};save();
- const remainingBudget = () => {
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) throw new Error('Global preparation budget reached; retain/reconcile, no retry');
-  return remaining;
- };
- const checkBudget = () => { remainingBudget(); validateFrozen(plan, dependencies.buildPlan); };
+function operatorCommands({plan,dependencies,clientState,endpoint,receipt,save,checkBudget,remainingBudget}) {
  const invoke=(args,allowNonzero=false,allowMissing=false)=>{
   checkBudget();
   remainingBudget();
@@ -266,37 +249,96 @@ export function executeOperatorPlan(plan,dependencies={}) {
   if(args[0]!=='info') {const actual=JSON.parse(invoke(engineArgs).stdout);if(JSON.stringify(actual)!==JSON.stringify(plan.operatorEngine))throw new Error('Reviewed operator engine changed; retain/reconcile');}
   return invoke(args,allowNonzero,allowMissing);
  };
+ return {run,engineArgs};
+}
+
+function preparePhase(root,phase,engine) {
+ if(phase==='PREPARE_ONLY') {
+  for(const d of ['projects','jobs','requests'])makeDirectory(path.join(root,d));
+  return null;
+ }
+ const previous=json(path.join(root,'session/receipt.json'));
+ if(previous.phase!=='PREPARE_ONLY' || previous.status!=='PREPARE_ONLY_COMPLETE_OFFLINE_DEFERRED_NOT_PRODUCT_ACCEPTANCE' ||
+    JSON.stringify(previous.engine)!==JSON.stringify(engine)) throw new Error('Final offline phase requires completed same-engine preparation');
+ makeDirectory(path.join(root,'offline'));
+ return createRequire(path.join(root,'stage/tools/probe.cjs'))('fast-xml-parser');
+}
+
+function checkPreparedImage(job,prepared,engine,retention,preparing) {
+ if(JSON.stringify(prepared.engine)!==JSON.stringify(engine) || JSON.stringify(prepared.request)!==JSON.stringify(job.request) ||
+    prepared.toolchainHash!==resolvePreparedToolchainIdentity(job.request).toolchainHash ||
+    prepared.status!=='PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION')throw new Error('Prepared receipt/request/engine/installed-source correlation differs');
+ if(!prepared.imageId || prepared.imageInspect?.Id!==prepared.imageId) throw new Error('Prepared image identity differs from inspection');
+ const pin=imagePin(engine,prepared.imageInspect,path.join(job.request.outputRoot,'receipt.json'));
+ retention.add(pin);
+ if(preparing) {
+  if(!Array.isArray(prepared.imageRetention?.pins))throw new Error('Producer retained prior-pin set missing');
+  for(const entry of prepared.imageRetention.pins)retention.add(entry.pin);
+ }
+ return pin;
+}
+
+function executeJob(job,{preparing,root,artifactParser,producer,deadline,engine,transport,checkBudget,retention,receipt,save,run}) {
+ checkBudget();
+ if(preparing) {
+  materializeAssets(job.request.project.root,job.assets,0o644);
+  writeNewFile(path.join(root,'requests',job.id+'.json'),Buffer.from(JSON.stringify(job.request,null,2)+'\n'));
+ }
+ const item={id:job.id,status:'PREPARE_INTENT',offline:[]};
+ receipt.jobs.push(item);save();
+ const file=path.join(job.request.outputRoot,'receipt.json');
+ const prepared=preparing ? producer(job.request,true,deadline,engine,transport,retention.pins()) : json(file);
+ const pin=checkPreparedImage(job,prepared,engine,retention,preparing);
+ checkBudget();
+ item.imageId=prepared.imageId;
+ item.prepareReceipt=file;
+ const images=JSON.parse(run(['image','inspect',prepared.imageId]).stdout);
+ if(!Array.isArray(images) || images.length!==1)throw new Error('Prepared image changed');
+ const image=images[0];
+ assertImagePin(pin,image);
+ item.observedImage={Id:image.Id,RepoDigests:image.RepoDigests??[],Descriptor:image.Descriptor??null};
+ item.readiness='NOTREADY_UNTIL_REVIEWED_ACTUAL_DIGEST_TOOLS_OFFLINE_RECEIPTS';save();
+ if(preparing) {
+  item.status='PREPARED_TOOLS_CHECKED_OFFLINE_DEFERRED';save();
+  return;
+ }
+ const cache=path.join(job.request.outputRoot,'cache',job.profile.adapterFamily,prepared.toolchainHash,job.request.dependencySha256);
+ const task=JSON.parse(Buffer.from(job.assets.find(f=>f.path==='task.v2.json').bytes,'base64').toString()).runProfiles.find(p=>p.kind==='RUN_TESTS').task;
+ for (const corrected of [false, true])
+  runOfflineFixture({root, job, imageId:prepared.imageId, artifactParser, task, cache, item, corrected, run, save});
+ item.status='PREPARED_OFFLINE_SMOKE_REQUIRES_K_REVIEW';save();
+}
+
+export function executeOperatorPlan(plan,dependencies={}) {
+ validateFrozen(plan,dependencies.buildPlan);const root=canonicalDirectory(plan.operatorRoot),start=Date.now();
+ const deadline = start + plan.maxElapsedMs;
+ const actualTools=walk(path.join(root,'stage/tools')).map(({path,sha256})=>({path,sha256})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+ if(JSON.stringify(actualTools)!==JSON.stringify(plan.jobs[0].request.tools.files))throw new Error('Staged tool inventory differs');
+ // Published staging receipt is necessary but never sufficient for readiness.
+ if(json(path.join(root,'download-journal/receipt.json')).status!=='STAGED_NOT_PREPARED')throw new Error('Assets not staged');
+ const session=path.join(root,plan.phase==='PREPARE_ONLY'?'session':'final-qa-session');
+ const publish=receiptWriter(session),receipt={phase:plan.phase,scope:plan.scope,status:'STARTED',startedAt:new Date().toISOString(),planSha256:hash(JSON.stringify(plan,null,2)+'\n'),jobs:[],commands:[]};
+ let publicationFailed=false;
+ const endpoint=process.platform==='win32'?'npipe:////./pipe/docker_engine':'unix:///var/run/docker.sock',configDirectory=path.join(session,'docker-config');
+ const save=()=>{try{return publish(receipt);}catch(e){publicationFailed=true;throw e;}};save();
+ const remainingBudget = () => {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error('Global preparation budget reached; retain/reconcile, no retry');
+  return remaining;
+ };
+ const checkBudget = () => { remainingBudget(); validateFrozen(plan, dependencies.buildPlan); };
  try {
-  clientState=createDockerClientState(session);receipt.clientState=clientState;save();
-  const engine=JSON.parse(run(['info','--format','{"ID":{{json .ID}},"ServerVersion":{{json .ServerVersion}},"OSType":{{json .OSType}},"Architecture":{{json .Architecture}}}']).stdout);
+  const clientState=createDockerClientState(session);receipt.clientState=clientState;save();
+  const {run,engineArgs}=operatorCommands({plan,dependencies,clientState,endpoint,receipt,save,checkBudget,remainingBudget});
+  const engine=JSON.parse(run(engineArgs).stdout);
   if(JSON.stringify(engine)!==JSON.stringify(plan.operatorEngine))throw new Error('Reviewed operator engine changed; no mutations allowed');
   receipt.engine=engine;save();
   const retention=createImageRetention({engine,run:(args,missing)=>run(args,false,missing),receipt,save});retention.retainRequired();
-  if(plan.phase==='PREPARE_ONLY')for(const d of ['projects','jobs','requests'])makeDirectory(path.join(root,d));
-  else {
-   const previous=json(path.join(root,'session/receipt.json'));
-   if(previous.phase!=='PREPARE_ONLY' || previous.status!=='PREPARE_ONLY_COMPLETE_OFFLINE_DEFERRED_NOT_PRODUCT_ACCEPTANCE' || JSON.stringify(previous.engine)!==JSON.stringify(engine))throw new Error('Final offline phase requires completed same-engine preparation');
-   makeDirectory(path.join(root,'offline'));
-  }
-  const artifactParser=plan.phase==='FINAL_QA_OFFLINE'?createRequire(path.join(root,'stage/tools/probe.cjs'))('fast-xml-parser'):null;
-  for(const job of plan.jobs) {
-   checkBudget();if(plan.phase==='PREPARE_ONLY') {materializeAssets(job.request.project.root,job.assets,0o644);writeNewFile(path.join(root,'requests',job.id+'.json'),Buffer.from(JSON.stringify(job.request,null,2)+'\n'));}
-   const item={id:job.id,status:'PREPARE_INTENT',offline:[]};receipt.jobs.push(item);save();
-   const prepared=plan.phase==='PREPARE_ONLY'?(dependencies.prepare??prepare)(job.request,true,deadline,engine,{endpoint,configDirectory,clientState,...(dependencies.spawnSync?{spawnSync:dependencies.spawnSync}:{})},retention.pins()):json(path.join(job.request.outputRoot,'receipt.json'));
-   if(JSON.stringify(prepared.engine)!==JSON.stringify(engine) || JSON.stringify(prepared.request)!==JSON.stringify(job.request) || prepared.toolchainHash!==resolvePreparedToolchainIdentity(job.request).toolchainHash || prepared.status!=='PREPARED_REQUIRES_OFFLINE_AND_TOOL_VALIDATION')throw new Error('Prepared receipt/request/engine/installed-source correlation differs');
-   retention.add(imagePin(engine,prepared.imageInspect,path.join(job.request.outputRoot,'receipt.json')));
-   if(plan.phase==='PREPARE_ONLY') {if(!Array.isArray(prepared.imageRetention?.pins))throw new Error('Producer retained prior-pin set missing');for(const entry of prepared.imageRetention.pins)retention.add(entry.pin);}
-   checkBudget();item.imageId=prepared.imageId;item.prepareReceipt=path.join(job.request.outputRoot,'receipt.json');
-   const image=JSON.parse(run(['image','inspect',prepared.imageId]).stdout)[0];item.observedImage={Id:image.Id,RepoDigests:image.RepoDigests??[],Descriptor:image.Descriptor??null};
-   if(image.Id!==prepared.imageId)throw new Error('Prepared image changed');
-   item.readiness='NOTREADY_UNTIL_REVIEWED_ACTUAL_DIGEST_TOOLS_OFFLINE_RECEIPTS';save();
-   if(plan.phase==='PREPARE_ONLY') {item.status='PREPARED_TOOLS_CHECKED_OFFLINE_DEFERRED';save();continue;}
-   const cache=path.join(job.request.outputRoot,'cache',job.profile.adapterFamily,prepared.toolchainHash,job.request.dependencySha256);
-   const task=JSON.parse(Buffer.from(job.assets.find(f=>f.path==='task.v2.json').bytes,'base64').toString()).runProfiles.find(p=>p.kind==='RUN_TESTS').task;
-   for (const corrected of [false, true])
-    runOfflineFixture({root, job, imageId:prepared.imageId, artifactParser, task, cache, item, corrected, run, save});
-   item.status='PREPARED_OFFLINE_SMOKE_REQUIRES_K_REVIEW';save();
-  }
+  const artifactParser=preparePhase(root,plan.phase,engine);
+  const transport={endpoint,configDirectory,clientState,...(dependencies.spawnSync?{spawnSync:dependencies.spawnSync}:{})};
+  const context={preparing:plan.phase==='PREPARE_ONLY',root,artifactParser,producer:dependencies.prepare??prepare,
+   deadline,engine,transport,checkBudget,retention,receipt,save,run};
+  for(const job of plan.jobs)executeJob(job,context);
   retention.verifyAll();
   receipt.status=plan.phase==='PREPARE_ONLY'?'PREPARE_ONLY_COMPLETE_OFFLINE_DEFERRED_NOT_PRODUCT_ACCEPTANCE':'FINAL_OFFLINE_FIXTURES_COMPLETE_NOT_GUI_OR_PRODUCT_ACCEPTANCE';save();return receipt;
  }catch(e){receipt.status='FAILED_RETAIN_AND_RECONCILE';receipt.error=e.message;if(!publicationFailed)save();throw e;}
