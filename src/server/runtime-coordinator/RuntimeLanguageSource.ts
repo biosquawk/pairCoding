@@ -25,6 +25,8 @@ const copy = <T>(v:T):T => { const result=structuredClone(v); const freeze=(x:un
 const denied = (message:string):never => {throw new AppError(409,'LANGUAGE_SOURCE_CHANGED',message);};
 type Overlay = {peerId:string;messageId:string;document:Readonly<OpenOrChange>};
 type Vector = {snapshot:RegistrySnapshot;disk:LanguageSourceCapture;context:unknown};
+type SaveBinding = Pick<ReturnType<typeof createRuntimeLanguageBinding>,
+  'beginSave' | 'prepareSaveAcknowledgement' | 'publishSaveAck' | 'invalidateSource'>;
 export interface RuntimeLanguageSourceOptions {
   core:RuntimeWorkspace; runtime:Readonly<ResolvedRuntime>; scope:Readonly<LanguageProjectScope>;
   installationId:string;
@@ -113,23 +115,27 @@ export class RuntimeLanguageSource implements RegistryAuthority {
         if(!previous || !same(previous.document.stamp,stamp))denied('Close does not match the admitted model.');
         diskCapture.assertCurrent();this.overlays.delete(stamp.path);
       } else if(message.type==='LANGUAGE_OPEN' || message.type==='LANGUAGE_CHANGE') {
-        const document=message.payload;
-        codec.assertRelativePath(stamp.path);
-        const disk=core.workspace._fresh(stamp.path,stamp.baseDocumentVersion).document;
-        if(!disk || stamp.documentVersion!==null && (stamp.documentVersion!==disk.version || document.content!==disk.content) ||
-          codec.normalizeContent(document.content)!==document.content || codec.contentSha256(document.content)!==stamp.contentSha256)
-          denied('Document is not an exact normalized current model/base.');
-        if(message.type==='LANGUAGE_CHANGE' && (!previous || previous.document.stamp.modelLifetime!==stamp.modelLifetime))
-          denied('Change requires the original admitted model lifetime.');
-        if(previous && previous.document.stamp.modelLifetime===stamp.modelLifetime &&
-          (stamp.localModelVersion<=previous.document.stamp.localModelVersion || stamp.requestGeneration<=previous.document.stamp.requestGeneration))
-          denied('Language model/request generation must advance, including equal-byte drafts.');
-        const nextBytes=Buffer.byteLength(document.content)+[...this.overlays.values()].filter(o=>o!==previous).reduce((n,o)=>n+Buffer.byteLength(o.document.content),0);
-        if((!previous && this.overlays.size>=1000) || nextBytes>32*1024*1024)denied('Complete overlay budget exceeded; no partial project.');
-        diskCapture.assertCurrent();this.overlays.set(stamp.path,{peerId,messageId:message.messageId,document:copy(document)});
+        this.admitDocument(peerId,message,diskCapture,previous);
       }
       this.seen.set(key,digest);this.invalidate();
     });
+  }
+  private admitDocument(peerId:string, message:Extract<LanguageClientMessage,{type:'LANGUAGE_OPEN'|'LANGUAGE_CHANGE'}>,
+      diskCapture:LanguageSourceCapture, previous:Overlay|undefined):void {
+    const {payload:document}=message, {stamp}=document;
+    codec.assertRelativePath(stamp.path);
+    const disk=this.options.core.workspace._fresh(stamp.path,stamp.baseDocumentVersion).document;
+    if(!disk || stamp.documentVersion!==null && (stamp.documentVersion!==disk.version || document.content!==disk.content) ||
+      codec.normalizeContent(document.content)!==document.content || codec.contentSha256(document.content)!==stamp.contentSha256)
+      denied('Document is not an exact normalized current model/base.');
+    if(message.type==='LANGUAGE_CHANGE' && (!previous || previous.document.stamp.modelLifetime!==stamp.modelLifetime))
+      denied('Change requires the original admitted model lifetime.');
+    if(previous && previous.document.stamp.modelLifetime===stamp.modelLifetime &&
+      (stamp.localModelVersion<=previous.document.stamp.localModelVersion || stamp.requestGeneration<=previous.document.stamp.requestGeneration))
+      denied('Language model/request generation must advance, including equal-byte drafts.');
+    const nextBytes=Buffer.byteLength(document.content)+[...this.overlays.values()].filter(o=>o!==previous).reduce((n,o)=>n+Buffer.byteLength(o.document.content),0);
+    if((!previous && this.overlays.size>=1000) || nextBytes>32*1024*1024)denied('Complete overlay budget exceeded; no partial project.');
+    diskCapture.assertCurrent();this.overlays.set(stamp.path,{peerId,messageId:message.messageId,document:copy(document)});
   }
   /** Full snapshot must still be current AFTER acquiring the SAME actual source FIFO. */
   async withSourceLease(scope:Readonly<LanguageProjectScope>,snapshot:RegistrySnapshot,
@@ -163,12 +169,17 @@ export class RuntimeLanguageSource implements RegistryAuthority {
     try {this.guard();const result=this.commits.get(receiptId);return result && same(result.request,request)?copy(result):null;}
     catch{return null;}
   }
+  private canAssociateSave(overlay:Overlay|undefined,request:LanguageSaveInput,document:Document,receipt:string):overlay is Overlay {
+    return !!overlay && overlay.peerId===request.peerId && overlay.messageId===request.languageDocumentMessageId &&
+      overlay.document.stamp.baseDocumentVersion===request.baseVersion && overlay.document.content===document.content &&
+      !this.commits.has(receipt) && this.commits.size<8192;
+  }
   /** Real gate transaction, private original result reader and authentic original envelope callback.
    * No latest-equal-byte provenance lookup; the retained documentMessageId is required before commit.
    * Preparation failure withholds association only, never rolls back a successful ordinary save. */
   writeWithAck(input:MutationAuth & {path:string;baseVersion:number;content:string},
       correlation:{peerId:string;transactionMessageId:string;languageDocumentMessageId:string|null;receiptId:string},
-      binding:ReturnType<typeof createRuntimeLanguageBinding>,assertPeerCurrent:()=>void,publish:(document:Readonly<Document>)=>void,captureCommit?:(document:Readonly<Document>)=>void):Promise<Document> {
+      binding:SaveBinding,assertPeerCurrent:()=>void,publish:(document:Readonly<Document>)=>void,captureCommit?:(document:Readonly<Document>)=>void):Promise<Document> {
     const accepted=copy(input),ids=copy(correlation);
     const request:LanguageSaveInput={peerId:ids.peerId,transactionMessageId:ids.transactionMessageId,
       languageDocumentMessageId:ids.languageDocumentMessageId ?? '',path:accepted.path,baseVersion:accepted.baseVersion,
@@ -184,8 +195,7 @@ export class RuntimeLanguageSource implements RegistryAuthority {
       // Only this exact original admitted model may advance ACK presentation versions. No new draft,
       // scope or dependency identity is inferred from its content being equal to a later model.
       let pending=capture.pending;
-      try {if(capture.pending && capture.before && overlay && overlay.peerId===ids.peerId && overlay.messageId===ids.languageDocumentMessageId &&
-          overlay.document.stamp.baseDocumentVersion===accepted.baseVersion && overlay.document.content===document.content && this.commits.size<8192) {
+      try {if(capture.pending && capture.before && this.canAssociateSave(overlay,request,document,ids.receiptId)) {
         this.overlays.set(accepted.path,{...overlay,document:copy({...overlay.document,stamp:{...overlay.document.stamp,
           baseDocumentVersion:document.version,documentVersion:document.version}})});
         this.invalidate();
