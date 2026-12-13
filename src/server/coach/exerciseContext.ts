@@ -134,14 +134,28 @@ function numberedLines(content: string, anchor: number) {
 function selectDocuments(context: Readonly<CoachContext>, observed: Map<string, Document>, active: Document | undefined,
   needsTest: boolean, requestText: string) {
   const task = observed.get(context.taskFilePath ?? '');
-  const test = needsTest ? context.documents.find(document => document !== active &&
-    /(?:^|\/)(?:tests?|__tests__)\/|(?:test|spec)\.[^.]+$|Test\.java$/i.test(document.path)) : undefined;
   const targets = new Map<string, Document>();
   if (task) targets.set(task.path, excerpt(task, 6000));
-  if (test) targets.set(test.path, excerpt(test, 3000));
+  if (needsTest) {
+    const tests = context.documents.filter(document =>
+      /(?:^|\/)(?:tests?|__tests__)\/|(?:test|spec)\.[^.]+$|Test\.java$/i.test(document.path));
+    const test = testFromLastRun(tests, context.lastRun) ?? tests.find(document => document !== active);
+    if (test && test !== active) targets.set(test.path, excerpt(test, 3000));
+  }
   if (active) targets.set(active.path, active);
   addNamedDocuments(targets, observed, context.omittedPaths, requestText);
   return targets;
+}
+
+function testFromLastRun(documents: Document[], run: CoachContext['lastRun']) {
+  if (run?.testOutcome !== 'FAILED' || !run.outputTail) return;
+  // Surefire lists failing methods as Class.method:line or package.Class.method:line.
+  const failures = run.outputTail.matchAll(/^\[ERROR\][ \t]+([\p{L}\p{N}_$.]+)\.[\p{L}\p{N}_$]+(?=[: \t(]|$)/gmu);
+  for (const [, testClass] of failures) {
+    const testPath = testClass.replaceAll('.', '/') + '.java';
+    const matches = documents.filter(document => document.path === testPath || document.path.endsWith('/' + testPath));
+    if (matches.length === 1) return matches[0];
+  }
 }
 
 function addNamedDocuments(targets: Map<string, Document>, observed: Map<string, Document>, omittedPaths: string[],

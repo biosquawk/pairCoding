@@ -146,6 +146,27 @@ test('a chat question can name a different source file without sharing unrelated
   assert.ok(!exerciseTurn({ ...pinned, documents: [...context.documents, tooLarge] }).state.sent.has(implementation.path));
 });
 
+test('a failed Maven run sends the test named by Surefire before unrelated tests', () => {
+  const first = { path: 'src/test/java/demo/AFirstTest.java', version: 1, content: 'class AFirstTest {}' };
+  const other = { path: 'src/test/java/other/ArrayProcessorTest.java', version: 1, content: 'package other; class ArrayProcessorTest {}' };
+  const failing = { path: 'src/test/java/demo/ArrayProcessorTest.java', version: 1, content: 'package demo; class ArrayProcessorTest {}' };
+  const run = { ...failed, outputTail: '[ERROR]   demo.ArrayProcessorTest.qaOneBasedRemoval:21 expected: <[-1, -2]> but was: <[-1, -3]>' };
+  const task = { ...context, lastRun: run, documents: [...context.documents, first, other, failing] };
+  const selected = exerciseTurn(task);
+  assert.equal(selected.state.sent.get(failing.path)?.content, failing.content);
+  assert.equal(selected.state.sent.has(first.path), false);
+  assert.equal(selected.state.sent.has(other.path), false);
+
+  const shortName = exerciseTurn({ ...task, documents: task.documents.filter(document => document !== other),
+    lastRun: { ...run, outputTail: run.outputTail.replace('demo.', '') } });
+  assert.equal(shortName.state.sent.get(failing.path)?.content, failing.content);
+
+  const alreadyOpen = exerciseTurn({ ...task, activeFilePath: failing.path });
+  assert.equal(alreadyOpen.state.sent.get(failing.path)?.content, failing.content);
+  assert.equal(alreadyOpen.state.sent.has(first.path), false);
+  assert.equal(alreadyOpen.state.sent.has('tests/test_main.py'), false);
+});
+
 test('distinct chat questions reuse identical numbered source only for the same file', () => {
   const path = 'main.py';
   const content = 'current_value = 1\n'.repeat(1600);
