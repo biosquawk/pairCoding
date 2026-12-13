@@ -20,7 +20,7 @@ import type { SprintAction } from '../shared/sprint';
 import type { EditorLanguageBinding } from './monacoLspBridge';
 import type { EditorViewObservationP2 } from './editorViewP2';
 import { simulator } from './simulator';
-import { LiveBackend, type LiveOptions } from './LiveBackend';
+import { LiveBackend, normalizeLiveBaseUrl, type LiveOptions } from './LiveBackend';
 import type { ClientState, TransportMode, UpdatedFile } from './liveTypes';
 import type { EditHistoryAction } from '../shared/editHistory';
 
@@ -34,9 +34,46 @@ const mockTotals = () => ({ ...emptyTokenTotals(), reasoningTokens: 0, missingCa
 export type StateListener = (state: ClientState) => void;
 export type CoachStepListener = (step: CoachEditStep) => void;
 
+function takeBrowserToken(browser?: Window): string | null {
+  if (!browser?.location.hash) return null;
+  const { hash, pathname, search } = browser.location;
+  const token = new URLSearchParams(hash.slice(1)).get('token');
+  if (token) browser.history.replaceState(null, '', pathname + search);
+  return token || null;
+}
+
+function localLiveOrigin(location?: Location): string | undefined {
+  if (!location || location.protocol !== 'http:' || location.port === '3000') return;
+  if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') return location.origin;
+}
+
+function browserDraftStorage(browser?: Window): LiveOptions['storage'] {
+  try { return browser?.localStorage; }
+  catch { return undefined; } // LiveBackend reports unavailable draft storage.
+}
+
+function browserClientIdentity(browser: Window | undefined, options: LiveOptions, baseUrl?: string) {
+  let { clientId, maintenanceIdentityError } = options;
+  if (!clientId && browser) {
+    try {
+      // Session storage is scoped to the tab. Never adopt another tab's maintenance identity.
+      const key = `paircoach:client:v3:${normalizeLiveBaseUrl(baseUrl)}`;
+      const storage = browser.sessionStorage;
+      const saved = storage.getItem(key) ?? storage.getItem(key + '/');
+      if (saved !== null && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(saved)) throw Error('Niepoprawna tożsamość karty.');
+      clientId = saved ?? globalThis.crypto.randomUUID();
+      storage.setItem(key, clientId);
+      if (storage.getItem(key) !== clientId) throw Error('Nie potwierdzono tożsamości karty.');
+    } catch {
+      maintenanceIdentityError = 'Nie można zachować własnej tożsamości karty. Przygotowanie zablokowane; ręczna edycja pozostaje dostępna.';
+    }
+  }
+  return { clientId, maintenanceIdentityError };
+}
+
 export class PairCoachClient {
   private static instance: PairCoachClient;
-  private authToken: string | null = null;
+  private readonly authToken: string | null;
 
   private live: LiveBackend;
   private mockCoachModelTier: CoachModelTier = 'auto';
@@ -46,38 +83,15 @@ export class PairCoachClient {
   public readonly transportMode: TransportMode;
 
   public constructor(options: LiveOptions & { mode?: TransportMode } = {}) {
-    this.transportMode = options.mode ?? (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mock') === '1' ? 'MOCK_SIMULATOR' : 'LIVE_BACKEND');
-    // Contract 3.0.0: Read and clean token from window.location.hash (#token=...)
-    if (typeof window !== 'undefined' && window.location.hash) {
-      const hash = window.location.hash.substring(1);
-      const params = new URLSearchParams(hash);
-      const token = params.get('token');
-      if (token) {
-        this.authToken = token;
-        // Clean URL hash without reloading
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      }
-    }
-    let storage = options.storage;
-    if (!storage && typeof window !== 'undefined') {
-      try { storage = window.localStorage; } catch { /* Reported below, editor must remain usable. */ }
-    }
-    const localOrigin = typeof window !== 'undefined' && ['127.0.0.1', 'localhost'].includes(window.location.hostname)
-      && window.location.protocol === 'http:' && window.location.port !== '3000' ? window.location.origin : undefined;
-    // A reload may resume ONLY this tab's identity; never select another tab's
-    // clientId from the global maintenance record. Authentication/HELLO remain real.
-    let clientId=options.clientId,maintenanceIdentityError=options.maintenanceIdentityError;
-    if(!clientId&&typeof window!=='undefined') {
-      try {
-        const key=`paircoach:client:v3:${options.baseUrl??localOrigin??'http://127.0.0.1:8080'}`;
-        const saved=window.sessionStorage.getItem(key);
-        if(saved!==null&&!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(saved))throw Error('Niepoprawna tożsamość karty. Zachowaj jej magazyn.');
-        clientId=saved??globalThis.crypto.randomUUID();window.sessionStorage.setItem(key,clientId);
-        if(window.sessionStorage.getItem(key)!==clientId)throw Error('Nie potwierdzono tożsamości karty.');
-      } catch {maintenanceIdentityError='Nie można zachować własnej tożsamości karty. Przygotowanie zablokowane; ręczna edycja pozostaje dostępna.';}
-    }
-    this.live = new LiveBackend({ ...options, baseUrl: options.baseUrl ?? localOrigin, storage,clientId,maintenanceIdentityError, token: options.token ?? this.authToken });
-    if (this.transportMode === 'LIVE_BACKEND' && typeof window !== 'undefined') queueMicrotask(() => void this.live.connect());
+    const browser = typeof window === 'undefined' ? undefined : window;
+    this.transportMode = options.mode ?? (new URLSearchParams(browser?.location.search).get('mock') === '1' ? 'MOCK_SIMULATOR' : 'LIVE_BACKEND');
+    this.authToken = takeBrowserToken(browser);
+    const baseUrl = options.baseUrl ?? localLiveOrigin(browser?.location);
+    this.live = new LiveBackend({
+      ...options, baseUrl, storage: options.storage ?? browserDraftStorage(browser),
+      ...browserClientIdentity(browser, options, baseUrl), token: options.token ?? this.authToken,
+    });
+    if (this.transportMode === 'LIVE_BACKEND' && browser) queueMicrotask(() => void this.live.connect());
   }
 
   public static getInstance(): PairCoachClient {

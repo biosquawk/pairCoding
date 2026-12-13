@@ -78,6 +78,11 @@ export interface LiveOptions {
   /** Private caller seam: a browser tab must retain its OWN client identity, not adopt another tab from localStorage. */
   maintenanceIdentityError?: string;
 }
+
+export function normalizeLiveBaseUrl(baseUrl?: string): string {
+  return (baseUrl ?? 'http://127.0.0.1:8080').replace(/\/$/, '');
+}
+
 type Draft = { content: string; baseVersion: number };
 type SaveScope = { projectId: string; sessionId: string; generation: number; controlEpoch: number };
 type ProjectCommand = 'create' | 'open' | 'close';
@@ -419,7 +424,7 @@ export class LiveBackend {
     else if('execution' in this.project.capabilities && validateExecutionView(this.project.capabilities.execution))this.wiring.runtime.applyExecution(this.project.capabilities.execution);
   }
   constructor(options: LiveOptions = {}) {
-    this.baseUrl = (options.baseUrl ?? 'http://127.0.0.1:8080').replace(/\/$/, '');
+    this.baseUrl = normalizeLiveBaseUrl(options.baseUrl);
     this.token = options.token ?? null;
     this.bootstrapsLocalAuth = !this.token;
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);

@@ -27,3 +27,55 @@ test('tab identity storage refusal never borrows localStorage clientId or permit
     assert.match((client as any).live.servicePreparation.snapshot().message,/tożsamości karty/);assert.equal((client as any).live.servicePreparation.snapshot().canPrepare,false);client.close();
   } finally {(globalThis as any).window=original;}
 });
+
+test('a tab retains its identity when the same backend URL is given with a trailing slash',()=>{
+  const original=Object.getOwnPropertyDescriptor(globalThis,'window');
+  const origin='http://127.0.0.1:18132';
+  const clients:PairCoachClient[]=[];
+  const sessionStorage=new MemoryStorage();
+  Object.defineProperty(globalThis,'window',{configurable:true,value:{
+    location:new URL(origin),localStorage:new MemoryStorage(),sessionStorage,
+  }});
+  try {
+    const create=(baseUrl?:string)=>{
+      const client=new PairCoachClient({mode:'MOCK_SIMULATOR',baseUrl});
+      clients.push(client);
+      return (client as any).live.clientId;
+    };
+    const identity=create();
+    assert.equal(create(origin+'/'),identity);
+    assert.equal(create(origin),identity);
+    const otherOrigin='http://127.0.0.1:18133';
+    const oldKey=`paircoach:client:v3:${otherOrigin}`;
+    sessionStorage.setItem(oldKey+'/','legacy-identity');
+    assert.equal(create(otherOrigin),'legacy-identity');
+    assert.equal(sessionStorage.getItem(oldKey),'legacy-identity');
+    assert.notEqual(create(otherOrigin+'/'),identity);
+  } finally {
+    for (const client of clients) client.close();
+    if (original) Object.defineProperty(globalThis,'window',original);
+    else Reflect.deleteProperty(globalThis,'window');
+  }
+});
+
+test('a browser launch consumes its fragment token and preserves the path and query',()=>{
+  const original=Object.getOwnPropertyDescriptor(globalThis,'window');
+  const replacements:string[]=[];
+  Object.defineProperty(globalThis,'window',{configurable:true,value:{
+    location:new URL('http://127.0.0.1:18132/ide?mock=1#token=fixture-token'),
+    sessionStorage:new MemoryStorage(),
+    history:{replaceState:(_state:unknown,_title:string,address:string)=>replacements.push(address)},
+    get localStorage() { throw Error('Fixture refuses persistent storage'); },
+  }});
+  let client:PairCoachClient|undefined;
+  try {
+    client=new PairCoachClient();
+    assert.equal(client.transportMode,'MOCK_SIMULATOR');
+    assert.equal(client.getAuthToken(),'fixture-token');
+    assert.deepEqual(replacements,['/ide?mock=1']);
+  } finally {
+    client?.close();
+    if (original) Object.defineProperty(globalThis,'window',original);
+    else Reflect.deleteProperty(globalThis,'window');
+  }
+});
