@@ -149,6 +149,10 @@ export class CoachAdapter {
     return !!pending && (!!pending.editorRequest || pending.reason === 'CHAT' && pending.message?.author === 'STUDENT');
   }
 
+  private hasExplicitWork(): boolean {
+    return !!this.editorRequest || this.isExplicit(this.activeRequest) || this.isExplicit(this.pending);
+  }
+
   private nextRequest(): Pending | null {
     if (this.pending?.reason === 'CHAT') return this.pending;
     // A background trigger cannot displace a committed question during debounce.
@@ -173,7 +177,7 @@ export class CoachAdapter {
     const request = this.updateEditorRequestFromSave(document, previousContent);
     if (request === 'CONTEXT_LIMIT') return;
     if (session.state.cooldownAfterVeto || !this.editorRequest && (session.state.aiStatus === 'FAILED' || this.activeRequest?.editorRequest)) return;
-    if (!this.explicitOnly && !this.editorRequest && !this.isExplicit(this.activeRequest) && !this.isExplicit(this.pending) &&
+    if (!this.explicitOnly && !this.hasExplicitWork() &&
         session.state.lifecycle === 'READY' && session.state.aiStatus === 'READY') {
       session.start(session.state.timer.limitMs, session.state.timer.pauseOnHidden);
     }
@@ -749,28 +753,32 @@ export class CoachAdapter {
           context.view?.cursor?.line ?? 1);
         return this.replyToChat(decision.text, pending);
       case 'HINT': return this.applyHintDecision(decision, context, pending, generation, signal);
-      case 'PROPOSE':
-        if (decision.proposalKind === 'GENERATE_TESTS' || !context.allowedProposalKinds?.some(kind => kind === decision.proposalKind))
-          throw new CoachResponseRejected('CAPABILITY');
-        if (decision.paths.some(path => !isContextPathAllowed(path))) throw new Error('PROPOSAL_PATH_DENIED');
-        this.options.onProposal({ ...decision, questionText: redactSecrets(decision.questionText, this.sensitive) });
-        await this.remember(decision.kind, null, generation, signal);
-        return;
-      case 'MUTE': {
-        const message = pending.message;
-        // File text/provider cannot authorize mute. Only the current explicit chat request.
-        if (pending.reason !== 'CHAT' || message?.author !== 'STUDENT' || context.trigger?.reason !== 'CHAT' ||
-          message.messageId !== decision.sourceUserMessageId || context.trigger.messageId !== message.messageId ||
-          !hasDirectMuteRequest(message.text)) throw new CoachResponseRejected('MUTE');
-        this.options.session.mute(decision.durationSeconds);
-        return;
-      }
+      case 'PROPOSE': return this.applyProposalDecision(decision, context, generation, signal);
+      case 'MUTE': return this.applyMuteDecision(decision, context, pending);
       case 'EDIT':
         await this.executePlan(decision, context, generation, signal, undefined, pending.reason === 'CHAT' ? rejected => {
           if (this.canDeliverChat(context, generation, signal)) this.offerStaleEditorPlan(decision, pending, context, rejected);
         } : undefined);
         return;
     }
+  }
+
+  private async applyProposalDecision(decision: Extract<CoachDecision, { kind: 'PROPOSE' }>, context: CoachContext,
+      generation: number, signal: AbortSignal): Promise<void> {
+    if (decision.proposalKind === 'GENERATE_TESTS' || !context.allowedProposalKinds?.includes(decision.proposalKind))
+      throw new CoachResponseRejected('CAPABILITY');
+    if (decision.paths.some(path => !isContextPathAllowed(path))) throw new Error('PROPOSAL_PATH_DENIED');
+    this.options.onProposal({ ...decision, questionText: redactSecrets(decision.questionText, this.sensitive) });
+    await this.remember(decision.kind, null, generation, signal);
+  }
+
+  private applyMuteDecision(decision: Extract<CoachDecision, { kind: 'MUTE' }>, context: CoachContext, pending: Pending): void {
+    const message = pending.message;
+    // Only the current explicit chat request can authorize muting.
+    if (pending.reason !== 'CHAT' || message?.author !== 'STUDENT' || context.trigger?.reason !== 'CHAT' ||
+        message.messageId !== decision.sourceUserMessageId || context.trigger.messageId !== message.messageId ||
+        !hasDirectMuteRequest(message.text)) throw new CoachResponseRejected('MUTE');
+    this.options.session.mute(decision.durationSeconds);
   }
 
   private replyToChat(text: string, pending: Pending): void {
@@ -1108,11 +1116,14 @@ export class CoachAdapter {
     else if (reason === 'EXTERNAL') this.onExternal();
     else this.abort();
   };
+  private hasPendingOrActiveWork(): boolean {
+    return !!(this.activeRequest || this.pending || this.editTimer || this.owned || this.readyWaiter);
+  }
+
   presenceChanged(): void {
     const { presence, timer } = this.options.session.getSession();
     if (presence === 'BLURRED' && (this.readyWaiter?.editMode === 'editor' || this.owned?.explicitEditor)) return;
-    if (presence !== 'HIDDEN' && !this.owned && !this.readyWaiter &&
-        (this.isExplicit(this.activeRequest) || this.isExplicit(this.pending) || this.editorRequest)) {
+    if (presence !== 'HIDDEN' && !this.owned && !this.readyWaiter && this.hasExplicitWork()) {
       if (presence === 'BLURRED' && this.chatAnalysis) this.chatAnalysis.lostFocus = true;
       return;
     }
@@ -1123,7 +1134,7 @@ export class CoachAdapter {
     }
     if (presence === 'HIDDEN' && !this.explicitOnly && !this.editorRequest)
       this.editorRequest = this.activeRequest?.editorRequest;
-    if (this.activeRequest || this.pending || this.editTimer || this.owned || this.readyWaiter) this.refreshAnalysis();
+    if (this.hasPendingOrActiveWork()) this.refreshAnalysis();
   }
   private readonly onState = () => {
     if (this.closed) return;
@@ -1157,35 +1168,33 @@ export class CoachAdapter {
   };
   private readonly onChanged = (event: { path: string; actor: string }) => {
     if (this.pointer?.path === event.path) this.clearPointer();
-    if (event.actor === 'SETTINGS') {
+    const { actor, path } = event;
+    if (actor === 'COACH') return;
+    if (actor === 'SETTINGS') {
       // Consent/policy changes revoke deferred work, never become an edit.
       this.abort();
       this.refreshAvailability();
       return;
     }
-    if (event.actor === 'EXTERNAL' && this.keepExternalAnalysis()) return;
-    // CODE_CHANGED classifies the saved text after this event. Keep the request
-    // available to rebind it to the new version or drop it if removed.
-    if (event.actor === 'STUDENT' && this.readyWaiter?.editMode) return;
-    if (event.actor === 'STUDENT' && !this.owned && !this.readyWaiter &&
-        (this.activeRequest?.editorRequest || this.editorRequest)) return;
-    if (this.explicitOnly) {
-      if (event.actor === 'STUDENT' && (this.chatAnalysis || this.pending?.reason === 'CHAT')) {
+    if (actor === 'EXTERNAL' && this.keepExternalAnalysis()) return;
+    if (actor === 'STUDENT') {
+      // CODE_CHANGED rebinds the request to the saved version or drops a removed comment.
+      if (this.readyWaiter?.editMode || !this.owned && !this.readyWaiter &&
+          (this.activeRequest?.editorRequest || this.editorRequest)) return;
+      if (this.explicitOnly && (this.chatAnalysis || this.pending?.reason === 'CHAT')) {
         this.clearDeferredEditorRequest();
         return;
       }
-      if (event.actor !== 'COACH' && (this.activeRequest || this.pending || this.editTimer || this.owned || this.readyWaiter))
-        this.abort();
+    }
+    if (this.explicitOnly) {
+      if (this.hasPendingOrActiveWork()) this.abort();
       return;
     }
-    if (event.actor !== 'COACH') {
-      // Only an explicit CHAT carries authorization that must be retried against
-      // the new workspace. Passive EDIT work remains alive across student writes.
-      if (this.pending?.reason === 'CHAT' || this.activeRequest?.reason === 'CHAT' ||
-          this.pending?.editorRequest?.path === event.path)
-        this.refreshAnalysis();
-      this.trigger('EDIT');
-    }
+    // Only an explicit CHAT carries authorization that must be retried against
+    // the new workspace. Passive EDIT work remains alive across student writes.
+    if (this.pending?.reason === 'CHAT' || this.activeRequest?.reason === 'CHAT' ||
+        this.pending?.editorRequest?.path === path) this.refreshAnalysis();
+    this.trigger('EDIT');
   };
 
   private refreshAnalysis(): void {
