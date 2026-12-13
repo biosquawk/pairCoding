@@ -212,6 +212,22 @@ test('a resumed Codex call with a new usage receipt and no stdout is never resen
   assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
 });
 
+test('a silent failure of a resumed CLI cannot authorize another model request', async t => {
+  const f = await fake(t, `
+    const resume=argv.indexOf('resume');
+    fs.appendFileSync(record+'.attempts',resume<0?'fresh\\n':'resume\\n');
+    if(resume>=0){process.exitCode=1;return;}
+    ${success}
+  `);
+  const signal = new AbortController().signal;
+  await f.provider.decide(context, signal);
+  await assert.rejects(f.provider.decide(context, signal), {message:'COACH_CODEX_INCOMPLETE'});
+  assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\n');
+
+  await f.provider.decide(context, signal);
+  assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
+});
+
 test('a saved exercise resumes without resending project memory, numbered source or backup choices', async t => {
   const f = await fake(t, `
     ${nativeUsageFixture}

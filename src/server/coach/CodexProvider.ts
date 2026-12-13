@@ -92,6 +92,9 @@ type ExerciseThread = {
 };
 const exerciseInputBudget = 28_000;
 const exerciseResumeIdleMs = 10 * 60_000;
+const resettableResumeFailures = new Set<CoachFailureCode>([
+  'COACH_CODEX_TOOL_EVENT', 'COACH_CODEX_UNEXPECTED_EVENT', 'COACH_CODEX_INCOMPLETE',
+]);
 
 function canResume(thread: ExerciseThread): boolean {
   const idleMs = thread.lastUsedAtMs === undefined ? Infinity : Date.now() - thread.lastUsedAtMs;
@@ -248,7 +251,7 @@ export class CodexCoachProvider implements CoachProvider {
       (context.allowedProposalKinds?.length ? COMPACT_SNAPSHOT_INSTRUCTION : '');
     this.exerciseBusy = true;
     try {
-      let retriedAuth = false, retriedResume = false;
+      let retriedAuth = false;
       for (;;) {
         const resuming = !!thread.id;
         const turn = exerciseTurn(turnContext, thread.context);
@@ -278,15 +281,13 @@ export class CodexCoachProvider implements CoachProvider {
             retriedAuth = true;
             continue;
           }
-          if (!retriedResume && thread.id &&
-              ['COACH_CODEX_TOOL_EVENT', 'COACH_CODEX_UNEXPECTED_EVENT', 'COACH_CODEX_INCOMPLETE'].includes(error.diagnostic.code)) {
-            this.resetExerciseThread();
-            retriedResume = true;
-            generation = this.exerciseGeneration;
-            thread = { model: route.model, turns: 0, inputTokens: 0 };
-            continue;
-          }
-          throw error;
+          const code = error.diagnostic.code;
+          if (!thread.id || !resettableResumeFailures.has(code)) throw error;
+          this.resetExerciseThread();
+          // A silent process failure cannot establish whether the provider used tokens.
+          if (code === 'COACH_CODEX_INCOMPLETE') throw error;
+          generation = this.exerciseGeneration;
+          thread = { model: route.model, turns: 0, inputTokens: 0 };
         }
       }
     } finally { this.exerciseBusy = false; }
