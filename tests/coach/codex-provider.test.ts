@@ -763,6 +763,36 @@ for (const providerResult of ['valid reply', 'auth failure'] as const) {
   });
 }
 
+for (const providerResult of ['valid reply', 'auth failure'] as const) {
+  test(`a credential cleanup failure preserves the correct result after a ${providerResult}`, async t => {
+    const failure = providerResult === 'auth failure';
+    const f = await fake(t, `
+      fs.truncateSync(require('node:path').join(process.env.CODEX_HOME,'auth.json'), 1048577);
+      ${failure ? "emit({type:'error',message:'Unauthorized status:401'});" : success}
+    `);
+    const account = path.join(f.base, 'synthetic-account');
+    await fs.mkdir(account);
+    const credentials = '{"fixture":"original"}';
+    const auth = path.join(account, 'auth.json');
+    await fs.writeFile(auth, credentials, { mode: 0o600 });
+    const previous = {CODEX_HOME:process.env.CODEX_HOME,PAIRCOACH_CODEX_STATE:process.env.PAIRCOACH_CODEX_STATE};
+    process.env.CODEX_HOME = account;
+    process.env.PAIRCOACH_CODEX_STATE = path.join(f.base, 'managed');
+    t.after(() => {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    await assert.rejects(f.provider.decide(context, new AbortController().signal), error =>
+      error instanceof CodexFailure && error.diagnostic.code === (failure ? 'COACH_CODEX_AUTH_REQUIRED' : 'COACH_CODEX_CLEANUP_FAILED') &&
+      error.requestStarted === !failure);
+    assert.equal(await fs.readFile(auth, 'utf8'), credentials);
+    await assert.rejects(fs.stat(scratchOf(await f.read())), {code:'ENOENT'});
+  });
+}
+
 test('chat and editor share a managed Codex home and thread across tab switches, then rotate',async t=>{
   const f=await fake(t,[
     nativeUsageFixture,

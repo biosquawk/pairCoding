@@ -518,16 +518,17 @@ export class CodexCoachProvider implements CoachProvider {
     } finally {
       // Normal completion waits for close; failure waits for the bounded own-tree kill
       // attempt and detaches retained pipes. This is not Windows Job Object containment.
+      let cleanupCode: CoachFailureCode | undefined;
+      try { await credentialHome?.close(); }
+      catch { cleanupCode = 'COACH_CODEX_CLEANUP_FAILED'; }
+      try { await fs.rm(scratch, { recursive: true, force: true }); }
+      catch { cleanupCode = 'COACH_CODEX_CLEANUP_FAILED'; }
+      try { if (entered) native?.leave?.(); }
+      catch { cleanupCode = 'COACH_CODEX_CLEANUP_FAILED'; }
       try {
-        try { audit?.close(exitCode, processStarted === undefined ? null : Math.round(performance.now() - processStarted), auditCode); }
-        catch {
-          // A failed journal status write must preserve an earlier provider error.
-          if (auditCode === undefined) throw new CodexFailure('COACH_CODEX_AUDIT_FAILED', exitCode, false, requestStarted);
-        }
-        finally { await credentialHome?.close(); }
-      } finally {
-        try {await fs.rm(scratch,{recursive:true,force:true});} finally {if(entered)native?.leave?.();}
-      }
+        audit?.close(exitCode, processStarted === undefined ? null : Math.round(performance.now() - processStarted), auditCode ?? cleanupCode);
+      } catch { cleanupCode ??= 'COACH_CODEX_AUDIT_FAILED'; }
+      if (!auditCode && cleanupCode) throw new CodexFailure(cleanupCode, exitCode, false, requestStarted);
     }
   }
 }

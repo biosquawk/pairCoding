@@ -26,6 +26,7 @@ const diagnosticHints: Partial<Record<NonNullable<Session['coachFailure']>['code
   COACH_CODEX_AUTH_REQUIRED: 'Zaloguj ponownie Codex CLI na serwerze poleceniem codex login i powtórz prośbę.',
   COACH_CODEX_MODEL_UNAVAILABLE: 'Sprawdź identyfikator modelu w paircoach.config.json albo wybierz inny model trenera.',
   COACH_CODEX_START_FAILED: 'Sprawdź instalację Codex CLI i ścieżkę PAIRCOACH_CODEX_EXE na serwerze.',
+  COACH_CODEX_CLEANUP_FAILED: 'Nie udało się zamknąć katalogu roboczego Codexa. Poproś operatora o sprawdzenie plików stanu i miejsca na dysku.',
 };
 
 export function coachFailureDetails(reason?: AiStatusReason, diagnostic?: Session['coachFailure'], locale?: 'pl' | 'en'): string {

@@ -11,6 +11,7 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "Zaloguj ponownie Codex CLI na serwerze poleceniem codex login i powtórz prośbę.": "Sign in again on the server with codex login and retry the request.",
   "Sprawdź identyfikator modelu w paircoach.config.json albo wybierz inny model trenera.": "Check the model ID in paircoach.config.json or select another coach model.",
   "Sprawdź instalację Codex CLI i ścieżkę PAIRCOACH_CODEX_EXE na serwerze.": "Check the Codex CLI installation and the PAIRCOACH_CODEX_EXE path on the server.",
+  "Nie udało się zamknąć katalogu roboczego Codexa. Poproś operatora o sprawdzenie plików stanu i miejsca na dysku.": "Codex could not finish cleaning up its working state. Ask the operator to check the state files and available disk space.",
   "Kod wyjścia {0}": "Exit status {0}",
   "Model trenera": "Coach model",
   "Pełna odpowiedź w czacie.": "Full answer in Chat.",

@@ -111,6 +111,8 @@ test('provider diagnostics choose safe recovery copy in the requested language',
   assert.match(coachFailureDetails(undefined, { code: 'COACH_CODEX_MODEL_UNAVAILABLE' }, 'en'), /paircoach\.config\.json/);
   assert.match(coachFailureDetails(undefined, { code: 'COACH_CODEX_START_FAILED', exitCode: 0 }, 'en'),
     /COACH_CODEX_START_FAILED · Exit status 0\n.*PAIRCOACH_CODEX_EXE/);
+  assert.match(coachFailureDetails(undefined, { code: 'COACH_CODEX_CLEANUP_FAILED' }, 'en'),
+    /COACH_CODEX_CLEANUP_FAILED\n.*state files and available disk space/);
   assert.match(coachFailureDetails('CONTEXT_UNAVAILABLE', { code: 'COACH_CONTEXT_UNAVAILABLE' }, 'pl'), /bieżącego kontekstu/);
 });
 
