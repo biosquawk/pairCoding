@@ -38,6 +38,12 @@ const copy = <T>(v: T): T => { const cloned = structuredClone(v); const freeze =
   if (x && typeof x === 'object') { Object.values(x).forEach(freeze); Object.freeze(x); }
 }; freeze(cloned); return cloned; };
 const sorted = <T extends { path: string }>(v: readonly T[]): T[] => [...v].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+function canStage(operation: RegistryCaptureOperationHint | undefined): operation is RegistryCaptureOperationHint {
+  if (!operation || Object.keys(operation).length !== 2) return false;
+  if (operation.kind === 'REFRESH') return operation.phase === 'completion';
+  return operation.kind === 'CREATE' && (operation.phase === 'completion' || operation.phase === 'diagnostics');
+}
+
 interface LaunchState {
   scope: Readonly<LanguageProjectScope>; snapshot: RegistrySnapshot; binding: ProductionLanguageBinding;
   config: Readonly<LanguageProviderConfiguration>; shadow: LanguageShadow; boot: LanguageBootPublication;
@@ -68,9 +74,7 @@ export class ProductionLanguageRegistryFactory implements RegistryFactory {
     operation?: RegistryCaptureOperationHint): Promise<void> {
     // Scheduling hint is NOT authority. REFRESH stages bytes ONLY, never an eager private tree.
     // Legacy three-argument/manual-held callers retain their original guarded synchronous behavior.
-    if (!operation || !['CREATE','REFRESH'].includes(operation.kind) || !['completion','diagnostics'].includes(operation.phase) ||
-      operation.kind === 'REFRESH' && operation.phase !== 'completion' ||
-      Object.keys(operation).length !== 2) { action(); return; }
+    if (!canStage(operation)) { action(); return; }
     const phase = operation.phase, kind = operation.kind;
     if (this.staged) throw new Error('Concurrent/reentrant staged capture');
     const capturedScope = copy(scope), capturedSnapshot = copy(snapshot), captured = this.capture(capturedScope, capturedSnapshot);
@@ -117,7 +121,7 @@ export class ProductionLanguageRegistryFactory implements RegistryFactory {
     const original = this.options.authority.capture(scope, snapshot), binding = copy(original);
     this.current(scope, snapshot, original); this.current(scope, snapshot, binding);
     if (!binding.source || binding.source.leaseId !== snapshot.revision || !binding.source.dependencies ||
-      !/^sha256:[a-f0-9]{64}$/.test(binding.imageId) || !Array.isArray(binding.prepared?.files) ||
+      typeof binding.imageId !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(binding.imageId) || !Array.isArray(binding.prepared?.files) ||
       !same(sorted(binding.source.dependencies.files), sorted(binding.prepared.files)) ||
       !same(sorted(binding.source.overlays.map(d => ({ path: d.stamp.path, stamp: d.stamp, content: d.content }))),
         sorted(snapshot.documents.map(d => ({ path: d.stamp.path, stamp: d.stamp, content: d.content })))))
@@ -178,16 +182,22 @@ export class ProductionLanguageRegistryFactory implements RegistryFactory {
     this.options.authority.assertCopyLease?.(capturedScope, capturedSnapshot, binding);
     return { session, generation }; // No process admission/command/await has occurred before this transfer.
   }
+  private acceptsTransition(state: LaunchState, proof: VerifiedLanguageAck, ledger: LanguageAckLedger, revision: string): boolean {
+    const transition = ledger.readVerifiedTransition(proof);
+    if (!transition || revision !== transition.afterProjectRevision) return false;
+    if (state.snapshot.revision === transition.beforeProjectRevision) return true;
+    // A repeated handoff is valid only for the exact presentation already joined here.
+    return state.ack?.ledger === ledger && state.snapshot.revision === revision &&
+      same(state.ack.proof.source, proof.source) && same(state.ack.proof.presentation, proof.presentation);
+  }
   /** Called only by the registry with its SAME private issuer, after authentic ACK publication.
    * Backend-only seam: passing a branded-looking value or merely equal bytes cannot advance a lease.
    */
   acknowledge(scope: Readonly<LanguageProjectScope>, snapshot: RegistrySnapshot, launch: RegistryLaunch,
     proof: VerifiedLanguageAck, ledger: LanguageAckLedger): void {
-    const state = this.states.get(launch.session), transition = ledger.readVerifiedTransition(proof);
-    if (this.ackLedger !== ledger || !state || !same(scope, state.scope) || !transition || snapshot.revision !== transition.afterProjectRevision ||
-      state.snapshot.revision !== transition.beforeProjectRevision && !(state.ack?.ledger === ledger &&
-        state.snapshot.revision === transition.afterProjectRevision && same(state.ack.proof.source, proof.source) &&
-        same(state.ack.proof.presentation, proof.presentation))) throw new Error('Unbound production ACK transition');
+    const state = this.states.get(launch.session);
+    if (this.ackLedger !== ledger || !state || !same(scope, state.scope) ||
+      !this.acceptsTransition(state, proof, ledger, snapshot.revision)) throw new Error('Unbound production ACK transition');
     const original = state.shadow.manifest.overlays.find(s => s.path === proof.previous.path);
     if (!original || !same(original, proof.previous)) throw new Error('ACK not in original factory shadow');
     const { binding, config, source } = this.capture(state.scope, copy(snapshot));
