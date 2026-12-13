@@ -93,7 +93,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     function publish(patch){state={...state,...patch};for(const listener of listeners)listener(state);}
     function confirm(project){publish({durableProject:project,locale:project.locale,activePath:project.workspace.activePath,workspaceVersion:0,coachSessionLifecycle:'READY',isOffline:false});}
     let finish=null, holdNext=false, rejectNext=false, closeCalls=0, holdClose=false, finishClose=null, folderUnavailable=false;
-    let releaseFolderRead;
+    let releaseFolderRead, releaseOldReport, reportListAttempts=0;
     globalThis.workspaceClient={transportMode:'LIVE_BACKEND',getState:()=>state,onStateChanged:cb=>{listeners.add(cb);return()=>listeners.delete(cb);},
       openDurableProject:async path=>{if(path.endsWith('/unavailable.paircoding.json'))return false;confirm(ordinary);return true;},
       listFolders:async path=>{
@@ -108,7 +108,17 @@ test('App restores ordinary and sprint views and does not persist stale metadata
         if(holdClose){holdClose=false;return new Promise(resolve=>{finishClose=resolve;});}
         publish({durableProject:null,workspaceVersion:0,coachSessionLifecycle:undefined,activePath:''});return true;
       },
-      sendWindowState:()=>{},getEditorLanguageBinding:()=>null,getReportHistoryScope:()=>null,
+      sendWindowState:()=>{},getEditorLanguageBinding:()=>null,
+      getReportHistoryScope:()=>state.isOffline?null:state.durableProject?.exercisePath??null,
+      listReports:async()=>{
+        if(++reportListAttempts===1)throw Error('Report list temporarily unavailable.');
+        return ['old-session','newer-session','unavailable-session'].map(sessionId=>({sessionId,reportId:sessionId,status:'READY',generatedAt:null}));
+      },
+      readReport:async sessionId=>{
+        if(sessionId==='old-session')await new Promise(resolve=>{releaseOldReport=resolve;});
+        if(sessionId==='unavailable-session')throw Error('Saved report unavailable.');
+        return {status:'READY',markdown:sessionId==='old-session'?'# Older report content':'# Newer report content'};
+      },
       readSprint:async()=>({pack,sprint:state.durableProject.sprint}),
       saveProjectWorkspace:metadata=>{writes.push({project:state.durableProject.id,exercise:state.durableProject.exercisePath,offline:state.isOffline,metadata});
         if(rejectNext){rejectNext=false;return Promise.resolve(false);}
@@ -121,6 +131,7 @@ test('App restores ordinary and sprint views and does not persist stale metadata
       start:()=>act(async()=>confirm(start)),next:()=>act(async()=>confirm(next)),
       setFolderUnavailable:value=>{folderUnavailable=value;},
       finishFolderRead:()=>act(async()=>{releaseFolderRead();}),
+      finishOldReport:()=>act(async()=>{releaseOldReport();}),
       hold:()=>{holdNext=true;},reject:()=>{rejectNext=true;},closeCalls:()=>closeCalls,release:()=>act(async()=>{finish(true);}),
       holdClose:()=>{holdClose=true;},releaseClose:()=>act(async()=>{finishClose(false);}),
       offline:()=>act(async()=>publish({isOffline:true,workspaceVersion:0,files:[]})),
@@ -222,6 +233,27 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await expect(page.locator('#sidebar-tab-chat')).toHaveAttribute('aria-selected','true');
   await expect.poll(() => run('document.documentElement.lang')).toBe('en');
   await expect.poll(async () => (await writes()).at(-1)?.metadata).toMatchObject({openTabs:[fileA],activePath:fileA,sidebarTab:'chat',bottomTab:'report'});
+  const history = page.getByRole('region', { name: 'Session reports', exact: true });
+  const refresh = history.getByRole('button', { name: 'Refresh list', exact: true });
+  const reports = history.getByRole('combobox', { name: 'Previous reports', exact: true });
+  await refresh.click();
+  await expect(history.getByRole('alert')).toContainText('Report list temporarily unavailable.');
+  await refresh.click();
+  await expect(history.getByRole('alert')).toHaveCount(0);
+  await expect(reports.locator('option')).toHaveCount(4);
+  await reports.selectOption('old-session');
+  await expect(history.getByRole('status')).toHaveText('Loading report…');
+  await reports.selectOption('newer-session');
+  await expect(history.getByRole('heading', { name: 'Newer report content', exact: true })).toBeVisible();
+  await run('workspaceFixture.finishOldReport()');
+  await expect(history.getByRole('heading', { name: 'Newer report content', exact: true })).toBeVisible();
+  await expect(history.getByRole('heading', { name: 'Older report content', exact: true })).toHaveCount(0);
+  await reports.selectOption('unavailable-session');
+  await expect(history.getByRole('alert')).toContainText('Saved report unavailable.');
+  await expect(history.getByRole('heading', { name: 'Newer report content', exact: true })).toHaveCount(0);
+  await reports.selectOption('');
+  await expect(history.getByRole('alert')).toHaveCount(0);
+  await expect(history.getByRole('heading', { name: 'Current report', exact: true })).toBeVisible();
   await run('workspaceFixture.start()');
   await expect(page.locator('#sidebar-tab-task')).toHaveAttribute('aria-selected','true');
   await expect.poll(async () => (await writes()).at(-1)?.exercise).toBe('/fixture/sprint/0');
@@ -293,6 +325,11 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     for (const name of ['browse', 'choose']) {
       assert.ok(pickerSource?.functions.some(fn => fn.functionName === name && fn.ranges[0].count > 0),
         `FolderPicker ${name} ran in Chromium`);
+    }
+    const historySource = scripts.find(script => script.url.endsWith('/src/components/ReportHistory.tsx.js'));
+    for (const name of ['refresh', 'select']) {
+      assert.ok(historySource?.functions.some(fn => fn.functionName === name && fn.ranges[0].count > 0),
+        `ReportHistory ${name} ran in Chromium`);
     }
   }
 });
