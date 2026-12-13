@@ -1,21 +1,29 @@
-/** Real browser DOM reconciliation of App/SprintPanel/SessionPanel, file-only.
+/** Real browser DOM reconciliation of App/SprintPanel/SessionPanel on loopback.
  * Only transport and Monaco are replaced; NOT live HTTP/Docker/AI evidence. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {build} from 'esbuild';
+import {createServer, type ViteDevServer} from 'vite';
 import {compile} from '@tailwindcss/node';
 import {Scanner} from '@tailwindcss/oxide';
-import {chromium,expect} from '@playwright/test';
+import {chromium,expect,type Browser} from '@playwright/test';
 import {MockBackendSimulator} from '../../src/services/simulator';
 import {readLearningPack} from '../../src/server/sprint/LearningPack';
+import {saveChromiumSourceCoverage} from '../qa/e2e/browser-source-coverage';
 
 test('App keeps one current sprint and Next action across repeated task/environment/chat switches', {timeout:60_000}, async t => {
   await fs.mkdir(path.resolve('target'),{recursive:true});
   const tmp=await fs.mkdtemp(path.resolve('target/app-panels-'));
-  t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+  let server: ViteDevServer | undefined;
+  let browser: Browser | undefined;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally {
+      try { await server?.close(); }
+      finally { await fs.rm(tmp, { recursive: true, force: true }); }
+    }
+  });
   // Compile the real product stylesheet without touching the served dist.
   const css=await compile(await fs.readFile('src/index.css','utf8'),{base:process.cwd(),onDependency:()=>{}});
   const candidates=new Scanner({sources:[{base:path.resolve('src'),pattern:'**/*.{ts,tsx}',negated:false}]}).scan();
@@ -28,10 +36,10 @@ test('App keeps one current sprint and Next action across repeated task/environm
     files:simulated.files.map(file=>file.path===simulated.scenario.taskFilePath
       ? {...file,content:'# Long task\n\n'+Array.from({length:100},(_,i)=>'Task paragraph '+i+' with instructions.').join('\n\n')} : file),
     projectSettings:{...simulated.projectSettings,aiConsent:false}};
-  await build({stdin:{contents:`
+  await fs.writeFile(path.join(tmp,'fixture.js'),`
     import React,{act} from 'react';
     import {createRoot} from 'react-dom/client';
-    import App from './src/App';
+    import App from '/src/App';
     globalThis.IS_REACT_ACT_ENVIRONMENT=true;
     const pack=${JSON.stringify(pack)},ids=${JSON.stringify(ids)};
     let taskIndex=0,smallView=null,exampleCalls=0;
@@ -111,24 +119,50 @@ test('App keeps one current sprint and Next action across repeated task/environm
         next:[...document.querySelectorAll('#sidebar-panel-task button')].filter(b=>b.textContent==='Dalej').length}),
       close:()=>{globalThis.IS_REACT_ACT_ENVIRONMENT=true;return act(async()=>root.unmount());}
     };
-  `,resolveDir:process.cwd(),loader:'js'},outfile:path.join(tmp,'App.js'),
-    bundle:true,platform:'browser',format:'iife',jsx:'automatic',sourcemap:'inline',
-    define:{'process.env.NODE_ENV':'"development"'},plugins:[{name:'isolated-app-ports',setup(b){
-      b.onResolve({filter:/\/services\/PairCoachClient$/},()=>({path:'client',namespace:'fixture'}));
-      b.onResolve({filter:/\/components\/EditorPanel$/},()=>({path:'editor',namespace:'fixture'}));
-      b.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:args.path==='client'
-        ? 'export const client=new Proxy({}, {get:(_,name)=>globalThis.__appPanelsClient[name]});'
-        : 'export const EditorPanel=()=>null;',loader:'js'}));
-    }}]});
-  await fs.writeFile(path.join(tmp,'index.html'),'<!doctype html><html><head><link rel="stylesheet" href="App.css"></head><body><div id="root"></div><script src="App.js"></script></body></html>');
+  `);
+  server = await createServer({
+    configFile: false, cacheDir: path.join(tmp, 'vite'), esbuild: { jsx: 'automatic' },
+    server: { host: '127.0.0.1', port: 0, watch: null, ws: false, hmr: false },
+    optimizeDeps: { noDiscovery: true, include: [
+      'react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client',
+      'lucide-react', 'ajv/dist/2020.js', 'ajv-formats',
+    ] },
+    plugins: [{
+      name: 'isolated-app-ports', enforce: 'pre',
+      resolveId(source) {
+        if (source.endsWith('/services/PairCoachClient')) return '\0app-panels:client';
+        if (source.endsWith('/components/EditorPanel')) return '\0app-panels:editor';
+      },
+      load(id) {
+        if (id === '\0app-panels:client') return 'export const client=new Proxy({}, {get:(_,name)=>globalThis.__appPanelsClient[name]});';
+        if (id === '\0app-panels:editor') return 'export const EditorPanel=()=>null;';
+      },
+    }],
+  });
+  await server.listen();
+  const address = server.httpServer?.address();
+  assert.ok(address && typeof address === 'object');
+  const origin = `http://127.0.0.1:${address.port}`;
+  const fixturePath = path.relative(process.cwd(), tmp).split(path.sep).join('/');
   // Chromium's Unix singleton socket must fit even when the checkout/TMPDIR is long.
-  const browser=await chromium.launch({headless:true,env:{...process.env,TMPDIR:'target'},
+  browser=await chromium.launch({headless:true,env:{...process.env,TMPDIR:'target'},
     executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
-  t.after(()=>browser.close());
   const context=await browser.newContext();
   const external:string[]=[],errors:string[]=[];
-  await context.route(/^https?:/,route=>{external.push(route.request().url());return route.abort();});
+  await context.route(/^https?:/,route=>{
+    if (new URL(route.request().url()).origin === origin) return route.continue();
+    external.push(route.request().url());
+    return route.abort();
+  });
   const page=await context.newPage();
+  const fixtureUrl = `${origin}/${fixturePath}/index.html`;
+  // Only serve the test document here, so Vite keeps the source maps without injecting its dev client.
+  await page.route(fixtureUrl, route => route.fulfill({
+    contentType: 'text/html',
+    body: '<!doctype html><html><head><link rel="stylesheet" href="App.css"></head><body><div id="root"></div><script type="module" src="./fixture.js"></script></body></html>',
+  }));
+  const coverage = process.env.NODE_V8_COVERAGE;
+  if (coverage) await page.coverage.startJSCoverage();
   page.on('pageerror',error=>errors.push(error.message));
   page.on('console',message=>{if(['error','warning'].includes(message.type()))errors.push(message.text());});
   // tsx/esbuild names nested evaluation callbacks with this identity helper.
@@ -142,7 +176,8 @@ test('App keeps one current sprint and Next action across repeated task/environm
     };
   });
   await page.setViewportSize({width:1440,height:900});
-  await page.goto(pathToFileURL(path.join(tmp,'index.html')).href);
+  await page.goto(fixtureUrl);
+  await page.waitForFunction('typeof __appPanels === "object"');
   await page.evaluate(()=>(window as any).__appPanels.render());
   const snapshot=()=>page.evaluate(()=>(window as any).__appPanels.snapshot());
   const assertCurrent=async(stage:string)=>{
@@ -342,5 +377,12 @@ test('App keeps one current sprint and Next action across repeated task/environm
   console.log(JSON.stringify({stage:'small-source-text-reachable-chat-return',reached,readEnd,returnedSmall}));
   await page.evaluate(()=>(window as any).__appPanels.close());
   assert.deepEqual(errors,[],'no duplicate-key, reconciliation, or React warnings');
-  assert.deepEqual(external,[],'file-only fixture never contacts a server');
+  assert.deepEqual(external,[],'fixture requests stay on the loopback origin');
+  if (coverage) {
+    const scripts = await saveChromiumSourceCoverage(page, origin, tmp, coverage);
+    const modal = scripts.find(script => script.url.endsWith('/src/components/ProjectSettingsModal.tsx.js'));
+    for (const name of ['keys', 'handleSubmit'])
+      assert.ok(modal?.functions.some(fn => fn.functionName === name && fn.ranges[0].count > 0),
+        `ProjectSettingsModal ${name} ran in Chromium`);
+  }
 });
