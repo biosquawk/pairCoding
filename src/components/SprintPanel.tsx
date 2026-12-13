@@ -119,13 +119,14 @@ function AttemptControls({view,sprint:s,text,busy,passed,action}: SprintControls
 
 function SprintSetup({view,text,busy,action,cancel}: SprintControls & {cancel:()=>void}) {
   const s=view.sprint;
-  const [level,setLevel]=useState(1),[minutes,setMinutes]=useState(45),[selectedTopics,setTopics]=useState<string[]|null>(null);
-  const topics=selectedTopics??view.pack.topics.slice(0,1).map(topic=>topic.id);
+  const [level,setLevel]=useState(1),[minutes,setMinutes]=useState(view.pack.ordered?1440:45),[selectedTopics,setTopics]=useState<string[]|null>(null);
+  const topics=selectedTopics??(view.pack.ordered?view.pack.topics:view.pack.topics.slice(0,1)).map(topic=>topic.id);
   const validMinutes=Number.isInteger(minutes)&&minutes>=1&&minutes<=1440;
   return <>
       <strong>{view.pack.title}</strong>
+      {view.pack.ordered ? <p>{text('Zadania w kolejności kursu','Tasks in course order')}</p> :
       <label className="block">{text('Poziom','Level')} <select aria-label={text('Poziom startowy','Starting level')} value={level} onChange={e=>setLevel(Number(e.target.value))} className="bg-zinc-800">
-        <option value={1}>{text('Początkujący','Beginner')}</option><option value={3}>{text('Średni','Intermediate')}</option><option value={5}>{text('Zaawansowany','Advanced')}</option></select></label>
+        <option value={1}>{text('Początkujący','Beginner')}</option><option value={3}>{text('Średni','Intermediate')}</option><option value={5}>{text('Zaawansowany','Advanced')}</option></select></label>}
       <label className="block">{text('Minuty','Minutes')} <input type="number" min={1} max={1440} value={minutes} onChange={e=>setMinutes(Number(e.target.value))} className="w-14 bg-zinc-800"/></label>
       <fieldset><legend>{text('Tematy','Topics')}</legend>{view.pack.topics.map(topic=><label key={topic.id} className="block">
         <input type="checkbox" checked={topics.includes(topic.id)} onChange={e=>setTopics(e.target.checked?[...topics,topic.id]:topics.filter(t=>t!==topic.id))}/>{topic.title}</label>)}</fieldset>

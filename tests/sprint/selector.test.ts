@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {selectTask,closeAttempt,validSprint,type SprintState} from '../../src/shared/sprint';
+import {selectTask,selectTopicTask,closeAttempt,validSprint,type SprintState} from '../../src/shared/sprint';
 import {readLearningPack} from '../../src/server/sprint/LearningPack';
 const pack=readLearningPack();pack.tasks.forEach(t=>t.ready=true);
 function state():SprintState {return {sprintId:'s',packId:pack.id,packVersion:pack.version,topics:['http'],startLevel:1,budgetMinutes:60,
@@ -40,4 +40,32 @@ test('malformed sprint history is rejected without throwing or coercing a reques
     ...saved, previous: [structuredClone(saved)],
     requests: [{ requestId: 'r', payloadHash: 'a'.repeat(64) }],
   }), true);
+});
+
+test('ordered courses follow the curriculum across topics, including lesson 100, without skipping prerequisites', () => {
+  const course = structuredClone(pack);
+  course.ordered = true;
+  course.tasks = Array.from({length:100}, (_,i) => ({
+    ...pack.tasks[0], id:String(i+1), difficulty:5-i%5, topicId: i<10?'first':'later'
+  }));
+  course.topics = [{id:'first',title:'First'},{id:'later',title:'Later'}];
+  const s = state(), base = s.attempts[0];
+  s.topics = ['first','later'];
+  assert.equal(selectTopicTask(course, s, 'later')?.taskId,'11');
+  s.attempts = [];
+  for(let n=1;n<=100;n++) {
+    const next = selectTask(course,s,n===1?'start':'next',1);
+    assert.equal(next.taskId,String(n));
+    s.activeAttemptId='a'+n;
+    s.attempts.push({...base,taskId:String(n),attemptId:s.activeAttemptId,outcome:'TESTED'});
+  }
+  assert.equal(selectTask(course,s,'next',1).taskId,null);
+  s.attempts=[];
+  s.topics=['later'];
+  course.tasks[10].ready=false;
+  course.tasks[11].estimatedMinutes=9;
+  s.budgetMinutes=8;
+  assert.equal(selectTask(course,s,'new',null).reason,'BUDGET_SUMMARY_OR_CONTINUE');
+  s.budgetMinutes=9;
+  assert.equal(selectTask(course,s,'new',null).taskId,'12');
 });

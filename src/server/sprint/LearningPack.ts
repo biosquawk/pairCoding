@@ -42,11 +42,22 @@ function validTask(task: LearningTask, topics: Set<string>, sources: Set<string>
   return Array.isArray(task.sourceIds) && task.sourceIds.length > 0 && task.sourceIds.every(s=>sources.has(s));
 }
 
+/** Only the opened project's own metadata can supply a local pack. An explicit server selection wins. */
+export function projectPackPath(directory: string | undefined, configured?: string): string | undefined {
+  if (configured !== undefined || !directory) return configured;
+  const root = path.join(directory, '.pairCoding', 'learning-pack');
+  const entry = fs.lstatSync(root, {throwIfNoEntry:false});
+  if (!entry) return undefined;
+  if (!entry.isDirectory()) fail('Invalid project learning pack directory.');
+  return root;
+}
+
 export function readLearningPack(root=DEFAULT_PACK_PATH):LearningPack {
   canonicalDirectory(root);
   const c=packDocument(root,'curriculum.json') as LearningPack;
   const k=packDocument(root,'knowledge-index.json') as Pick<LearningPack,'sources'>;
   if (!id(c?.id) || !id(c.version) || typeof c.title !== 'string' || !validTopics(c.topics) ||
+      (c.ordered !== undefined && typeof c.ordered !== 'boolean') ||
       !Array.isArray(c.tasks) || c.tasks.length > 100 || !Array.isArray(k?.sources) || k.sources.length > 100)
     fail('Invalid curriculum or index.');
   const sources=k.sources, tasks=c.tasks;
@@ -56,7 +67,7 @@ export function readLearningPack(root=DEFAULT_PACK_PATH):LearningPack {
   if (new Set(tasks.map(task=>task?.id)).size !== tasks.length || !tasks.every(task=>validTask(task,topics,sourceIds)))
     fail('Invalid task or unknown source.');
   for(const task of tasks)canonicalDirectory(path.join(root,task.exercisePath));
-  return {id:c.id,version:c.version,title:c.title,topics:c.topics,tasks,sources};
+  return {id:c.id,version:c.version,title:c.title,topics:c.topics,tasks,sources,...(c.ordered && {ordered:true})};
 }
 /** Install source-only exercise trees, once. Never replace a student's existing bytes.
  * No references, other exercises or private metadata enter an exercise workspace. */

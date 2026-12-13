@@ -9,6 +9,7 @@ export interface KnowledgeFragment {
 }
 export interface LearningPack {
   id:string; version:string; title:string; topics:{id:string;title:string}[];
+  ordered?:boolean;
   tasks:LearningTask[]; sources:KnowledgeFragment[];
 }
 export type SprintAction = 'start'|'new'|'next'|'easier'|'harder'|'deeper'|'bugfix'|'example'|'selfAssess'|'resume'|'topic'|'extend';
@@ -52,6 +53,13 @@ function difficultyChange(action:SprintAction, attempt:SprintAttempt|undefined, 
   return failures>=2 ? 'easier' : 'next';
 }
 
+function orderedTask(task:LearningTask|undefined, sprint:SprintState, reason:string):SprintState['recommendation'] {
+  if (!task) return {taskId:null,reason:'NO_AVAILABLE_TASK'};
+  if (task.estimatedMinutes > sprint.budgetMinutes-sprint.elapsedMs/60000)
+    return {taskId:null,reason:'BUDGET_SUMMARY_OR_CONTINUE'};
+  return {taskId:task.id,reason};
+}
+
 export function selectTask(pack:LearningPack,s:SprintState,action:SprintAction,version:number|null):SprintState['recommendation'] {
   const attempt=s.attempts.find(a=>a.attemptId===s.activeAttemptId);
   const current=pack.tasks.find(t=>t.id===attempt?.taskId);
@@ -59,6 +67,10 @@ export function selectTask(pack:LearningPack,s:SprintState,action:SprintAction,v
   let candidates=pack.tasks.filter(t=>t.ready && s.topics.includes(t.topicId) && t.id!==current?.id);
   const same=candidates.filter(t=>t.topicId===current?.topicId);
   const passed=hasCurrentSprintPass(attempt,version);
+  if (pack.ordered && ['start','new','next'].includes(action)) {
+    const unseen = (task:LearningTask) => !visited.has(task.id);
+    return orderedTask(same.find(unseen) ?? candidates.find(unseen), s, passed?'PASSED_NEXT':'AVAILABLE_IN_SELECTED_TOPICS');
+  }
   const change=difficultyChange(action,attempt,passed,version);
   const harder=change==='harder',easier=change==='easier';
   if(easier) {
@@ -88,6 +100,11 @@ export function selectTask(pack:LearningPack,s:SprintState,action:SprintAction,v
 export function selectTopicTask(pack: LearningPack, sprint: SprintState, topicId: string | undefined): SprintState['recommendation'] | undefined {
   if (!topicId || !sprint.topics.includes(topicId) || !pack.topics.some(topic => topic.id === topicId)) return;
   const activeTask = currentAttempt(sprint).taskId;
+  if (pack.ordered) {
+    const available = pack.tasks.filter(t => t.ready && t.topicId===topicId && t.id!==activeTask);
+    const visited = new Set(sprint.attempts.map(a=>a.taskId));
+    return orderedTask(available.find(t=>!visited.has(t.id)) ?? available[0], sprint, 'SELECTED_TOPIC');
+  }
   const remaining = sprint.budgetMinutes - sprint.elapsedMs / 60000;
   const fitting = pack.tasks.filter(task =>
     task.ready && task.topicId === topicId && task.id !== activeTask && task.estimatedMinutes <= remaining);

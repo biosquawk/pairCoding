@@ -14,7 +14,7 @@ import type {SprintCommand,SprintView} from '../../src/shared/sprint';
 import {validateV2WireShape} from '../../src/shared/validation-v2';
 import {currentAttempt} from '../../src/shared/sprint';
 import {fixtureRuntimeArguments} from '../qa/helpers';
-async function fixture(t:TestContext,defaultReports=false) {
+async function fixture(t:TestContext,defaultReports=false,localPack=false) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'sprint-http-')),P=path.join(root,'P'),pack=path.join(root,'pack');fs.mkdirSync(P);
  const runtimeArguments=await fixtureRuntimeArguments(root);
  fs.cpSync(DEFAULT_PACK_PATH,pack,{recursive:true});const c=JSON.parse(fs.readFileSync(path.join(pack,'curriculum.json'),'utf8'));
@@ -24,7 +24,7 @@ async function fixture(t:TestContext,defaultReports=false) {
  const token='sprint-local-test',clientId='sprint-tab';
  const req=async(method:string,route:string,body?:unknown)=>{const r=await fetch('http://127.0.0.1:'+port+route,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,body:await r.json() as any};};
  const start=async()=>{
-  app=createPairCoachServer({port:0,token,learningPackPath:pack,runtimeArguments,enableExecution:defaultReports,reportGenerate:async facts=>{reportCalls.push(facts);return "# Controlled summary";},executionFactory:defaultReports?undefined:context=>{
+  app=createPairCoachServer({port:0,token,learningPackPath:localPack?undefined:pack,runtimeArguments,enableExecution:defaultReports,reportGenerate:async facts=>{reportCalls.push(facts);return "# Controlled summary";},executionFactory:defaultReports?undefined:context=>{
     ctx=context;return {runner:{setApprovedProfiles(){},start(){throw Error('No fake execution');},get(){throw Error('No fake execution');},stop(){throw Error('No fake execution');},async stopAll(){},list(){return[];}},
      reports:new ReportService({dataDir:context.workspace.dataDir,projectId:context.workspace.projectId,emit:context.emit})};
   }});port=await app.listen();
@@ -240,4 +240,36 @@ test('TEST201 exhausted deeper feedback survives response, GET and reopen; fresh
  const exhausted=await f.command('deeper');assert.deepEqual(exhausted.r.body.sprint.recommendation,feedback);
  await f.command('next');await f.connect();assert.equal(currentAttempt(f.view.sprint!).taskId,'validate-input','normal next still opens an available task');
  assert.equal(f.view.sprint!.attempts.length,count+1);assert.equal(f.view.sprint!.attempts[count-1].outcome,'REVIEW');
+});
+
+test('the open project supplies both course metadata and starter files, also after restart', async t => {
+  const f = await fixture(t, false, true);
+  assert.equal(f.view.pack.id, 'rest-spring');
+  const folder = path.join(f.P, '.pairCoding', 'learning-pack');
+  fs.cpSync(path.resolve('learning-packs/java-concurrency'), folder, {recursive:true});
+  const file = path.join(folder, 'curriculum.json');
+  const pack = JSON.parse(fs.readFileSync(file, 'utf8'));
+  pack.ordered = true;
+  pack.tasks.reverse();
+  fs.writeFileSync(file, JSON.stringify(pack));
+  await f.refresh();
+  assert.equal(f.view.pack.id, 'java-concurrency');
+  assert.equal(f.view.pack.ordered, true);
+  await f.command('start', {topics:['concurrency'],level:1,budgetMinutes:60});
+  assert.equal(currentAttempt(f.view.sprint!).taskId, pack.tasks[0].id);
+  const challenge = path.join(f.metadata.durableProject.exercisePath, 'challenge.md');
+  assert.deepEqual(fs.readFileSync(challenge), fs.readFileSync(path.join(folder, pack.tasks[0].exercisePath, 'challenge.md')));
+  const projectFile = f.metadata.durableProject.projectFile;
+  await f.restart();
+  await f.reopen(projectFile);
+  await f.command('next');
+  assert.equal(currentAttempt(f.view.sprint!).taskId, pack.tasks[1].id);
+});
+
+test('a configured pack wins and a malformed local course never silently starts REST', async t => {
+  const configured = await fixture(t);
+  const local = await fixture(t, false, true);
+  for (const f of [configured, local]) fs.mkdirSync(path.join(f.P, '.pairCoding', 'learning-pack'));
+  assert.equal((await configured.req('GET','/api/durable-project/sprint')).status, 200);
+  assert.equal((await local.req('GET','/api/durable-project/sprint')).status, 409);
 });

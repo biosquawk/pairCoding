@@ -173,6 +173,28 @@ Po lewej są cztery zakładki: **Pliki projektu** (domyślna), **Zadanie**, **Cz
 [Szczegóły projektów, reguł i natywnego resume](docs/projects-native-locale-20261114.md).
 To instrukcja obsługi kandydata, nie deklaracja zakończenia odbioru LIVE.
 
+## Kurs zapisany w projekcie
+
+Wybierz **Otwórz projekt** i wskaż plik `.paircoding.json`. Jeśli autor
+rozpoczął już kurs, w zakładce **Zadanie** zobaczysz bieżącą lekcję.
+W przeciwnym razie zacznij od **Rozpocznij sprint**. Po zakończeniu zadania
+wybierz **Dalej**. Zmiany w plikach ćwiczeń są zachowywane.
+
+Autor może umieścić pakiet z `curriculum.json`, `knowledge-index.json`
+i katalogiem `tasks/` w `.pairCoding/learning-pack/` danego projektu.
+Każda lekcja zawiera własne `settings.v2.json` oraz pliki źródłowe.
+Przy pierwszym otwarciu lekcji PairCoach kopiuje je do katalogu roboczego
+sprintu. Rozwiązania wzorcowe przechowuj poza pakietem ucznia.
+
+Pole `"ordered": true` w `curriculum.json` oznacza, że **Dalej** respektuje
+kolejność zadań w temacie i kolejność tematów wynikającą z listy zadań.
+Nowy sprint domyślnie obejmuje wtedy wszystkie tematy i 1440 minut łącznie.
+Bez tego pola obowiązuje dobór adaptacyjny. Jawne ustawienie serwera
+`PAIRCOACH_LEARNING_PACK_PATH` ma pierwszeństwo przed pakietem projektu.
+Gdy serwer i projekt nie wskazują pakietu, dostępny jest kurs REST / Spring.
+Run i Test wymagają przygotowanego środowiska dla każdego użytego zestawu
+zależności, w tym dla każdego wariantu pliku `pom.xml`.
+
 ## Sprint REST / Spring — Banc Mentor (gałąź feature)
 
 1. Użyj gałęzi `feature/adaptive-interview-sprint`. Wymagany jest profil

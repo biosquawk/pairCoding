@@ -47,7 +47,7 @@ import { RuntimeRunMutation } from './runtime-coordinator/RuntimeRunMutation';
 import { RuntimeNetworkMaintenance, type RuntimeNetworkPrepareRequest } from './runtime-coordinator/RuntimeNetworkMaintenance';
 import { RuntimeClientOwnership } from './runtime-coordinator/RuntimeClientOwnership';
 import {canonical,sha256} from './runtime-coordinator/storage';
-import {readLearningPack,installLearningTask,learningTaskPath} from './sprint/LearningPack';
+import {readLearningPack,installLearningTask,learningTaskPath,projectPackPath} from './sprint/LearningPack';
 import {sprintContext,sprintReportFacts} from './sprint/sprintFacts';
 import {selectTask,selectTopicTask,currentAttempt,closeAttempt,hasCurrentSprintPass,validSprintCommandEnvelope,type SprintState,type SprintView,type SprintCommand} from '../shared/sprint';
 import type { ReconcileMutationRequestV2 } from '../shared/runtime-mutation-v2';
@@ -609,7 +609,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         const durableProject = desk.coachContext();
         const active = desk.activeSprint();
         if (!active) return { durableProject };
-        const pack = learningPack();
+        const pack = learningPack(desk);
         const sprint = sprintOwnsCurrent(active, pack)
           ? sprintContext(pack, active, boundContext.workspace.workspaceVersion) : undefined;
         return { durableProject, sprint };
@@ -959,7 +959,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     ledger.retire();proposalOutcomes.retire();({ledger,proposalOutcomes}=makeLedgers());
     chat=[];proposals=[];report=null;lastCoachRun=undefined;facts.length=0;controlPreparing=false;clearProjectHandoff();closePeers();
   }
-  const learningPack=()=>readLearningPack(options.learningPackPath);
+  const packPath=(desk=durable)=>projectPackPath(desk?.directory,options.learningPackPath);
+  const learningPack=(desk=durable)=>readLearningPack(packPath(desk));
   function sprintView():SprintView {
     const pack=learningPack(),s=durable?.snapshot().sprint??null;
     const version=startup.core?.workspace.workspaceVersion??null;
@@ -1091,7 +1092,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     const task=pack.tasks.find(t=>t.id===target&&t.ready&&next.topics.includes(t.topicId));
     if(!task)fail(409,'SPRINT_TASK_UNAVAILABLE','Task is unavailable.');
     if(next.attempts.length && b.action!=='resume')closeAttempt(currentAttempt(next),version,b.action);
-    const root=installLearningTask(desk.directory,pack,task!,options.learningPackPath,[...next.attempts,...(old?.attempts??[]),...(old?.previous??[]).flatMap(s=>s.attempts)].some(a=>a.taskId===target));
+    const root=installLearningTask(desk.directory,pack,task!,packPath(desk),[...next.attempts,...(old?.attempts??[]),...(old?.previous??[]).flatMap(s=>s.attempts)].some(a=>a.taskId===target));
     coach?.abort();proposals=[]; // Existing cancellation boundary, even when provider ignores abort.
     const attempt={attemptId:randomUUID(),taskId:target,sessionId:'pending',startedAt:new Date().toISOString(),
       outcome:'IN_PROGRESS' as const,runs:[],help:false,selfAssessment:null};
