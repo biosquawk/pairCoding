@@ -62,7 +62,7 @@ function isHintRequest(text: string, inComment: boolean): boolean {
 }
 
 function classifyRequest(text: string, inComment: boolean, closed: boolean): Pick<SourceRequest, 'intent' | 'fullSolution'> | undefined {
-  if (text.length > 600) return;
+  if (text.length > 600 || editorCommentLiteral(text) === null) return;
   if (closed && !negatedEdit.test(text)) {
     if (inComment && requestsFullSolution(text)) return { intent: 'EDIT', fullSolution: true };
     const intent = commandIntent(text, inComment);
@@ -144,17 +144,34 @@ export function editorRequestMatches(source: string, text: string, python: boole
   return candidates(source, python).filter(request => normalizedComment(request.text) === key);
 }
 
-export function requestedCommentText(request: string): string | undefined {
+const commentQuoteClosers = new Map([
+  ['"', /"/u], ["'", /'/u], ['„', /[”"]/u], ['“', /”/u], ['`', /`/u],
+]);
+
+// null indicates a saved draft with no complete literal to insert yet.
+function editorCommentLiteral(request: string): string | null | undefined {
   const action = commentAction.exec(request);
   if (!action) return;
   const suffix = request.slice(action.index + action[0].length);
-  const introduction = /^\s+(?:z tekstem|o treści|with (?:the )?text|that says)(?:\s*:\s*|\s+)/iu.exec(suffix);
+  const introduction = /^\s+(?:z tekstem|o treści|with (?:the )?text|that says)(?=\s|:|$)(?:\s*:\s*|\s*)/iu.exec(suffix);
   const prefix = request.slice(0, action.index).trim();
   if (!introduction && !/^(?:(?:ai|todo)\s*[:!?]\s*)?(?:(?:prosz[ęe]|please)[,!]?\s*)?$/iu.test(prefix)) return;
   const literal = introduction ? suffix.slice(introduction[0].length).trim() : suffix.trim().replace(/^:\s*/, '');
-  const quoted = /^(?:"([^"]+)"|'([^']+)'|„([^”"]+)[”"]|“([^”]+)”|`([^`]+)`)[.!?]?$/u.exec(literal);
-  if (quoted) return quoted.slice(1).find(text => text !== undefined);
+  if (!literal && (introduction || suffix.trimStart().startsWith(':'))) return null;
+  const closer = commentQuoteClosers.get(literal[0]);
+  if (closer) {
+    const body = literal.slice(1);
+    const end = body.search(closer);
+    if (end < 0) return null;
+    if (!/^[.!?]?$/u.test(body.slice(end + 1))) return;
+    const value = body.slice(0, end);
+    return value.trim() ? value : null;
+  }
   if (introduction) return /^([\p{L}\p{N}_-]+)[.!?]?$/u.exec(literal)?.[1];
+}
+
+export function requestedCommentText(request: string): string | undefined {
+  return editorCommentLiteral(request) ?? undefined;
 }
 
 export function repeatsCommentRequest(request: string, reply: string): boolean {

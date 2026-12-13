@@ -485,6 +485,30 @@ test('a literally specified editor comment uses the same write gate without invo
   assert.equal(calls, 0);
 });
 
+test('autosave while typing a literal editor comment neither calls the model nor writes an edit', async t => {
+  let calls = 0;
+  const f = fixture(t, { name: 'editor fixture', mode: 'CODEX', async decide() {
+    calls++;
+    return { kind: 'REPLY', text: 'Premature comment' };
+  } });
+  f.session.state.activeFilePath = 'main.py';
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let before = 'a\n';
+  for (const draft of ['# AI: Dopisz komentarz:', '# AI: Dopisz komentarz: „Pomija', '# AI: Dopisz komentarz: „”']) {
+    const saved = 'a\n' + draft + '\n';
+    f.adapter.savedEdit(f.studentWrite(saved), before);
+    t.mock.timers.tick(1000);
+    assert.equal(calls, 0, draft);
+    assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), saved);
+    before = saved;
+  }
+  t.mock.timers.reset();
+  f.adapter.savedEdit(f.studentWrite('a\n# AI: Dopisz komentarz: „Pomija zero.”\n'), before);
+  await until(() => f.events.some(event => event.type === 'COACH_STEP_EDIT') && f.session.state.writeOwner === 'STUDENT');
+  assert.equal(readFileSync(join(f.root, 'main.py'), 'utf8'), 'a\n# Pomija zero.\n');
+  assert.equal(calls, 0);
+});
+
 test('a local literal comment preserves the diagnostic from a failed model turn', async t => {
   let calls = 0;
   const f = fixture(t, { name: 'editor fixture', mode: 'CODEX', async decide() {
