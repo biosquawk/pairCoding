@@ -6,6 +6,7 @@ import { parseCoachDecision } from '../../src/server/coach/schema';
 import { applyTextEdit } from '../../src/server/coach/edits';
 import { LocalFallbackProvider } from '../../src/server/coach/provider';
 import { COACH_SYSTEM_PROMPT } from '../../src/server/coach/prompt';
+import { exerciseTurn } from '../../src/server/coach/exerciseContext';
 import type { Document, Session, Settings } from '../../src/shared/protocol';
 
 const settings: Settings = { aiConsent: true, contextPatterns: ['**/*'], taskFilePath: 'challenge.md', taskMode: 'IMPLEMENTATION', reviewNotesPath: 'review.md', runProfiles: [] };
@@ -77,6 +78,27 @@ test('coach document payload has a strict 64 KiB cap and omits oversized multiby
   assert.ok(context.documents.every(doc => Buffer.byteLength(doc.content, 'utf8') <= CONTEXT_DOCUMENT_BYTES));
   assert.deepEqual(context.documents.map(doc => doc.path), ['small.ts']);
   assert.deepEqual(context.omittedPaths, ['large.ts']);
+});
+
+test('a large active source still leaves a redacted assignment excerpt for the coach', () => {
+  const task = 'Find the first matching array index. PRIVATE_TASK_TOKEN\n' + '🧪'.repeat(2000);
+  const files = new Map([['main.py', 'pass\n'.repeat(13_000)], ['challenge.md', task]]);
+  const workspace = { workspaceVersion: 1, settings,
+    listFiles: () => [...files.keys()].map(path => ({ path, kind: 'FILE' })),
+    getDocument: (path: string) => ({ path, version: 1, content: files.get(path)!, readOnly: false } as Document) };
+  const session = { controlEpoch: 1, activeFilePath: 'main.py', timer: { status: 'STOPPED', elapsedMs: 0, limitMs: null } } as Session;
+  const context = buildContext(workspace, session, [], null, [], ['PRIVATE_TASK_TOKEN']);
+  assert.deepEqual(context.documents.map(document => document.path), ['main.py']);
+  assert.deepEqual(context.omittedPaths, ['challenge.md']);
+  const first = exerciseTurn(context);
+  assert.equal(first.input.taskFilePath, 'challenge.md');
+  const excerpt = first.state.sent.get('challenge.md');
+  assert.match(excerpt?.content ?? '', /Find the first matching array index\. \[REDACTED\]/);
+  assert.ok(Buffer.byteLength(excerpt!.content) <= 6000);
+  assert.ok(!excerpt!.content.includes('\uFFFD'));
+  const repeated = exerciseTurn(context, first.state);
+  assert.ok('changes' in repeated.input);
+  assert.deepEqual(repeated.input.changes, []);
 });
 
 test('an explicit editor turn never opens the workspace snapshot history', () => {

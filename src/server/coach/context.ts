@@ -13,6 +13,7 @@ export interface ContextWorkspace {
   listSnapshots?(limit?: number): Snapshot[];
 }
 export const CONTEXT_DOCUMENT_BYTES = 65536;
+export const TASK_EXCERPT_BYTES = 6000;
 const COACH_SNAPSHOT_LIMIT = 20;
 export const ALLOWED_PROPOSAL_KINDS = ['RETRY_FROM_SNAPSHOT', 'RESTORE_SNAPSHOT', 'FINISH_EXERCISE'] as const;
 export type EditorRequest = SourceRequest & { path: string; documentVersion: number };
@@ -31,6 +32,7 @@ export interface CoachContext {
   controlEpoch: number;
   taskMode: Settings['taskMode'];
   taskFilePath: string | null;
+  taskExcerpt?: CoachContext['documents'][number];
   reviewNotesPath: string;
   activeFilePath: string | null;
   timer: { status: Session['timer']['status']; elapsedMs: number; limitMs: number | null };
@@ -146,6 +148,7 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
   const documents: CoachContext['documents'] = [];
   const rawDocuments = new Map<string, Document>();
   const omittedPaths: string[] = [];
+  let taskExcerpt: CoachContext['taskExcerpt'];
   let bytes = 0;
   const files=workspace.listFiles();
   const entries = files.filter(entry => entry.kind === 'FILE' && isContextPathAllowed(entry.path) &&
@@ -159,7 +162,15 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
       const content = redactSecrets(doc.content, sensitiveValues);
       const size = Buffer.byteLength(content, 'utf8');
       // Omit entire documents, never silently truncate code mid-file.
-      if (bytes + size > CONTEXT_DOCUMENT_BYTES) { omittedPaths.push(entry.path); continue; }
+      if (bytes + size > CONTEXT_DOCUMENT_BYTES) {
+        omittedPaths.push(entry.path);
+        if (entry.path === settings.taskFilePath) {
+          const prefix = Buffer.from(content).subarray(0, TASK_EXCERPT_BYTES);
+          taskExcerpt = { path: entry.path, version: doc.version, readOnly: true,
+            content: new TextDecoder().decode(prefix, { stream: true }) };
+        }
+        continue;
+      }
       bytes += size;
       rawDocuments.set(entry.path, doc);
       documents.push({ path: entry.path, version: doc.version, content, ...(doc.readOnly && { readOnly: true }) });
@@ -181,7 +192,7 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
     contextScopeFingerprint: createHash('sha256').update(JSON.stringify([
       settings.taskMode, settings.taskFilePath, settings.reviewNotesPath, [...new Set(settings.contextPatterns)].sort(),
     ])).digest('hex'),
-    taskMode: settings.taskMode, taskFilePath: allowed(settings.taskFilePath),
+    taskMode: settings.taskMode, taskFilePath: allowed(settings.taskFilePath), taskExcerpt,
     reviewNotesPath: isContextPathAllowed(settings.reviewNotesPath) ? settings.reviewNotesPath : '[EXCLUDED]',
     activeFilePath: allowed(activePath),
     timer: { status: session.timer.status, elapsedMs: session.timer.elapsedMs, limitMs: session.timer.limitMs },

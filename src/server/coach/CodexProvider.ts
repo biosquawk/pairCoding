@@ -44,7 +44,7 @@ const COMPACT_CHAT_INSTRUCTION = '\nAnswer the current request.text using a deci
 const COMPACT_SNAPSHOT_INSTRUCTION = '\nUse the latest snapshots array for zero-based snapshotIndex. Omission retains the previously supplied array and [] clears it. pathCount counts the permitted files. If paths is shorter it shows examples. The app resolves restore paths and asks for user approval.';
 const COMPACT_SELECTION_INSTRUCTION = '\nFor view.selectionFromActiveFile, read view.selection from the current activeFilePath source using one-based UTF-16 columns and an exclusive end.';
 const COMPACT_MEMORY_INSTRUCTION = '\nWhen durableProjectChanges is present, replace only its named fields in the previously supplied durableProject. An empty array clears that field.';
-const SOURCE_AVAILABILITY_INSTRUCTION = '\nA workspace change with unavailable:true marks known source as historical until a new source diff or unavailable:false restores it.';
+const SOURCE_AVAILABILITY_INSTRUCTION = '\nA workspace change with unavailable:true marks known source as historical until a new source diff or unavailable:false restores it. taskFilePath identifies the exercise instructions, which may be excerpted.';
 export function codexCoachArgs(schemaPath:string,instructionsPath:string,configuration:Readonly<CodexConfig>=loadCodexConfig(), session?: {id?:string}):string[] {
   const config=[
     'mcp_servers={}', 'web_search="disabled"', 'cli_auth_credentials_store="file"', 'project_doc_max_bytes=0',

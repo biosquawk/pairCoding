@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { viewOffsets } from '../EditorView';
 import type { CoachContext } from './context';
-import { CONTEXT_DOCUMENT_BYTES, isCoachWriteAllowed, redactSecrets } from './context';
+import { CONTEXT_DOCUMENT_BYTES, isCoachWriteAllowed, redactSecrets, TASK_EXCERPT_BYTES } from './context';
 import { isModelId } from './codexConfig';
 import { projectCoachRunFacts, projectRunFacts } from './runFacts';
 import { projectSprintContext } from '../sprint/sprintFacts';
@@ -145,7 +145,7 @@ function selectDocuments(context: Readonly<CoachContext>, observed: Map<string, 
   needsTest: boolean, requestText: string) {
   const task = observed.get(context.taskFilePath ?? '');
   const targets = new Map<string, Document>();
-  if (task) targets.set(task.path, excerpt(task, 6000));
+  if (task) targets.set(task.path, excerpt(task, TASK_EXCERPT_BYTES));
   if (needsTest) {
     const tests = context.documents.filter(document =>
       /(?:^|\/)(?:tests?|__tests__)\/|(?:test|spec)\.[^.]+$|Test\.java$/i.test(document.path));
@@ -373,6 +373,7 @@ function exerciseEvidence(context: Readonly<CoachContext>, message: CoachContext
 export function exerciseTurn(context: Readonly<CoachContext>, previous?: ExerciseContext) {
   const observed = new Map(context.documents.map(document => [document.path, document]));
   const active = observed.get(context.editorRequest?.path ?? context.activeFilePath ?? '');
+  if (context.taskExcerpt) observed.set(context.taskExcerpt.path, context.taskExcerpt);
   const message = context.messages.find(entry => entry.messageId === context.trigger?.messageId) ??
     (context.trigger?.reason === 'CHAT' ? context.messages.at(-1) : undefined);
   const request = context.editorRequest ?? (message ? { text: message.text } : undefined);
@@ -390,7 +391,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     .update(JSON.stringify([inventory.workspaceFileCount, [...inventory.workspaceFiles].sort()])).digest('hex');
   const inventoryChanged = inventoryFingerprint !== previous?.inventoryFingerprint;
   const turn = {
-    locale: context.locale ?? 'pl', request, activeFilePath: active?.path,
+    locale: context.locale ?? 'pl', request, taskFilePath: context.taskFilePath, activeFilePath: active?.path,
     workspaceFiles: inventoryChanged ? inventory.workspaceFiles : undefined,
     workspaceFileCount: inventoryChanged ? inventory.workspaceFileCount : undefined,
     durableProject: memory.snapshot,
