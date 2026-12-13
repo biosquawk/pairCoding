@@ -96,14 +96,26 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     let releaseFolderRead, releaseOldReport, reportListAttempts=0, vetoCalls=0, releaseOutcome, checks=0;
     const realDateNow=Date.now;
     globalThis.workspaceClient={transportMode:'LIVE_BACKEND',getState:()=>state,onStateChanged:cb=>{listeners.add(cb);return()=>listeners.delete(cb);},
-      openDurableProject:async path=>{if(path.endsWith('/unavailable.paircoding.json'))return false;confirm(ordinary);return true;},
+      openDurableProject:async path=>{
+        if(path.endsWith('/unavailable.paircoding.json'))return false;
+        if(path.endsWith('/slow.paircoding.json')){
+          // A WebSocket snapshot can replace the project before the HTTP response.
+          confirm({...ordinary,id:'slow',name:'slow',projectFile:path});
+          await new Promise(resolve=>{globalThis.releaseOpen=resolve;});
+          return true;
+        }
+        confirm(ordinary);
+        return true;
+      },
       createDurableProject:async (path,name)=>{globalThis.creationAttempts.push([path,name]);return false;},
       listFolders:async path=>{
         if(path==='/fixture/exercise')return {path,parent:'/fixture',directories:[],projectFiles:[]};
         if(path==='/delayed-missing')await new Promise(resolve=>{releaseFolderRead=resolve;});
         if(path==='/missing' || path==='/delayed-missing')throw Error('Missing fixture folder.');
         if(path==='/fixture' && folderUnavailable)throw Error('This folder is no longer available.');
-        return {path:'/fixture',parent:null,directories:[],projectFiles:[{name:'unavailable.paircoding.json',path:'/fixture/unavailable.paircoding.json'}]};
+        return {path:'/fixture',parent:null,directories:[],projectFiles:[
+          {name:'unavailable.paircoding.json',path:'/fixture/unavailable.paircoding.json'},
+          {name:'slow.paircoding.json',path:'/fixture/slow.paircoding.json'}]};
       },
       listProjectFiles:async()=>({path:'/fixture',parent:null,directories:[]}),
       closeDurableProject:async()=>{
@@ -411,6 +423,15 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await run('workspaceFixture.start()');
   await run('workspaceFixture.releaseClose()');
   await expect(page.getByRole('alert')).toHaveCount(0);
+  await run('workspaceFixture.click("#sidebar-tab-files")');
+  await openProject.click({timeout:3000});
+  await picker.getByRole('button',{name:/slow.paircoding.json/}).click();
+  await expect(page.locator('#sidebar-tab-chat')).toHaveAttribute('aria-selected','true');
+  await run('globalThis.releaseOpen()');
+  await expect(picker).toHaveCount(0,{timeout:2000});
+  await run('workspaceFixture.click("#sidebar-tab-files")');
+  await expect(openProject).toBeEnabled();
+  await expect(page.locator('strong[title="/fixture/slow.paircoding.json"]')).toBeVisible();
   assert.deepEqual(errors,[]);
   if (coverage) {
     const scripts = await saveChromiumSourceCoverage(page, origin, temp, coverage);

@@ -301,6 +301,8 @@ export default function App() {
     setLastReadChat(0);
     if (!projectChanged) return;
     localeChange.current++;
+    // The new snapshot can unmount the picker before its open request resolves.
+    setFolderPickerMode(null);
     setProjectActionError('');
     setIsSettingsModalOpen(false);
     setIsFinishModalOpen(false);

@@ -87,11 +87,16 @@ export function FolderPicker({list,open,blocked,onClose,mode='exercise',create,a
     dialog.current?.focus();
     try {
       const completed=await chooseAction(mode,folder,open,create,name,projectFile);
-      if(!alive.current)return;
-      if(completed)onClose();
-      else setError(t('Nie zmieniono bieżącego projektu. Sprawdź komunikat błędu.'));
-    } catch(e) {if(alive.current)setError(e instanceof Error?e.message:String(e));}
-    finally {openingRef.current=false;if(alive.current)setOpening(false);}
+      if(alive.current) {
+        if(completed)onClose();
+        else setError(t('Nie zmieniono bieżącego projektu. Sprawdź komunikat błędu.'));
+      }
+    } catch(e) {
+      if(alive.current)setError(e instanceof Error?e.message:String(e));
+    } finally {
+      openingRef.current=false;
+      if(alive.current)setOpening(false);
+    }
   }
   return <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
     <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="folder-picker-title" aria-busy={opening} tabIndex={-1}
