@@ -211,14 +211,18 @@ export class MonacoLspBridge {
       const provided = this.binding.builtin?.(entry.model,request,flight.abort.signal);
       if (!provided) { this.flight=undefined; return; }
       const response = await provided;
-      if (this.dead || this.flight !== flight || flight.abort.signal.aborted || this.active() !== entry ||
-        response.requestId !== request.requestId || !sameStamp(response.stamp,request.stamp)) return;
+      if (this.flight !== flight) return;
       this.flight = undefined;
-      if (response.items.some(item=>item.additionalTextEdits.length!==0)) return;
-      if (this.binding.features?.()?.completion !== true) return;
+      if (!this.canPresent(flight, response)) return;
       this.binding.localStatus?.('ON',this.effectiveDiagnostics,null);
       this.acceptance.present(response);
     } catch (e) { if(task && this.flight===task) { this.cancelFlight(); this.binding.localStatus?.('FAILED',this.effectiveDiagnostics,String(e)); this.problem(e); } }
+  }
+  private canPresent({entry, request, abort}: Flight, response: CompleteResult): boolean {
+    return !this.dead && !abort.signal.aborted && this.active() === entry &&
+      response.requestId === request.requestId && sameStamp(response.stamp, request.stamp) &&
+      response.items.every(item => item.additionalTextEdits.length === 0) &&
+      this.binding.features?.()?.completion === true;
   }
   getModelSnapshots(): readonly ModelSnapshot[] { return [...this.entries.values()].filter(e => !e.tombstone && !e.model.isDisposed()).map(e => this.snapshot(e)); }
   /** Tags a real Monaco mutation, never performs a second persistence write. */
@@ -243,22 +247,7 @@ export class MonacoLspBridge {
         this.prepareFloor = null; this.blocked = false;
       }
       void this.refreshLocalFeatures();
-      if (previous) {
-        try {
-          const state=this.current(),pos=this.editor.getPosition();
-          // Disk-version/request-generation changes are expected after a save; all
-          // physical buffer, connection, scope and control fields remain exact.
-          const saveMetadata=new Set(['baseDocumentVersion','documentVersion','requestGeneration']);
-          const samePhysical=Object.keys(previous.stamp).every(key=>saveMetadata.has(key) ||
-            previous.stamp[key as keyof DocumentStamp]===state.stamp[key as keyof DocumentStamp]);
-          if (mayAccept(state) && samePhysical &&
-            state.stamp.baseDocumentVersion>=previous.stamp.baseDocumentVersion && pos &&
-            pos.lineNumber===previous.position.line && pos.column===previous.position.column) {
-            const expected={stamp:{...state.stamp},position:{...pos}};
-            void this.requestAt(previous.trigger,expected);
-          }
-        } catch { /* Missing/retired authority never creates a replacement request. */ }
-      }
+      if (previous) this.resumeCompletionAfterSave(previous);
       return;
     }
     if (event.type === 'FILE_OPERATION') {
@@ -274,6 +263,22 @@ export class MonacoLspBridge {
       this.blocked = true; }
     this.invalidate(event.type);
   }
+  private resumeCompletionAfterSave(previous: CompleteRequest) {
+    try {
+      const state=this.current(),pos=this.editor.getPosition();
+      // Disk-version/request-generation changes are expected after a save; all
+      // physical buffer, connection, scope and control fields remain exact.
+      const saveMetadata=new Set(['baseDocumentVersion','documentVersion','requestGeneration']);
+      const samePhysical=Object.keys(previous.stamp).every(key=>saveMetadata.has(key) ||
+        previous.stamp[key as keyof DocumentStamp]===state.stamp[key as keyof DocumentStamp]);
+      if (mayAccept(state) && samePhysical &&
+        state.stamp.baseDocumentVersion>=previous.stamp.baseDocumentVersion && pos &&
+        pos.lineNumber===previous.position.line && pos.column===previous.position.column) {
+        const expected={stamp:{...state.stamp},position:{...pos}};
+        void this.requestAt(previous.trigger,expected);
+      }
+    } catch { /* Missing/retired authority never creates a replacement request. */ }
+  }
   private diagnosticState(): LocalFeatureState | 'N/A' {
     const entry=this.active();
     if (!entry || !this.binding.builtin?.hasDiagnostics?.(entry.model)) return 'N/A';
@@ -281,31 +286,44 @@ export class MonacoLspBridge {
   }
   private featureGeneration=0;
   private effectiveDiagnostics:LocalFeatureState|'N/A'='N/A';
+  private diagnosticsCurrent(entry: Entry, version: number, generation: number): boolean {
+    if (this.dead || generation !== this.featureGeneration || entry !== this.active() ||
+        entry.tombstone || entry.model.isDisposed() || entry.model.getVersionId() !== version) return false;
+    try { return !!this.binding.readAuthority(this.snapshot(entry)); }
+    catch { return false; } // A retired session can disappear while a local worker is awaiting a result.
+  }
   private async refreshLocalFeatures() {
     const generation=++this.featureGeneration, entry=this.active(), provider=this.binding.builtin;
     const flags=this.binding.features?.();
-    const current=()=>!this.dead && generation===this.featureGeneration && entry===this.active() && !!entry && !entry.model.isDisposed() && !!this.binding.readAuthority(this.snapshot(entry));
     if (!entry || !provider) { this.binding.localStatus?.('OFF','N/A',null); return; }
     const version=entry.model.getVersionId(), diagnosticState=this.diagnosticState();
+    const current = () => this.diagnosticsCurrent(entry,version,generation);
     this.effectiveDiagnostics=diagnosticState;
     this.binding.localStatus?.(flags?.completion ? 'INDEXING':'OFF',diagnosticState,null);
     if (!flags?.completion && diagnosticState!=='INDEXING') return;
     try {
       const ready=await provider.ready?.(entry.model);
-      if (!current() || entry.model.getVersionId()!==version) return;
-      if (!ready) { this.binding.localStatus?.('OFF',diagnosticState==='N/A'?'N/A':'OFF',null); return; }
+      if (!current()) return;
+      if (!ready) {
+        this.effectiveDiagnostics=diagnosticState==='N/A'?'N/A':'OFF';
+        this.binding.localStatus?.('OFF',this.effectiveDiagnostics,null);
+        return;
+      }
       const markers=diagnosticState==='INDEXING' ? await provider.diagnostics?.(entry.model) : null;
-      if (!current() || entry.model.getVersionId()!==version) return;
+      if (!current()) return;
       this.monaco.editor.setModelMarkers(entry.model,this.markerOwner,markers ?? []);
       this.effectiveDiagnostics=diagnosticState==='INDEXING'?'ON':diagnosticState;
       this.binding.localStatus?.(flags?.completion?'ON':'OFF',this.effectiveDiagnostics,null);
     } catch (e) {
       if (!current()) return;
-      this.monaco.editor.setModelMarkers(entry.model,this.markerOwner,[]);
-      this.effectiveDiagnostics=diagnosticState==='N/A'?'N/A':flags?.diagnostics?'FAILED':'OFF';
-      this.binding.localStatus?.(flags?.completion?'FAILED':'OFF',this.effectiveDiagnostics,String(e));
-      this.problem(e);
+      this.localWorkerFailed(entry,diagnosticState,!!flags?.completion,e);
     }
+  }
+  private localWorkerFailed(entry: Entry, diagnostics: LocalFeatureState|'N/A', completion: boolean, error: unknown) {
+    this.monaco.editor.setModelMarkers(entry.model,this.markerOwner,[]);
+    this.effectiveDiagnostics=diagnostics==='INDEXING'?'FAILED':diagnostics;
+    this.binding.localStatus?.(completion?'FAILED':'OFF',this.effectiveDiagnostics,String(error));
+    this.problem(error);
   }
   dispose() {
     if (this.dead) return;

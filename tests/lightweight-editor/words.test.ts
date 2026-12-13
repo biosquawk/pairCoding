@@ -9,7 +9,7 @@ const output=await build({entryPoints:['src/services/builtinLanguageRegistry.ts'
     b.onResolve({filter:/monaco-editor\/esm\/vs\/language\/typescript\/tsMode\.js$/},()=>({path:'mode',namespace:'unit-browser'}));
     b.onLoad({filter:/.*/,namespace:'unit-browser'},()=>({contents:'export {};',loader:'js'}));
   }}]});
-const {createBuiltinLanguageRegistry}=await import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0].text).toString('base64')) as typeof import('../../src/services/builtinLanguageRegistry');
+const {createBuiltinLanguageRegistry,languageForPath}=await import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0].text).toString('base64')) as typeof import('../../src/services/builtinLanguageRegistry');
 import { stamp } from '../editor-language/fixtures';
 import { contentSha256 } from '../../src/language/uriCodec';
 const provider=createCurrentDocumentWordsProvider();
@@ -78,4 +78,32 @@ test('JS/TS readiness checks real public worker mirror, never calls diagnostics 
     assert.equal((await registry.diagnostics!(m))?.length,0);
     diagnostics=0;
   }
+});
+
+test('unregistered extensions and language names cannot look up inherited providers',async()=>{
+  const mode={modeConfiguration:{},setModeConfiguration(){}};
+  const registry=createBuiltinLanguageRegistry({typescript:{typescriptDefaults:mode,javascriptDefaults:mode}} as any);
+  for (const id of ['constructor','__proto__','toString','unknown']) {
+    assert.equal(languageForPath('example.'+id),'plaintext');
+    const m=model('text',id);
+    assert.equal(registry.hasDiagnostics!(m),false);
+    assert.equal(await registry.ready!(m),false);
+    assert.equal(registry(m,request('text'),new AbortController().signal),null);
+    assert.equal(await registry.diagnostics!(m),null);
+  }
+  assert.equal(languageForPath('Test.JAVA'),'java');
+});
+
+test('local worker preserves nested messages and rejects impossible ranges without clamping',async()=>{
+  const mode={modeConfiguration:{},setModeConfiguration(){}};
+  const error={messageText:{messageText:'first',next:[{messageText:'detail'}]},start:1,length:3,category:1,code:101};
+  const worker={
+    getSyntacticDiagnostics:async()=>[error,...[[-1,1],[0,-1],[0,6],[1.5,1],[1,undefined]].map(([start,length])=>({...error,start,length}))],
+    getSemanticDiagnostics:async()=>[0,2].map(category=>({...error,start:4,length:0,messageText:'extra',category})),
+  };
+  const registry=createBuiltinLanguageRegistry({typescript:{typescriptDefaults:mode,javascriptDefaults:mode,
+    getTypeScriptWorker:async()=>async()=>worker},MarkerSeverity:{Error:8,Warning:4,Info:2}} as any);
+  const items=await registry.diagnostics!(model('text','typescript'));
+  assert.deepEqual(items?.map(item=>[item.startColumn,item.endColumn,item.message,item.severity,item.code]),
+    [[2,5,'first\ndetail',8,'101'],[5,5,'extra',4,'101'],[5,5,'extra',2,'101']]);
 });

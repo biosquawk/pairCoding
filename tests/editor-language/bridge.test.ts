@@ -107,3 +107,74 @@ test('language subscription failure is isolated: manual models stay intact, widg
   assert.doesNotThrow(()=>new MonacoLspBridge(h.monaco,h.editor,h.binding));
   assert.equal(h.primary.content,content);assert.equal(h.widgets.length,0);assert.equal(h.primary.event.callbacks.size,0);assert.ok(h.problems.includes('transport unavailable'));
 });
+
+test('arrow navigation wraps, keeps focus and Tab inserts only the highlighted suggestion',async t=>{
+  const h=harness();t.after(()=>h.bridge.dispose());
+  h.complete=async request=>{
+    const response=result(request.stamp,request.requestId);
+    const first=response.items[0];
+    response.items.push({...first,id:'second',label:'other',primary:{...first.primary,text:'other()'}});
+    return response;
+  };
+  await h.bridge.requestCompletion(null);
+  const keys=h.monaco.KeyCode;
+  const selection=()=>shown(h).map((child:any)=>child.attrs.get('aria-selected'));
+  assert.deepEqual(selection(),['true','false']);
+  h.key(keys.UpArrow);assert.deepEqual(selection(),['false','true']);
+  h.key(keys.DownArrow);assert.deepEqual(selection(),['true','false']);
+  h.key(keys.DownArrow);h.key(keys.Tab);
+  assert.equal(h.primary.content,'obj.other()');assert.equal(h.primary.pushes,1);
+  assert.equal(shown(h).length,0);
+});
+
+test('a discarded mismatched completion is finished and autosave cannot replay it',async t=>{
+  const h=harness();t.after(()=>h.bridge.dispose());
+  h.complete=async request=>result(request.stamp,'unrelated');
+  await h.bridge.requestCompletion(null);
+  assert.equal(shown(h).length,0);
+  h.authorityStamp={...h.authorityStamp,baseDocumentVersion:3,documentVersion:3};
+  h.revision++;h.emit({type:'AUTOSAVE_ACK'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.requests.length,1);
+  assert.equal(h.primary.pushes,0);
+});
+
+test('a retired document cannot publish late diagnostics or report an unhandled lookup error',async t=>{
+  const h=harness();t.after(()=>h.bridge.dispose());
+  let finish!:(value:any[])=>void;
+  const pending=new Promise<any[]>(resolve=>finish=resolve);
+  const statuses:string[]=[];
+  h.binding.localStatus=(_completion,diagnostics)=>statuses.push(diagnostics);
+  Object.assign(h.binding.builtin!,{ready:async()=>true,hasDiagnostics:()=>true,diagnostics:()=>pending});
+  h.revision++;h.emit({type:'AUTHORITY_CHANGED'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(statuses.at(-1),'INDEXING');
+  h.binding.readAuthority=()=>{throw new Error('model retired');};
+  finish([{message:'obsolete'}]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.markers.get(h.primary),[]);
+  assert.equal(statuses.includes('ON'),false);
+});
+
+test('local diagnostics recover after a worker failure without enabling disabled completion',async t=>{
+  const h=harness();t.after(()=>h.bridge.dispose());
+  h.binding.features=()=>({completion:false,diagnostics:true});
+  const statuses:string[][]=[];
+  h.binding.localStatus=(completion,diagnostics)=>statuses.push([completion,diagnostics]);
+  let fails=true;
+  Object.assign(h.binding.builtin!,{ready:async()=>true,hasDiagnostics:()=>true,diagnostics:async()=>{
+    if(fails)throw new Error('worker failed');
+    return [{message:'current'}];
+  }});
+  h.revision++;h.emit({type:'AUTHORITY_CHANGED'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(statuses.at(-1),['OFF','FAILED']);
+  assert.deepEqual(h.markers.get(h.primary),[]);
+  assert.deepEqual(h.problems,['worker failed']);
+  fails=false;
+  h.revision++;h.emit({type:'AUTHORITY_CHANGED'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(statuses.at(-1),['OFF','ON']);
+  assert.deepEqual(h.markers.get(h.primary),[{message:'current'}]);
+  assert.equal(h.requests.length,0);
+});
