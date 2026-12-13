@@ -1,11 +1,11 @@
 /** Durable original public RUN acceptance. This does not claim process start or terminal success.
  * No effect replay, no later Runner/current Project inference, no wire callbacks. */
 import type { RunRequestV2, RunV2 } from '../../shared/runtime-v2';
-import { validateV2Request, validateRunV2 } from '../../shared/validation-v2';
+import { validateV2Request } from '../../shared/validation-v2';
 import { AppError } from '../errors';
 import type { RuntimeWorkspace } from './RuntimeWorkspace';
 import type { OriginalRunAdmission } from './RuntimeExecution';
-import { DurableMutationJournal, type MutationIdentity, type MutationOutcome, type RunAdmissionStage } from './MutationJournal';
+import { matchesRunAdmission, type DurableMutationJournal, type MutationIdentity, type MutationOutcome, type RunAdmissionStage } from './MutationJournal';
 
 export interface OriginalRunExecution {
   /** Actual neutral coordinator must call admit synchronously AFTER final plan validation,
@@ -20,21 +20,8 @@ export class RuntimeRunMutation {
     return { projectId: this.core.workspace.projectId, sessionId: request.sessionId, clientId: request.clientId,
       requestId: request.requestId, kind: 'RUN', payload: structuredClone(request) };
   }
-  private pristineRun(request: RunRequestV2, run: RunV2): boolean {
-    return run.status === 'QUEUED' && run.mode === request.mode && run.configurationGeneration === request.configurationGeneration &&
-      run.workspaceVersionAtStart === request.expectedWorkspaceVersion && run.startedAt === null && run.finishedAt === null &&
-      run.exitCode === null && run.outputTail === '' && !run.outputTruncated && !run.workspaceChangedDuringRun &&
-      run.processProblem === null && run.serviceReadiness === null &&
-      run.testOutcome === (request.mode === 'RUN_TESTS' ? 'UNKNOWN' : 'NOT_APPLICABLE') && run.testCount === null;
-  }
   validate(request: RunRequestV2, stage: RunAdmissionStage): void {
-    const { result: run, plan } = stage;
-    if (!validateV2Request('RunRequest',request) || !validateRunV2(run) || !this.pristineRun(request,run) ||
-        plan.ownership.runId !== run.runId || plan.profile.id !== run.profileId || plan.mode !== request.mode ||
-        plan.input.projectId !== this.core.workspace.projectId || plan.input.sessionId !== request.sessionId ||
-        plan.input.identity.runId !== run.runId || plan.input.identity.profileId !== run.profileId ||
-        plan.input.identity.configurationGeneration !== request.configurationGeneration ||
-        plan.input.identity.workspaceVersion !== request.expectedWorkspaceVersion)
+    if (!matchesRunAdmission(this.core.workspace.projectId,request,stage))
       throw Error('Original RUN admission does not match the retained immutable request/plan');
   }
   async execute(original: RunRequestV2): Promise<MutationOutcome<RunV2>> {

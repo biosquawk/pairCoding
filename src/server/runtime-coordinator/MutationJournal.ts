@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { RunV2 } from '../../shared/runtime-v2';
+import type { RunRequestV2, RunV2 } from '../../shared/runtime-v2';
+import { validateV2Request, validateRunV2 } from '../../shared/validation-v2';
 import type { ExecutionPlan } from '../execution/ports';
 import type { RetainedRunPolicy } from './RuntimeExecution';
 import type { SettingsTransactionIdentity } from '../settings-v2';
@@ -22,29 +23,44 @@ export type RunEffectDispatch = 'NOT_DISPATCHED' | 'MAY_HAVE_BEEN_DISPATCHED' | 
 const RUN_PROTOCOL = 'ORIGINAL_RUN_ADMISSION_V1';
 type RecordBody = { version: 1; identity: MutationIdentity; fingerprint: string; outcome: MutationOutcome<unknown>;
   settingsStage?: SettingsResultStage<unknown>; runProtocol?: typeof RUN_PROTOCOL; runStage?: RunAdmissionStage; runDispatch?: RunEffectDispatch };
+function pristineRun(request: RunRequestV2, run: RunV2): boolean {
+  return run.status === 'QUEUED' && run.mode === request.mode && run.configurationGeneration === request.configurationGeneration &&
+    run.workspaceVersionAtStart === request.expectedWorkspaceVersion && run.startedAt === null && run.finishedAt === null &&
+    run.exitCode === null && run.outputTail === '' && !run.outputTruncated && !run.workspaceChangedDuringRun &&
+    run.processProblem === null && run.serviceReadiness === null &&
+    run.testOutcome === (request.mode === 'RUN_TESTS' ? 'UNKNOWN' : 'NOT_APPLICABLE') && run.testCount === null;
+}
+
+export function matchesRunAdmission(projectId: string, request: RunRequestV2, stage: RunAdmissionStage): boolean {
+  const {result: run, plan} = stage;
+  return validateV2Request('RunRequest', request) && validateRunV2(run) && pristineRun(request,run) &&
+    plan?.ownership?.runId === run.runId && plan.profile?.id === run.profileId && plan.mode === request.mode &&
+    plan.input?.projectId === projectId && plan.input.sessionId === request.sessionId &&
+    plan.input.identity?.runId === run.runId && plan.input.identity.profileId === run.profileId &&
+    plan.input.identity.configurationGeneration === request.configurationGeneration &&
+    plan.input.identity.workspaceVersion === request.expectedWorkspaceVersion;
+}
+
 const validRunStage = (body: RecordBody): boolean => {
   if (body.runProtocol !== undefined && (body.identity.kind !== 'RUN' || body.runProtocol !== RUN_PROTOCOL)) return false;
   if (body.runDispatch !== undefined && (!body.runStage || body.runProtocol !== RUN_PROTOCOL ||
       !['NOT_DISPATCHED','MAY_HAVE_BEEN_DISPATCHED','REVOKED'].includes(body.runDispatch))) return false;
   if (body.runStage === undefined) return true;
-  const s = body.runStage, payload = body.identity.payload as Record<string, unknown> | null;
-  return body.runProtocol === RUN_PROTOCOL && !!payload && !!s.result && !!s.plan && !!s.policy &&
-    s.result.status === 'QUEUED' && s.result.runId === s.plan.ownership?.runId &&
-    s.plan.input?.projectId === body.identity.projectId && s.plan.input.sessionId === body.identity.sessionId &&
-    s.result.configurationGeneration === payload.configurationGeneration && s.result.mode === payload.mode &&
-    s.result.workspaceVersionAtStart === payload.expectedWorkspaceVersion &&
-    typeof s.policy.managedCacheRoot === 'string' && path.isAbsolute(s.policy.managedCacheRoot) &&
+  const s = body.runStage, request = body.identity.payload as RunRequestV2;
+  return body.runProtocol === RUN_PROTOCOL && !!s && matchesRunAdmission(body.identity.projectId,request,s) &&
+    request.sessionId === body.identity.sessionId && request.clientId === body.identity.clientId && request.requestId === body.identity.requestId &&
+    typeof s.policy?.managedCacheRoot === 'string' && path.isAbsolute(s.policy.managedCacheRoot) &&
     (s.policy.serviceNetwork === null || typeof s.policy.serviceNetwork === 'string');
 };
 const validStage = (body: RecordBody): boolean => {
   const s = body.settingsStage;
-  if (!s) return true;
-  return body.identity.kind === 'SAVE' && !!s.identity && s.result !== undefined &&
+  if (s === undefined) return true;
+  return !!s && body.identity.kind === 'SAVE' && !!s.identity && s.result !== undefined &&
     (['requestId','clientId','sessionId'] as const).every(k => s.identity[k] === body.identity[k]) &&
     Number.isSafeInteger(s.identity.expectedWorkspaceVersion) && s.identity.expectedWorkspaceVersion >= 0 &&
     !!body.identity.payload && typeof body.identity.payload === 'object' &&
     s.identity.expectedWorkspaceVersion === (body.identity.payload as { expectedWorkspaceVersion?: unknown }).expectedWorkspaceVersion &&
-    /^[a-f0-9]{64}$/.test(s.identity.payloadSha256);
+    typeof s.identity.payloadSha256 === 'string' && /^[a-f0-9]{64}$/.test(s.identity.payloadSha256);
 };
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_RECORD = 8 * 1024 * 1024;
@@ -92,6 +108,16 @@ export class DurableMutationJournal {
     if (bytes.length > MAX_RECORD) throw Error('Mutation outcome exceeds durable bound');
     return bytes;
   }
+  private decodeRecord(name: string, bytes: Buffer): RecordBody {
+    const stored = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(bytes));
+    const body = stored?.body as RecordBody;
+    if (!body || body.version !== 1 || stored.sha256 !== sha256(canonical(body)) ||
+        body.fingerprint !== sha256(canonical(body.identity)) || this.key(body.identity) + '.json' !== name ||
+        !validStage(body) || !validRunStage(body) || !body.outcome || !Object.hasOwn(body.outcome, 'result') ||
+        !['UNKNOWN','COMMITTED','DEFINITIVELY_ABORTED'].includes(body.outcome.state) ||
+        (body.outcome.state !== 'COMMITTED' && body.outcome.result !== null)) throw Error('Invalid mutation journal record');
+    return body;
+  }
   private load(): void {
     const names = fs.readdirSync(this.directory);
     if (names.length > (this.options.maxEntries ?? 10000) * 2 + 4) throw Error('Journal inventory exceeds bound');
@@ -104,12 +130,7 @@ export class DurableMutationJournal {
       // Partial writes/unknown names are uncertainty, not permission to forget reservations.
       if (!/^[a-f0-9]{64}\.json$/.test(name)) throw Error('Unreconciled mutation journal entry');
       const bytes = readRecord(path.join(this.directory, name), MAX_RECORD)!;
-      const stored = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(bytes));
-      const body = stored.body as RecordBody;
-      if (!body || body.version !== 1 || stored.sha256 !== sha256(canonical(body)) ||
-          body.fingerprint !== sha256(canonical(body.identity)) || this.key(body.identity) + '.json' !== name ||
-          !validStage(body) || !validRunStage(body) || !body.outcome || !['UNKNOWN','COMMITTED','DEFINITIVELY_ABORTED'].includes(body.outcome.state) ||
-          (body.outcome.state !== 'COMMITTED' && body.outcome.result !== null)) throw Error('Invalid mutation journal record');
+      const body = this.decodeRecord(name, bytes);
       this.records.set(name.slice(0, -5), body); this.bytes += bytes.length;
     }
     if (this.records.size > (this.options.maxEntries ?? 10000) || this.bytes > (this.options.maxBytes ?? 128*1024*1024)) throw Error('Mutation journal exhausted');

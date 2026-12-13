@@ -13,6 +13,38 @@ async function fixture(t:test.TestContext){
  return {...f,directory,get journal(){return journal;},mutations:new RuntimeRunMutation(f.core,journal,f.execution),
  async reopen(){await journal.close();journal=new DurableMutationJournal(directory);}};
 }
+test('UNIT restart validates the original queued run against its request and plan before exposing recovery', async t => {
+  const f=await fixture(t),stageRun=f.journal.stageRun.bind(f.journal);
+  f.journal.stageRun=(...args)=>{stageRun(...args);throw Error('interrupted after fsync');};
+  assert.deepEqual(await f.mutations.execute(f.request()),{state:'UNKNOWN',result:null});
+  const [reservation]=f.journal.runAdmissions();
+  assert.throws(()=>f.journal.assertNoPendingRuns(),{code:'RUN_IN_PROGRESS'});
+  await f.journal.close();
+  const file=path.join(f.directory,fs.readdirSync(f.directory).find(name=>name.endsWith('.json'))!);
+  const original=fs.readFileSync(file);
+  for (const change of [
+    (body:any)=>{body.runProtocol='UNSUPPORTED';},
+    (body:any)=>{body.runDispatch='UNRECOGNIZED';},
+    (body:any)=>{delete body.runStage;},
+    (body:any)=>{body.runStage.result.finishedAt=new Date().toISOString();},
+    (body:any)=>{body.runStage.plan.input.identity.workspaceVersion++;},
+    (body:any)=>{body.runStage.plan.mode='UNKNOWN';},
+    (body:any)=>{body.runStage.policy.managedCacheRoot='relative';},
+    (body:any)=>{body.outcome={state:'COMMITTED'};},
+  ]) {
+    const body=JSON.parse(original.toString()).body;
+    change(body);
+    const changed=canonical({body,sha256:sha256(canonical(body))});
+    fs.writeFileSync(file,changed);
+    await assert.rejects(f.reopen(),/Invalid mutation journal record/);
+    assert.equal(fs.readFileSync(file,'utf8'),changed);
+  }
+  fs.writeFileSync(file,original);
+  await f.reopen();
+  assert.deepEqual(f.journal.runAdmissions(),[reservation]);
+  assert.throws(()=>f.journal.assertNoPendingRuns(),{code:'RUN_IN_PROGRESS'});
+  assert.equal(f.fake.calls.some(args=>args[0]==='create'),false);
+});
 test('UNIT actual create sees fsynced MAY in original admission before executor effect; active revoke and second native owner excluded',async t=>{
  const f=await fixture(t),run=f.fake.run.bind(f.fake);let checked=false;
  f.fake.run=async args=>{if(args[0]==='create'){
