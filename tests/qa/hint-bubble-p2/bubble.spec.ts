@@ -10,6 +10,21 @@ test.beforeAll(async () => {
   url = `http://127.0.0.1:${address.port}/tests/qa/hint-bubble-p2/index.html?mock=1`;
 });
 test.afterAll(async () => { await server?.close(); });
+
+test('the first resize key shrinks a hint already constrained by the editor width', async ({ page }) => {
+  await page.goto(url);
+  await expect(page.getByRole('textbox', { name: 'Edytor pliku main.py' })).toBeVisible();
+  await page.getByLabel('Szerokość kontenera', { exact: true }).fill('300');
+  await page.getByRole('button', { name: 'Pokaż wskazówkę', exact: true }).click();
+  const bubble = page.getByRole('region', { name: 'Wskazówka trenera', exact: true });
+  const parent = page.getByTestId('editor-content-container');
+  await expect(bubble).toHaveAttribute('data-hint-mode', 'overlay');
+  await expect.poll(async () => (await bubble.boundingBox())?.width).toBe((await parent.boundingBox())?.width);
+  const before = (await bubble.boundingBox())!.width;
+  await bubble.getByRole('button', { name: 'Zmień rozmiar wskazówki (strzałki)', exact: true }).press('ArrowLeft');
+  await expect.poll(async () => (await bubble.boundingBox())?.width).toBe(before - 12);
+});
+
 test('measured actual EditorPanel: drag/resize, parent split, selection fallback, mobile close', async ({ page, browser }, info) => {
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto(url);
