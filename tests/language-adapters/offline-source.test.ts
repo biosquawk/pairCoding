@@ -9,6 +9,12 @@ import {contentSha256, normalizeContent} from '../../src/language/uriCodec';
 import {LanguageAckLedger} from '../../src/server/language/LanguageAckLedger';
 import {createRuntimeWorkspace, type RuntimeWorkspace} from '../../src/server/runtime-coordinator/RuntimeWorkspace';
 import {RuntimeLanguageSource} from '../../src/server/runtime-coordinator/RuntimeLanguageSource';
+import {RuntimeLanguageOwner, type RuntimeLanguagePeer} from '../../src/server/runtime-coordinator/RuntimeLanguageOwner';
+import {createRuntimeExecutionLayout} from '../../src/server/runtime-coordinator/RuntimeExecutionLayout';
+import {createPreparedRuntimeResolver} from '../../src/server/runtime-coordinator/PreparedRuntimeResolver';
+import {LanguageProcessAdmission} from '../../src/server/language/DockerLanguageProcess';
+import {DiskLanguageProcessJournal} from '../../src/server/language/LanguageProcessJournal';
+import type {RuntimeStartup} from '../../src/server/runtime-coordinator/RuntimeStartup';
 import type {LanguageClientMessage, OpenOrChange} from '../../src/shared/language-v2';
 import type {SelectedLanguageLease} from '../../src/server/language/SelectedCacheLanguageAuthority';
 
@@ -163,4 +169,106 @@ test('offline save receipts are tied to the committed document even if the optio
   assert.equal(readFileSync(f.disk,'utf8'),'x = 3\n');
   source.retire();
   assert.equal(source.readCommittedSave(request,ids.receiptId),null);
+});
+
+async function offlineOwner(t:TestContext) {
+  const local = await localSource(t);
+  const {core, auth, f} = local;
+  const layout = createRuntimeExecutionLayout(join(f.root,'app'),f.projectRoot,core.workspace.projectId);
+  let attempts = 0;
+  const forbidden = () => { attempts++; throw Error('remote operation in offline mode'); };
+  const runtime = structuredClone(f.runtime);
+  runtime.config.languageFeatures = {completion:false,diagnostics:false};
+  const startup:RuntimeStartup = {
+    arguments:{runtimeConfigPath:runtime.configPath,preparedRuntimeRoots:[]}, rootSource:'EXPLICIT', core, close:()=>core.close(),
+    configuration:{configurationGeneration:runtime.configurationGeneration,resolved:runtime,problem:null},
+    prepared:createPreparedRuntimeResolver({outputRoots:[]},{run:forbidden}),
+  };
+  const options = {startup,layout,admission:new LanguageProcessAdmission(), assertCurrent(){core.session.assertClient(auth.clientId,auth.sessionId);},
+    transport:{run:forbidden}, driver:{engineId:forbidden,command:forbidden,inspect:forbidden,attach:forbidden}};
+  const owner = new RuntimeLanguageOwner(options);
+  const peer:RuntimeLanguagePeer={id:'peer',clientId:auth.clientId,connectionGeneration:'conn1',
+    assertCurrent:options.assertCurrent, emit:()=>{}};
+  return {...local,owner,peer,options,runtime,attempts:()=>attempts};
+}
+
+test('disconnected clients cannot reuse drafts across reconnects and ordinary writes still commit once',async t=>{
+  const {owner,peer,open,auth,path,saveSettings,attempts,f} = await offlineOwner(t);
+  assert.equal(owner.view().state,'OFF');
+  assert.equal(owner.bootstrap(),null);
+  assert.equal(owner.scopeChanged(),false);
+  assert.equal(owner.ownsCommit({actor:'STUDENT',workspaceVersion:1}),false);
+  await assert.rejects(owner.handle('peer',open), {code:'LANGUAGE_OWNER_REQUIRED'});
+  await owner.connect(peer);
+  owner.published();
+  const first = owner.bootstrap()!;
+  // The archived profile identifies pylsp. Only the live view carries readiness.
+  assert.equal(first.provider,'remote');
+  assert.equal(attempts(),0);
+  const view = await owner.readProjection(async()=>owner.view());
+  assert.equal(view.state,'OFF');
+  if (open.type !== 'LANGUAGE_OPEN') assert.fail();
+  const stamp = {...open.payload.stamp, connectionGeneration:first.connectionGeneration,
+    providerGeneration:view.providerGeneration, shadowGeneration:first.shadowGeneration};
+  const message:LanguageClientMessage = {...open, payload:{...open.payload,stamp}};
+  await owner.handle('peer',message);
+  assert.ok(owner.hasOverlay(path));
+  await assert.rejects(owner.handle('foreign',message), {code:'LANGUAGE_OWNER_REQUIRED'});
+  owner.sourceChanged();
+  owner.revoke();
+  assert.equal(owner.bootstrap(),null);
+  assert.equal(owner.view().state,'INDEXING');
+  await owner.connect({...peer,connectionGeneration:'conn2'});
+  owner.published();
+  assert.equal(owner.bootstrap()?.connectionGeneration,'conn2');
+  assert.equal(owner.hasOverlay(path),false);
+  await assert.rejects(owner.handle('peer',message), /stale/);
+  assert.equal(owner.scopeChanged(),false);
+  await saveSettings();
+  assert.equal(owner.scopeChanged(),true);
+  await owner.rebootstrap();
+  owner.published();
+  assert.equal(owner.scopeChanged(),false);
+  assert.equal(await owner.retire(),true);
+  const writes:string[] = [];
+  const result = await owner.writeWithAck({...auth,path,content:'x = 42\n',baseVersion:1},
+    {peerId:'peer',transactionMessageId:'save',languageDocumentMessageId:null,receiptId:'receipt'},
+    peer.assertCurrent, doc=>writes.push('publish '+doc.version),doc=>writes.push('commit '+doc.version));
+  assert.deepEqual(writes,['commit '+result.version,'publish '+result.version]);
+  assert.equal(readFileSync(f.disk,'utf8'),'x = 42\n');
+  assert.equal(attempts(),0);
+});
+
+test('missing archived configuration or receipt cannot enable a remote provider or start a process', async t=>{
+  const {owner, peer, options, runtime, attempts} = await offlineOwner(t);
+  const configuration = {configurationGeneration:'cfg',resolved:null,problem:{
+    code:'MISSING', message:'missing',recovery:'configure',retryable:true}};
+  const missing = new RuntimeLanguageOwner({...options,startup:{...options.startup,configuration}});
+  await missing.connect(peer);
+  assert.equal(missing.view().problem?.code,'LANGUAGE_CONFIGURATION_REQUIRED');
+  assert.equal(missing.bootstrap(),null);
+  assert.ok(await missing.retire());
+  runtime.config.languageFeatures = {completion:true,diagnostics:false};
+  await owner.connect(peer);
+  assert.equal(owner.view().problem?.code,'LANGUAGE_RECEIPT_REQUIRED');
+  assert.equal(owner.bootstrap(),null);
+  assert.equal(attempts(),0);
+  assert.ok(await owner.retire());
+});
+
+test('foreign recovery records never authorize inspection of another project', async t => {
+  const {f, options, owner, peer, attempts} = await offlineOwner(t);
+  const {layout} = options;
+  const journal = new DiskLanguageProcessJournal(join(layout.stateDirectory, 'language','journal'));
+  const {manifest, launchId, phase, workspaceDirectory, bootDirectory, stateDirectory} = f.store.materialize('diagnostics', f.authority);
+  journal.putIntent({...manifest.identity, launchId, phase, workspaceDirectory, bootDirectory, stateDirectory,
+    installationId:layout.installationId, engineId:'offline', name:'archived', createdUTC:new Date(0).toISOString(),
+    labels:{}, argv:[], schemaVersion:1});
+  assert.notEqual(manifest.identity.projectId,layout.projectId);
+  await owner.connect(peer);
+  assert.equal(owner.view().problem?.code,'LANGUAGE_OWNER_UNAVAILABLE');
+  assert.equal(owner.bootstrap(),null);
+  await assert.rejects(owner.retire(), /Foreign retained language intent/);
+  assert.equal(attempts(),0);
+  assert.equal(journal.listIntents().length,1);
 });
