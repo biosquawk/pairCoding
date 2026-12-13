@@ -30,6 +30,7 @@ export function selectTests(root=process.cwd()) {
 }
 const escape=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 const isolatedFiles = new Set([
+  'tests/backend-cutover/execution-composition.test.ts',
   'tests/backend-cutover/http-run-recovery.test.ts',
   'tests/backend-cutover/http-run-report.test.ts',
   'tests/execution/runner.test.ts',

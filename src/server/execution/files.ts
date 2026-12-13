@@ -26,8 +26,12 @@ export async function canonicalDirectory(directory: string) {
   for (const part of ['', ...directory.slice(current.length).split(path.sep).filter(Boolean)]) {
     if (part) current = path.join(current, part);
     const st = await fs.lstat(current, { bigint: true });
-    requireThat(st.isDirectory() && !st.isSymbolicLink() && await fs.realpath(current) === current,
-      'Noncanonical directory ancestry');
+    requireThat(st.isDirectory() && !st.isSymbolicLink(), 'Noncanonical directory ancestry');
+    // On Linux realpath walks the entire chain. Resolve it once after the
+    // ordered no-link checks. Other platforms can alias a component by name.
+    if (process.platform !== 'linux' || current === directory) {
+      requireThat(await fs.realpath(current) === current, 'Noncanonical directory ancestry');
+    }
   }
 }
 export async function readRegular(file: string, maxBytes: number) {
@@ -79,22 +83,20 @@ export async function fsyncDirectory(dir: string) {
 /** Atomic durable publication. Existing records are replaced only by this single-owner journal. */
 export async function durableWrite(file: string, bytes: string) {
   await canonicalDirectory(path.dirname(file));
-  const tmp=file+'.'+randomUUID()+'.tmp';
-  const fd=await fs.open(tmp,'wx',0o600);
+  const tmp = file + '.' + randomUUID() + '.tmp';
+  const fd = await fs.open(tmp, 'wx', 0o600);
   try {
-    await fd.writeFile(bytes);
-    await fd.sync();
-  }finally{
-    await fd.close();
+    try {
+      await fd.writeFile(bytes);
+      await fd.sync();
+    } finally {
+      await fd.close();
+    }
+    await fs.rename(tmp, file);
+  } catch (error) {
+    await fs.rm(tmp, { force: true });
+    throw error;
   }
-  try {
-    await fs.rename(tmp,file);
-    await fsyncDirectory(path.dirname(file));
-  }catch(e){
-    await fs.rm(tmp,{
-      force:true
-    });
-    throw e;
-  }
+  await fsyncDirectory(path.dirname(file));
   requireThat((await readRegular(file,Math.max(4*1024*1024,Buffer.byteLength(bytes)))).equals(Buffer.from(bytes)), 'Durable readback mismatch');
 }

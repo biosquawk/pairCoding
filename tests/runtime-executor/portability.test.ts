@@ -64,6 +64,62 @@ test('UNIT POSIX: writable journal/cache and unsealed input remain rejected', as
   } finally { await f.cleanup(); }
 });
 
+test('UNIT Linux checks every ancestor before resolving the complete path once per lookup', async () => {
+  const f = await fixture(), inspected: string[] = [], resolved: string[] = [];
+  const lstat = fs.lstat.bind(fs), realpath = fs.realpath.bind(fs);
+  const undo = platform('linux');
+  try {
+    mock.method(fs, 'lstat', async (file: string, options: any) => {
+      inspected.push(file);
+      return lstat(file, options);
+    });
+    mock.method(fs, 'realpath', async (file: string) => {
+      resolved.push(file);
+      return realpath(file);
+    });
+    syncBuiltinESMExports();
+    await canonicalDirectory(f.runs);
+    const parents = [f.runs];
+    while (path.dirname(parents[0]) !== parents[0]) parents.unshift(path.dirname(parents[0]));
+    assert.deepEqual(inspected, parents);
+    assert.deepEqual(resolved, [f.runs]);
+    mock.method(fs, 'realpath', async () => f.root);
+    syncBuiltinESMExports();
+    await assert.rejects(canonicalDirectory(f.runs), /ancestry/);
+  } finally { restore(); undo(); await f.cleanup(); }
+});
+
+test('UNIT Win32 still rejects an intermediate path with an alternate canonical name', async () => {
+  const f = await fixture(), undo = platform('win32');
+  try {
+    mock.method(fs, 'realpath', async (file: string) => file === f.root ? file + '-alias' : file);
+    syncBuiltinESMExports();
+    await assert.rejects(canonicalDirectory(f.runs), /ancestry/);
+  } finally { restore(); undo(); await f.cleanup(); }
+});
+
+for (const stage of ['writeFile', 'sync'] as const) {
+  test('UNIT journal ENOSPC during ' + stage + ' preserves confirmed bytes and removes its own temporary file', async () => {
+    const f = await fixture(), open = fs.open.bind(fs);
+    const target = path.join(f.root, 'journal.json');
+    try {
+      await fs.writeFile(target, 'previous');
+      const before = await fs.readdir(f.root);
+      mock.method(fs, 'open', async (name: string, ...args: any[]) => {
+        const fd = await (open as any)(name, ...args);
+        if (name.startsWith(target + '.') && name.endsWith('.tmp')) {
+          mock.method(fd, stage, async () => { throw error('ENOSPC'); });
+        }
+        return fd;
+      });
+      syncBuiltinESMExports();
+      await assert.rejects(durableWrite(target, 'new'), {code: 'ENOSPC'});
+      assert.equal(await fs.readFile(target, 'utf8'), 'previous');
+      assert.deepEqual(await fs.readdir(f.root), before);
+    } finally { restore(); await f.cleanup(); }
+  });
+}
+
 test('UNIT ancestry: reject observed symlink component even if final realpath claims canonical; no child created', async () => {
   const f = await fixture();
   const link = path.join(f.root, 'alias');

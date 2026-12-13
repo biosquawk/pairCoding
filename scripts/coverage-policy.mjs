@@ -148,6 +148,8 @@ export const boundedFiles = [
   'tests/runtime-executor/command.test.ts',
   'tests/runtime-executor/executor.test.ts',
   'tests/runtime-executor/image-identity.test.ts',
+  'tests/runtime-executor/journal-lock.test.ts',
+  'tests/runtime-executor/journal-lock-native.test.ts',
   'tests/runtime-executor/policy.test.ts',
   'tests/runtime-executor/portability.test.ts',
   'tests/runtime-executor/python-profile-id.test.ts',

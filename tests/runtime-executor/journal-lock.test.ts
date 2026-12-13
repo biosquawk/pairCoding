@@ -17,6 +17,42 @@ function intent(f: Fixture): JournalRecord {
     handle: { runId: 'run1', opaqueId: randomUUID() }, ownership: f.plan.ownership, plan: f.plan,
     phase: 'INTENT', containerId: null, exit: null, collection: null, outcome: null };
 }
+test('cancellation proof must have a string digest on write and after restart', async () => {
+  const f = await fixture();
+  try {
+    await f.journal.initialize();
+    const row: JournalRecord = {...intent(f),startDispatch:'NOT_DISPATCHED'};
+    await f.journal.reserve(row);
+    const proof = {kind:'ABSENT_INTENT' as const, evidencePath:'cancel.json',
+      evidenceSha256:['a'.repeat(64)] as any,confirmedAt:null};
+    await f.journal.withUnstartedRecovery(row, async save => {
+      row.startDispatch='REVOKED';
+      row.unstartedCancellation=proof;
+      await assert.rejects(save(), /cancellation/i);
+    });
+    assert.equal((await f.journal.read('run1')).startDispatch,'NOT_DISPATCHED');
+    const target = path.join(f.journal.directory,'run1.json');
+    const removed = {...row,phase:'REMOVED' as const,unstartedCancellation:{...proof,confirmedAt:new Date().toISOString()}};
+    await fs.writeFile(target,JSON.stringify(removed));
+    await assert.rejects(f.journal.read('run1'),/Invalid cancellation/);
+    await assert.rejects(f.journal.cancellationReceipt(removed),/Invalid cancellation/);
+    removed.unstartedCancellation.evidenceSha256='a'.repeat(64);
+    await fs.writeFile(target,JSON.stringify(removed));
+    assert.equal((await f.journal.cancellationReceipt(removed)).evidenceSha256,'a'.repeat(64));
+  } finally { await f.cleanup(); }
+});
+
+test('an update cannot write an inconsistent run identity and leave the journal unreadable', async () => {
+  const f = await fixture();
+  try {
+    await f.journal.initialize();
+    const row = intent(f);
+    await f.journal.reserve(row);
+    await assert.rejects(f.journal.update({...row,version:2 as any}),/Corrupt\/foreign journal/);
+    assert.deepEqual(await f.journal.read('run1'),row);
+  } finally { await f.cleanup(); }
+});
+
 async function holder(t: any, f: Fixture, operation: 'reserve' | 'update', record: JournalRecord, where: 'before' | 'after' = 'before') {
   const request = path.join(f.root, 'child-' + randomUUID() + '.request');
   await fs.writeFile(request, JSON.stringify({ directory: f.journal.directory, installationId: 'install', operation, record, where }));

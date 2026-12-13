@@ -43,37 +43,53 @@ async function prepareLockFile(directory:string):Promise<string> {
  * existing pinned application dependency koffi (same trust boundary as no-replace).
  * No shell/helper/TTL/PID probes, async native worker, unlink, or in-memory fallback.
  */
-async function acquireLock(file:string):Promise<()=>Promise<void>> {
-  let koffi:any, flock:any, create:any, close:any, lastError:any;
+type Koffi = typeof import('koffi');
+type WinLock = {
+  create: (file: string, access: number, share: number, security: null, creation: number, flags: number, template: number) => number | bigint;
+  close: (handle: number | bigint) => number;
+  lastError: () => number;
+};
+async function acquireLock(file: string): Promise<() => Promise<void>> {
   try {
-    koffi=require('koffi');
-    if(process.platform==='linux') flock=koffi.load('libc.so.6').func('int flock(int, int)');
-    else if(process.platform==='win32') {
-      requireThat(!!process.env.SystemRoot && path.isAbsolute(process.env.SystemRoot),'Missing trusted SystemRoot');
-      const kernel=koffi.load(path.join(process.env.SystemRoot!,'System32','kernel32.dll'));
-      // intptr_t preserves INVALID_HANDLE_VALUE (-1) and pointer-sized HANDLE values.
-      create=kernel.func('__stdcall','CreateFileW','intptr_t',['str16','uint32','uint32','void *','uint32','uint32','intptr_t']);
-      close=kernel.func('__stdcall','CloseHandle','int',['intptr_t']);
-      lastError=kernel.func('__stdcall','GetLastError','uint32',[]);
-    } else throw new Error('Unsupported journal locking platform');
-  } catch(error) { throw lockError('JOURNAL_LOCK_UNAVAILABLE','Native journal exclusion unavailable; no fallback',error); }
-  if(process.platform==='linux') {
-    const fd=await fs.open(file,constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
-    try {
-      // LOCK_EX | LOCK_NB: separate open file descriptions conflict even in one
-      // process. Closing this descriptor (also on SIGKILL) releases ownership.
-      if(flock(fd.fd,2|4)!==0) {
-        const number=koffi.errno();
-        const code=number===koffi.os.errno.EAGAIN || number===koffi.os.errno.EWOULDBLOCK ? 'EEXIST' : 'JOURNAL_LOCK_FAILED';
-        throw lockError(code,'Journal lease refused (errno '+number+')');
-      }
-      const opened=await fd.stat({ bigint:true }), named=await fs.lstat(file,{ bigint:true });
-      requireThat(opened.isFile() && !named.isSymbolicLink() && opened.nlink===1n && named.nlink===1n &&
-        opened.dev===named.dev && opened.ino===named.ino,'Journal lock identity changed');
-      requireThat((await readRegular(file,Buffer.byteLength(lockProtocol))).toString()===lockProtocol,'Journal lock protocol changed');
-      return ()=>fd.close();
-    } catch(error) { await fd.close(); throw error; }
+    const koffi: Koffi = require('koffi');
+    if (process.platform === 'linux') {
+      const flock = koffi.load('libc.so.6').func('int flock(int, int)');
+      return linuxLock(file, koffi, flock);
+    }
+    if (process.platform !== 'win32') throw new Error('Unsupported journal locking platform');
+    const root = process.env.SystemRoot;
+    requireThat(root && path.isAbsolute(root), 'Missing trusted SystemRoot');
+    const kernel = koffi.load(path.join(root, 'System32', 'kernel32.dll'));
+    // intptr_t preserves INVALID_HANDLE_VALUE (-1) and pointer-sized HANDLE values.
+    return windowsLock(file, {
+      create: kernel.func('__stdcall','CreateFileW','intptr_t',['str16','uint32','uint32','void *','uint32','uint32','intptr_t']),
+      close: kernel.func('__stdcall','CloseHandle','int',['intptr_t']),
+      lastError: kernel.func('__stdcall','GetLastError','uint32',[]),
+    });
+  } catch(error) {
+    throw lockError('JOURNAL_LOCK_UNAVAILABLE','Native journal exclusion unavailable; no fallback',error);
   }
+}
+
+async function linuxLock(file: string, koffi: Koffi, flock: (fd: number, flags: number) => number) {
+  const fd=await fs.open(file,constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
+  try {
+    // LOCK_EX | LOCK_NB: separate open file descriptions conflict even in one
+    // process. Closing this descriptor (also on SIGKILL) releases ownership.
+    if(flock(fd.fd,2|4)!==0) {
+      const number=koffi.errno();
+      const code=number===koffi.os.errno.EAGAIN || number===koffi.os.errno.EWOULDBLOCK ? 'EEXIST' : 'JOURNAL_LOCK_FAILED';
+      throw lockError(code,'Journal lease refused (errno '+number+')');
+    }
+    const opened=await fd.stat({ bigint:true }), named=await fs.lstat(file,{ bigint:true });
+    requireThat(opened.isFile() && !named.isSymbolicLink() && opened.nlink===1n && named.nlink===1n &&
+      opened.dev===named.dev && opened.ino===named.ino,'Journal lock identity changed');
+    requireThat((await readRegular(file,Buffer.byteLength(lockProtocol))).toString()===lockProtocol,'Journal lock protocol changed');
+    return ()=>fd.close();
+  } catch(error) { await fd.close(); throw error; }
+}
+
+async function windowsLock(file: string, {create, close, lastError}: WinLock) {
   // OPEN_EXISTING, GENERIC_READ|WRITE, FILE_SHARE_READ only. Every independent
   // transaction handle requests WRITE: kernel sharing checks exclude live peers,
   // including this process, while readonly marker inspection remains possible.
@@ -112,6 +128,27 @@ function cancellationIdentity(r:JournalRecord):boolean {
   return kind==='ABSENT_INTENT' ? r.containerId===null && ['INTENT','STOP_UNCONFIRMED','REMOVED'].includes(r.phase) :
     (kind===undefined || kind==='CREATED') && typeof r.containerId==='string' && /^[a-f0-9]{64}$/.test(r.containerId);
 }
+function validateCancellation(r: JournalRecord) {
+  const c = r.unstartedCancellation;
+  if (c === undefined) {
+    requireThat(r.startDispatch !== 'REVOKED' || r.phase !== 'REMOVED', 'Revoked removal lacks cancellation proof');
+    return;
+  }
+  requireThat(c && r.startDispatch === 'REVOKED' && cancellationIdentity(r) && !r.exit && !r.collection && !r.outcome &&
+    typeof c.evidencePath === 'string' && typeof c.evidenceSha256 === 'string' && /^[a-f0-9]{64}$/.test(c.evidenceSha256) &&
+    (r.phase === 'REMOVED' ? typeof c.confirmedAt === 'string' && Date.parse(c.confirmedAt) > 0 : c.confirmedAt === null),
+    'Invalid cancellation journal');
+}
+
+function protectCancellation(old: JournalRecord, record: JournalRecord, recovery: boolean) {
+  const before = old.unstartedCancellation, after = record.unstartedCancellation;
+  requireThat(recovery || canonicalJson(before ?? null) === canonicalJson(after ?? null),
+    'Cancellation requires native recovery exclusion');
+  if (before) requireThat(after && before.kind === after.kind && before.evidencePath === after.evidencePath &&
+    before.evidenceSha256 === after.evidenceSha256 && (!before.confirmedAt || before.confirmedAt === after.confirmedAt),
+    'Cancellation intent immutable');
+}
+
 export class DurableRunJournal {
   constructor(readonly directory:string, readonly installationId:string) {
     requireThat(safeId(installationId),'Invalid installation');
@@ -143,15 +180,24 @@ export class DurableRunJournal {
     }
     return records;
   }
+  private validateRecord(r: JournalRecord, runId: string) {
+    requireThat(r?.version === 1 && Number.isFinite(r.createdAt) && Number.isSafeInteger(r.revision) && r.revision >= 0 &&
+      r.handle?.runId === runId && r.ownership?.installationId === this.installationId && r.ownership.runId === runId &&
+      r.plan?.input?.identity?.runId === runId && canonicalJson(r.plan.ownership) === canonicalJson(r.ownership) &&
+      ['INTENT','CREATED','RUNNING','STOP_UNCONFIRMED','EXITED','COLLECTED','TERMINAL','REMOVED'].includes(r.phase),
+      'Corrupt/foreign journal');
+    requireThat(r.startDispatch === undefined || ['NOT_DISPATCHED','MAY_HAVE_BEEN_DISPATCHED','REVOKED'].includes(r.startDispatch),
+      'Unknown dispatch fence');
+    validateCancellation(r);
+  }
+  private async readEntry(runId: string) {
+    const bytes = await readRegular(this.filename(runId), 4 * 1024 * 1024);
+    const record = JSON.parse(bytes.toString()) as JournalRecord;
+    this.validateRecord(record, runId);
+    return {record, bytes};
+  }
   async read(runId:string):Promise<JournalRecord>{
-    const r=JSON.parse((await readRegular(this.filename(runId),4*1024*1024)).toString()) as JournalRecord;
-    requireThat(r.version===1 && Number.isFinite(r.createdAt) && Number.isSafeInteger(r.revision) && r.revision>=0 && r.handle.runId===runId && r.ownership.installationId===this.installationId && r.ownership.runId===runId && canonicalJson(r.plan.ownership)===canonicalJson(r.ownership) && r.plan.input.identity.runId===runId && ['INTENT','CREATED','RUNNING','STOP_UNCONFIRMED','EXITED','COLLECTED','TERMINAL','REMOVED'].includes(r.phase),'Corrupt/foreign journal');
-    requireThat(r.startDispatch===undefined || ['NOT_DISPATCHED','MAY_HAVE_BEEN_DISPATCHED','REVOKED'].includes(r.startDispatch),'Unknown dispatch fence');
-    if(r.unstartedCancellation)requireThat(r.startDispatch==='REVOKED' && cancellationIdentity(r) && !r.exit && !r.collection && !r.outcome &&
-      typeof r.unstartedCancellation.evidencePath==='string' && /^[a-f0-9]{64}$/.test(r.unstartedCancellation.evidenceSha256) &&
-      (r.phase==='REMOVED' ? typeof r.unstartedCancellation.confirmedAt==='string' && Number.isFinite(Date.parse(r.unstartedCancellation.confirmedAt)) && Date.parse(r.unstartedCancellation.confirmedAt)>0 : r.unstartedCancellation.confirmedAt===null),'Invalid cancellation journal');
-    if(r.startDispatch==='REVOKED' && r.phase==='REMOVED')requireThat(r.unstartedCancellation,'Revoked removal lacks cancellation proof');
-    return r;
+    return (await this.readEntry(runId)).record;
   }
   /** Cross-instance admission is atomic. An uncertain/crashed run fences new runs until reconciliation. */
   async reserve(record:JournalRecord) {
@@ -159,6 +205,7 @@ export class DurableRunJournal {
       requireThat((await this.list()).every(r=>r.phase==='REMOVED'),'Unreconciled run blocks admission');
       requireThat(record.phase==='INTENT' && record.revision===0 && !record.containerId && !record.exit && !record.collection && !record.outcome && !record.unstartedCancellation,'New reserve must be a fresh intent');
       record.startDispatch='NOT_DISPATCHED';
+      this.validateRecord(record, record.handle.runId);
       const file=this.filename(record.handle.runId);
       const fd=await fs.open(file,'wx',0o600);
       try{
@@ -178,13 +225,10 @@ export class DurableRunJournal {
     const fenceUnchanged=old.startDispatch===record.startDispatch;
     requireThat(fenceUnchanged || (old.startDispatch==='NOT_DISPATCHED' &&
       (claim && record.startDispatch==='MAY_HAVE_BEEN_DISPATCHED' || recovery && record.startDispatch==='REVOKED')),'Start dispatch fence cannot regress/change without native CAS');
-    requireThat(recovery || canonicalJson(old.unstartedCancellation??null)===canonicalJson(record.unstartedCancellation??null),'Cancellation requires native recovery exclusion');
-    if(record.unstartedCancellation)requireThat(record.startDispatch==='REVOKED' && cancellationIdentity(record) && !record.exit && !record.collection && !record.outcome,'Cancellation contradicts process evidence');
-    if(old.unstartedCancellation)requireThat(record.unstartedCancellation &&
-      old.unstartedCancellation.kind===record.unstartedCancellation.kind && old.unstartedCancellation.evidencePath===record.unstartedCancellation.evidencePath && old.unstartedCancellation.evidenceSha256===record.unstartedCancellation.evidenceSha256 &&
-      (!old.unstartedCancellation.confirmedAt || old.unstartedCancellation.confirmedAt===record.unstartedCancellation.confirmedAt),'Cancellation intent immutable');
+    protectCancellation(old,record,recovery);
     if(old.phase==='REMOVED')requireThat(canonicalJson(old)===canonicalJson(record),'Removed journal immutable');
     const next={...record,revision:record.revision+1};
+    this.validateRecord(next, old.handle.runId);
     await durableWrite(this.filename(record.handle.runId),canonicalJson(next));
     record.revision=next.revision;
   }
@@ -218,16 +262,17 @@ export class DurableRunJournal {
     // Re-acknowledge a visible final rename whose original directory-flush response
     // may have failed. A read alone must not upgrade that uncertainty to durability.
     await fsyncDirectory(this.directory);
-    const bytes=await readRegular(this.filename(record.handle.runId),4*1024*1024),r=await this.read(record.handle.runId),c=r.unstartedCancellation;
-    requireThat(canonicalJson(r)===canonicalJson(record) && r.phase==='REMOVED' && r.startDispatch==='REVOKED' && c && cancellationIdentity(r) &&
-      !r.exit && !r.collection && !r.outcome && typeof c.confirmedAt==='string' && Number.isFinite(Date.parse(c.confirmedAt)) && Date.parse(c.confirmedAt)>0 && /^[a-f0-9]{64}$/.test(c.evidenceSha256),'No durable unstarted cancellation');
+    // The receipt must hash the exact bytes that passed validation.
+    const {bytes, record:r} = await this.readEntry(record.handle.runId);
+    const c = r.unstartedCancellation;
+    requireThat(canonicalJson(r) === canonicalJson(record) && r.phase === 'REMOVED' && c?.confirmedAt,
+      'No durable unstarted cancellation');
     return Object.freeze({handle:Object.freeze({...r.handle}),ownership:Object.freeze({...r.ownership}),containerId:r.containerId,...(c.kind==='ABSENT_INTENT'?{kind:'ABSENT_INTENT' as const}:{}),
       inputManifestSha256:r.plan.input.identity.manifestSha256,planSha256:sha256(canonicalJson(r.plan)),
       evidenceSha256:c.evidenceSha256,journalSha256:sha256(bytes),confirmedAt:c.confirmedAt}) as DurableUnstartedCancellationReceipt;
   }
   async receipt(record:JournalRecord):Promise<DurableTerminalReceipt> {
-    const bytes=await readRegular(this.filename(record.handle.runId),4*1024*1024);
-    const r=await this.read(record.handle.runId);
+    const {bytes, record:r} = await this.readEntry(record.handle.runId);
     requireThat(r.phase==='TERMINAL' && r.exit && r.collection && r.outcome && canonicalJson(r)===canonicalJson(record),'No verified terminal outcome');
     return Object.freeze({
       handle:Object.freeze({

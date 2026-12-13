@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { runTests } from '../../scripts/runtime-test.mjs';
 import { requiredFiles } from '../../scripts/verify-source-revision.mjs';
 import { testCommand, proveSelection } from './test-selection-proof.mjs';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -26,6 +28,33 @@ test('selection: frozen package/docs/closure use exact portable two-lane TS+MJS 
   assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'package.json'))).scripts.test, testCommand);
   const row = fs.readFileSync(path.join(repo, 'docs/windows-package.md'), 'utf8').split('\n').find(line => line.startsWith('| `npm.cmd test`'));
   assert.ok(row.includes('`' + testCommand + '`'));
+});
+test('runner keeps the execution lifecycle deadline isolated and reports every failed group', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-groups-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  write(root, 'tests/root.test.ts', '// selection only');
+  write(root, 'tests/root.test.mjs', '// selection only');
+  const lifecycle = 'tests/backend-cutover/execution-composition.test.ts';
+  write(root, lifecycle, '// selection only');
+  const groups = [];
+  let outcome;
+  t.mock.method(childProcess,'spawnSync', (node, args, options) => {
+    assert.equal(node, process.execPath);
+    assert.equal(options.cwd, root);
+    assert.equal(options.shell, false);
+    groups.push(args);
+    return args.includes(lifecycle) ? outcome : {status:0};
+  });
+  syncBuiltinESMExports();
+  try {
+    for (outcome of [{status:0}, {status:1}, {status:null, signal:'SIGTERM'}, {error:Error('spawn failed')}]) {
+      groups.length = 0;
+      assert.equal(runTests(root), outcome.status === 0 ? 0 : 1);
+      assert.deepEqual(groups.map(args => args.filter(arg => arg.endsWith('.test.ts') || arg.endsWith('.test.mjs'))),
+        [['tests/root.test.ts'], [lifecycle], ['tests/root.test.mjs']]);
+      assert.ok(groups.every(args => args.includes('--test') && !args.includes('--test-skip-pattern')));
+    }
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
 });
 test('selection: actual npm test selects root/shallow/deep/spaced TS+MJS and excludes controls', t => {
   const base = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'npm-selection-'));
