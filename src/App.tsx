@@ -1,3 +1,4 @@
+import { headerCapabilities, runBlockReason } from './ui/runAvailability';
 import { type UiTheme, THEME_STORAGE_KEY, parseUiTheme, nextDayNightTheme } from './shared/uiTheme';
 import { t, problemText, useLocale, setUiLocale } from './i18n';
 /**
@@ -282,9 +283,10 @@ export default function App() {
         {state.storageError && <span role="alert" className="text-rose-300">{problemText(state.storageError)}</span>}
       </div>
   );
+  const runBlocked = runBlockReason(state);
   const environmentDetails = state.transportMode==='LIVE_BACKEND' ? (
     <div id="project-environment-panel" className="min-w-0 text-xs [overflow-wrap:anywhere]">
-        <RuntimeStatusV2 execution={state.runtime?.execution && (state.runtime.reconciliationRequired || state.writeOwner!=='STUDENT' || !!state.fileConflict) ? {...state.runtime.execution,modes:{RUN_MAIN:{...state.runtime.execution.modes.RUN_MAIN,canRun:false},RUN_TESTS:{...state.runtime.execution.modes.RUN_TESTS,canRun:false}}} : state.runtime?.execution ?? null} language={state.language ?? null} diagnostics={state.languageDiagnostics}
+        <RuntimeStatusV2 execution={state.runtime?.execution ?? null} runBlocked={runBlocked} language={state.language ?? null} diagnostics={state.languageDiagnostics}
           run={state.runtime?.run ?? null} connected={!state.isOffline} canExecute={!state.isOffline}
           workspaceVersion={state.workspaceVersion}
           preparation={state.runtime?.maintenance} onPrepare={state.transportMode==='LIVE_BACKEND'?reconcile=>{void client.prepareRuntimeEnvironment(reconcile);}:undefined}
@@ -342,9 +344,7 @@ export default function App() {
         limitMs={state.limitMs}
         pauseOnHidden={state.pauseOnHidden}
         taskMode={state.scenario.taskMode}
-        capabilities={state.transportMode==='LIVE_BACKEND' ? {...state.capabilities,
-          canRunMain:state.capabilities.canRunMain && !state.isOffline && state.writeOwner==='STUDENT' && !state.runtime?.pending && !state.runtime?.reconciliationRequired && !state.runtime?.maintenance?.blocked,
-          canRunTests:state.capabilities.canRunTests && !state.isOffline && state.writeOwner==='STUDENT' && !state.runtime?.pending && !state.runtime?.reconciliationRequired && !state.runtime?.maintenance?.blocked} : state.capabilities}
+        capabilities={headerCapabilities(state, runBlocked)}
         executionStatus={state.activeRun?.status || 'IDLE'}
         isDevSimulatorOpen={isDevSimulatorOpen}
         onEmergencyVeto={() => client.triggerVeto('EMERGENCY_BUTTON')}

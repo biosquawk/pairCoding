@@ -7,6 +7,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { RuntimeSettingsV2 } from '../../src/components/RuntimeSettingsV2';
 import { buildRuntimeSettingsV2, type RuntimeSettingsDraftV2 } from '../../src/services/RuntimeClientV2';
 import { RuntimeStatusV2 } from '../../src/components/RuntimeStatusV2';
+import { emptyLiveState } from '../../src/services/liveMapper';
+import { checkingReadiness, headerCapabilities, runBlockReason } from '../../src/ui/runAvailability';
+import { t } from '../../src/i18n';
 import { verifyRuntimeSettingsBrowser } from './browser-proof';
 import { execution, fields, project, run, settings } from './fixtures';
 const draft=():RuntimeSettingsDraftV2=>({RUN_MAIN:{enabled:false,fields:{}},RUN_TESTS:{enabled:true,fields:{workingDirectory:'.','entry.kind':'TESTS','tests.paths':'tests/spec.txt','tests.names':'',timeoutMs:'1000'}}});
@@ -26,6 +29,60 @@ test('SSR status loading/empty/error/unconfirmed same-run retry and mode recover
   const loading=renderToStaticMarkup(React.createElement(RuntimeStatusV2,{...props,execution:null,run:null}));assert.match(loading,/Ładowanie/);
   const failed=renderToStaticMarkup(React.createElement(RuntimeStatusV2,{...props,connected:false,error:'Błąd połączenia'}));assert.match(failed,/role="alert"/);assert.match(failed,/ręczna edycja i draft/);
 });
+test('waiting for the first runtime check is not a failed operation or a request to prepare again', () => {
+  const pending = execution();
+  const problem = {code:'RUNTIME_READINESS_PENDING',message:'Execution readiness has not been measured for this editor snapshot.',
+    recovery:'Keep editing. The connected session will receive the actual runtime readiness separately.',retryable:true};
+  pending.runtime={...pending.runtime, state:'PREPARE_REQUIRED', problem};
+  pending.modes.RUN_TESTS={canRun:false,problem};
+  const state=emptyLiveState();
+  state.runtime={execution:pending,project:null,run:null,pending:null,reconciliationRequired:false,error:null};
+  state.capabilities.runMainReason='Program wyłączony.';
+  assert.equal(headerCapabilities(state).runTestsReason,checkingReadiness);
+  assert.equal(headerCapabilities(state).runMainReason,'Program wyłączony.');
+  assert.match(t(checkingReadiness,{},'en'),/keep editing/);
+  const html=renderToStaticMarkup(React.createElement(RuntimeStatusV2,{
+    execution:pending,language:null,run:null,connected:true,canExecute:true,onRun:()=>{},onStop:()=>{},onSettings:()=>{}}));
+  assert.match(html,/Ładowanie gotowości środowiska/);
+  assert.match(html,/Możesz dalej pisać/);
+  assert.match(html,/Włącz program w ustawieniach/);
+  assert.doesNotMatch(html,/Execution readiness has not|PREPARE_REQUIRED/);
+});
+
+test('header and environment explain temporary blocks without disabling Stop or losing the underlying readiness', () => {
+  const state=emptyLiveState();
+  state.transportMode='LIVE_BACKEND';
+  state.writeOwner='STUDENT';
+  state.isOffline=false;
+  state.capabilities.canRunTests=true;
+  assert.equal(runBlockReason(state),undefined);
+  assert.equal(headerCapabilities(state),state.capabilities);
+  state.runtime={execution:execution(),project:null,run:null,pending:null,reconciliationRequired:false,error:null};
+  const maintenance={blocked:true,pending:true,uncertain:false,canPrepare:false,canReconcile:false,message:null};
+  for (const [current,pattern] of [
+    [{...state,isOffline:true},/ponownie/],
+    [{...state,writeOwner:'COACH' as const},/przerwij trenerowi/],
+    [{...state,fileConflict:{path:'f',diskContent:'a',localDraftContent:'b'}},/konflikt/],
+    [{...state,runtime:{...state.runtime,pending:'SAVE' as const}},/operacji/],
+    [{...state,runtime:{...state.runtime,reconciliationRequired:true}},/wynik/],
+    [{...state,runtime:{...state.runtime,maintenance}},/przygotowania/],
+  ] as const) {
+    const reason=runBlockReason(current);
+    assert.ok(reason);
+    const header=headerCapabilities(current,reason);
+    assert.equal(header.canRunTests,false);
+    assert.equal(header.runTestsReason,reason);
+    assert.match(reason,pattern);
+    const html=renderToStaticMarkup(React.createElement(RuntimeStatusV2,{
+      execution:execution(),language:null,run:run(),connected:true,canExecute:true,runBlocked:reason,
+      onRun:()=>{},onStop:()=>{},onSettings:()=>{}}));
+    assert.ok(html.includes(reason));
+    assert.match(html,/<button (?![^>]* disabled=)[^>]*>Zatrzymaj<\/button>/);
+  }
+  assert.equal(headerCapabilities(state).canRunTests,true);
+  assert.equal(runBlockReason({...state,transportMode:'MOCK_SIMULATOR',isOffline:true}),undefined);
+});
+
 test('completed results are marked after a later save and the notice clears on a new run', () => {
   const props={execution:execution(), language:null, connected:true, canExecute:true,
     onRun:()=>{}, onStop:()=>{}, onSettings:()=>{}, workspaceVersion:2};
