@@ -53,6 +53,7 @@ export class TokenUsageStore {
   private summary?: Omit<TokenUsageView, 'storageError'>;
   private lastBytes?: Buffer;
   private storageError = false;
+  private startupRecovery?: ReturnType<typeof recoverCalls>;
   private readonly unwritten = new Map<string, Entry>();
   private lostReceipts = false;
 
@@ -67,31 +68,33 @@ export class TokenUsageStore {
       }
     } catch { /* Invalid ledger bytes cannot suppress journal recovery. */ }
     const settled = new Set(this.current.entries.filter(entry => entry.status === 'MEASURED').map(entry => entry.callId));
-    const recovered = recoverCalls(directory, settled);
-    this.update(state => {
-      let changed = false;
-      const indices = new Map<string, number>();
-      for (const [index, entry] of state.entries.entries()) {
-        indices.set(entry.callId, index);
-        if (entry.status === 'PENDING' && entry.owner !== this.owner) {
-          entry.status = 'UNMEASURED';
-          changed = true;
-        }
-      }
-      for (const { call, measurementId } of recovered) {
-        if (!validId(measurementId)) continue;
-        const index = indices.get(call.callId);
-        const previous = index === undefined ? undefined : state.entries[index];
-        if (previous && (previous.measurementId !== measurementId || previous.status === 'MEASURED' || call.status !== 'MEASURED')) continue;
-        const entry = { ...call, measurementId, owner: this.owner };
-        if (index === undefined) {
-          indices.set(call.callId, state.entries.length);
-          state.entries.push(entry);
-        } else state.entries[index] = entry;
+    this.startupRecovery = recoverCalls(directory, settled);
+    this.flushBufferedReceipts();
+  }
+
+  private reconcileStartupReceipts(entries: Entry[], recovered: ReturnType<typeof recoverCalls>): boolean {
+    let changed = false;
+    const indices = new Map<string, number>();
+    for (const [index, entry] of entries.entries()) {
+      indices.set(entry.callId, index);
+      if (entry.status === 'PENDING' && entry.owner !== this.owner) {
+        entry.status = 'UNMEASURED';
         changed = true;
       }
-      return changed;
-    });
+    }
+    for (const { call, measurementId } of recovered) {
+      if (!validId(measurementId)) continue;
+      const index = indices.get(call.callId);
+      const previous = index === undefined ? undefined : entries[index];
+      if (previous && (previous.measurementId !== measurementId || previous.status === 'MEASURED' || call.status !== 'MEASURED')) continue;
+      const entry = { ...call, measurementId, owner: this.owner };
+      if (index === undefined) {
+        indices.set(call.callId, entries.length);
+        entries.push(entry);
+      } else entries[index] = entry;
+      changed = true;
+    }
+    return changed;
   }
 
   private update(change: (state: State) => boolean): void {
@@ -143,9 +146,16 @@ export class TokenUsageStore {
   }
 
   private flushBufferedReceipts(): void {
-    if (!this.unwritten.size) return;
-    this.update(state => this.applyBufferedReceipts(state.entries));
-    if (!this.storageError) this.unwritten.clear();
+    const recovered = this.startupRecovery;
+    if (!recovered && !this.unwritten.size) return;
+    this.update(({ entries }) => {
+      const reconciled = recovered ? this.reconcileStartupReceipts(entries, recovered) : false;
+      return this.applyBufferedReceipts(entries) || reconciled;
+    });
+    if (!this.storageError) {
+      this.startupRecovery = undefined;
+      this.unwritten.clear();
+    }
   }
 
   private applyBufferedReceipts(entries: Entry[]): boolean {
@@ -172,10 +182,14 @@ export class TokenUsageStore {
     if (this.summary?.measurementId !== measurementId) {
       const { revision, startedAt } = this.current;
       let entries = this.current.entries;
-      if (this.unwritten.size) {
+      if (this.startupRecovery) {
+        // Project the known receipts while retaining the original ledger for a later retry.
+        entries = entries.map(entry => ({ ...entry }));
+        this.reconcileStartupReceipts(entries, this.startupRecovery);
+      } else if (this.unwritten.size) {
         entries = [...entries];
-        this.applyBufferedReceipts(entries);
       }
+      this.applyBufferedReceipts(entries);
       const session = entries.filter(entry => entry.measurementId === measurementId);
       this.summary = {
         measurementId, revision, startedAt, session: sum(session), project: sum(entries),

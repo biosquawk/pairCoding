@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createPairCoachServer } from '../../src/server/http';
 import { ModelBudget } from '../../src/server/coach/ModelBudget';
 import { TokenUsageStore } from '../../src/server/coach/TokenUsageStore';
+import { journalCodexCall } from '../../src/server/coach/CodexCallJournal';
 import { JournalLease } from '../../src/server/runtime-coordinator/JournalLease';
 import { LiveBackend } from '../../src/services/LiveBackend';
 import { httpRunFixture } from '../backend-cutover/http-run-report-fixture';
@@ -92,6 +93,40 @@ test('live token readings persist a buffered receipt after the ledger lock clear
   assert.equal(durable.session.calls,2);
   assert.equal(durable.session.totalTokens,130);
   assert.deepEqual(store.snapshot(measurement).session,durable.session);
+});
+
+test('a damaged ledger still shows recovered Codex usage and reconciles it when the ledger returns', t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'paircoach-usage-damaged-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const project=randomUUID(), measurement=randomUUID();
+  const existing=new TokenUsageStore(directory,project);
+  const start=(store:TokenUsageStore)=>new ModelBudget((call, scope)=>store.record(scope!,call))
+    .start({provider:'CODEX',model:'test-model',reason:'CHAT'},measurement);
+  start(existing).complete({inputTokens:10,cachedInputTokens:0,outputTokens:2});
+  const backup=fs.readFileSync(existing.file);
+  const receipt=journalCodexCall(directory,{measurementId:measurement,callId:randomUUID(),
+    provider:'CODEX',model:'test-model',reason:'CHAT',startedAt:new Date().toISOString()});
+  receipt.started();
+  receipt.measured({totalTokens:107,inputTokens:100,cachedInputTokens:64,outputTokens:7,reasoningTokens:null});
+  receipt.close(0,200);
+
+  const damaged='{"version":1,"entries":';
+  fs.writeFileSync(existing.file,damaged);
+  const reopened=new TokenUsageStore(directory,project);
+  const recovered=reopened.snapshot(measurement);
+  assert.equal(recovered.storageError,true);
+  assert.equal(recovered.session.calls,1);
+  assert.equal(recovered.session.totalTokens,107);
+  start(reopened).complete({inputTokens:20,cachedInputTokens:0,outputTokens:3});
+  assert.equal(reopened.snapshot(measurement).session.totalTokens,130);
+  assert.equal(fs.readFileSync(existing.file,'utf8'),damaged);
+
+  fs.writeFileSync(existing.file,backup);
+  const durable=reopened.snapshot(measurement);
+  assert.equal(durable.storageError,false);
+  assert.equal(durable.session.calls,3);
+  assert.equal(durable.session.totalTokens,142);
+  assert.deepEqual(new TokenUsageStore(directory,project).snapshot(measurement).session,durable.session);
 });
 
 test('a provider total with a missing input count preserves a partial breakdown', t=>{
