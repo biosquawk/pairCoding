@@ -115,6 +115,131 @@ function EnvironmentDetails({state, runBlocked, openSettings, recovery}: {
   );
 }
 
+function workspaceAvailability(state: ClientState) {
+  const isLive = state.transportMode === 'LIVE_BACKEND';
+  const hasProject = !isLive || !!state.durableProject;
+  const hasExercise = !isLive || !!state.durableProject?.exercisePath;
+  const emptyWorkspaceLabel = !hasProject ? 'Brak otwartego projektu' : !hasExercise ? 'Brak otwartego ćwiczenia' : undefined;
+  return {isLive, hasProject, hasExercise, emptyWorkspaceLabel};
+}
+
+function coachHeaderProps(state: ClientState, isLive: boolean, hasExercise: boolean, openSettings: () => void) {
+  return {
+    writeOwner: state.writeOwner,
+    coachMode: state.coachMode,
+    aiStatus: state.aiStatus,
+    coachStatusContext: {
+      consent: state.projectSettings.aiConsent, offline: state.isOffline, exerciseOpen: hasExercise,
+      leaseConflict: state.isOffline && state.connectionError?.startsWith('LEASE_CONFLICT:'),
+      reason: state.aiStatusReason, diagnostic: state.coachFailure, lifecycle: state.coachSessionLifecycle, presence: state.windowPresence,
+    },
+    onOpenCoachSettings: hasExercise ? openSettings : undefined,
+    onUnmuteCoach: isLive && hasExercise ? () => client.unmuteCoach() : undefined,
+    coachModelTier: state.coachModelTier,
+    coachModelPending: state.coachModelPending,
+    onCoachModelTier: hasExercise ? tier => void client.setCoachModelTier(tier) : undefined,
+    tokenMeter: isLive ? {usage: state.tokenUsage, atOpen: state.tokenUsageAtOpen, offline: state.isOffline,
+      receivedAt: state.tokenUsageReceivedAt, projectName: state.durableProject?.name, exerciseOpen: hasExercise} : undefined,
+  } satisfies Partial<React.ComponentProps<typeof HeaderBar>>;
+}
+
+type PickerMode = NonNullable<React.ComponentProps<typeof FolderPicker>['mode']>;
+type ProjectAction = (action: () => Promise<boolean>) => Promise<boolean>;
+
+function WorkspaceSettings({state, projectAction, isRuntimeSettingsOpen, closeRuntime, isSettingsModalOpen, closeSettings,
+  folderPickerMode, closePicker, projectBusy, projectActionError, clearError}: {
+  state: ClientState; projectAction: ProjectAction;
+  isRuntimeSettingsOpen: boolean; closeRuntime(): void;
+  isSettingsModalOpen: boolean; closeSettings(): void;
+  folderPickerMode: PickerMode | null; closePicker(): void;
+  projectBusy: boolean; projectActionError: string; clearError(): void;
+}) {
+  const isLive = state.transportMode === 'LIVE_BACKEND';
+  const canSave = state.writeOwner === 'STUDENT' && !state.runtime?.pending &&
+    !state.runtime?.reconciliationRequired && !state.runtime?.maintenance?.blocked;
+  return <>
+    <RuntimeSettingsV2 open={isRuntimeSettingsOpen} settings={state.projectSettings.rawSettings}
+      expectedWorkspaceVersion={state.workspaceVersion} execution={state.runtime?.execution ?? null}
+      connected={!state.isOffline} canSave={canSave}
+      onSave={(settings,version)=>client.saveRuntimeSettings(settings,version)} onClose={closeRuntime} />
+    {/* Project Settings Modal */}
+    {folderPickerMode && <FolderPicker key={folderPickerMode+':'+(state.durableProject?.id??'empty')}
+      mode={folderPickerMode} actionError={projectActionError} list={(path,signal)=>{
+        clearError();
+        return client.listFolders(path,signal);
+      }}
+      open={path=>projectAction(()=>folderPickerMode==='project'?client.openDurableProject(path):client.openProject(path))}
+      create={(directory,name)=>projectAction(()=>client.createDurableProject(directory,name))}
+      blocked={projectBusy?t('Otwieranie…'):folderPickerMode==='exercise'?client.folderOpenProblem():null}
+      onClose={closePicker} />}
+    <ProjectSettingsModal
+      isOpen={isSettingsModalOpen}
+      settings={state.projectSettings}
+      settingsVersion={state.workspaceVersion}
+      connected={!state.isOffline}
+      canSave={!isLive || canSave}
+      rootPath={isLive ? state.scenario.title : undefined}
+      onOpenProject={isLive ? (root) => projectAction(()=>client.openProject(root)) : undefined}
+      snapshots={state.snapshots}
+      snapshotsError={state.snapshotsError}
+      onClose={closeSettings}
+      onSave={(updated) => client.updateProjectSettings(updated)}
+      onRestoreSnapshot={(snapshotId) => {
+        client.restoreSnapshotById(snapshotId);
+      }}
+    />
+  </>;
+}
+
+type SidebarControls = Pick<ReturnType<typeof useProjectWorkspaceView>, 'sidebarTab' | 'setSidebarTab'>;
+
+function LearningPanel({state, sidebarTab, setSidebarTab, isLive, hasExercise, taskMarkdownContent, openSettings}: SidebarControls & {
+  state: ClientState; isLive: boolean; hasExercise: boolean; taskMarkdownContent: string; openSettings(): void;
+}) {
+  return (
+    <div role="tabpanel" id={'sidebar-panel-'+(sidebarTab==='chat'?'chat':'task')} aria-labelledby={'sidebar-tab-'+(sidebarTab==='chat'?'chat':'task')}
+      hidden={sidebarTab!=='task'&&sidebarTab!=='chat'} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+      {isLive && hasExercise && <TrainingControls key={'training:'+state.durableProject?.exercisePath} showDetails={sidebarTab==='chat'} client={client} state={state} onSettings={openSettings} />}
+      {sidebarTab==='task' && isLive && state.durableProject && <SprintPanel
+        key={'sprint:'+state.durableProject.id} client={client} state={state} />}
+      {sidebarTab==='task' && state.taskReadError && <div role="alert" aria-label={t('Błąd pliku zadania')} className="p-2 text-xs text-amber-300">{t('Błąd pliku zadania')}: {state.taskReadError.path}: {problemText(state.taskReadError.message)}</div>}
+      {/* Keep actions outside the chat/markdown scroll viewport. */}
+      <div className="flex-1 min-h-[96px] overflow-hidden">
+      <SessionPanel key={workspaceViewKey(state.durableProject) ?? state.scenario.id} sidebar activeTab={sidebarTab==='chat'?'chat':'task'} taskContent={taskMarkdownContent}
+        chatEntries={state.chatEntries} activeProposal={state.activeProposal} activeRun={state.activeRun} report={null}
+        offerTaskEdit={canDraftTaskEdit(state)}
+        height={0} isMaximized={false} isCollapsed={false} onSelectTab={tab=>{if(tab==='task'||tab==='chat')setSidebarTab(tab);}}
+        onSendMessage={msg=>client.sendChatMessage(msg)} onProposalResponse={(id,accept)=>client.respondToProposal(id,accept)}
+        onRetryReport={()=>{}} onToggleCollapse={()=>{}} onToggleMaximize={()=>{}} />
+      </div>
+    </div>
+  );
+}
+
+function taskContent(state: ClientState) {
+  const taskFile = state.files.find((f) => f.path === state.scenario.taskFilePath);
+  return taskFile?.loaded === false && !state.taskReadError ? t('Wczytywanie zadania…') : taskFile?.content ?? t('Treść zadania nie została znaleziona.');
+}
+
+function ProjectControls({state, projectBusy, projectAction, recentProjects, recentStorageUnavailable, remove, open}: {
+  state: ClientState; projectBusy: boolean; projectAction: ProjectAction;
+  recentProjects: ReturnType<typeof parseRecentProjects>; recentStorageUnavailable: boolean;
+  remove(path: string): void; open(mode: PickerMode): void;
+}) {
+  const disabled = projectBusy || state.isOffline;
+  return <div className="flex flex-wrap gap-2 text-xs [overflow-wrap:anywhere]">
+    {state.durableProject && <strong className="basis-full break-all" title={state.durableProject.projectFile}>{state.durableProject.name}</strong>}
+    <button type="button" disabled={disabled} onClick={()=>open('create')} className="underline">{t('Utwórz projekt')}</button>
+    <button type="button" disabled={disabled} onClick={()=>open('project')} className="underline">{t('Otwórz projekt')}</button>
+    {state.durableProject && <button type="button" disabled={disabled} className="underline"
+      onClick={()=>void projectAction(()=>client.closeDurableProject())}>{t('Zamknij projekt')}</button>}
+    <RecentProjects projects={recentProjects} disabled={disabled}
+      storageUnavailable={recentStorageUnavailable}
+      onOpen={path=>void projectAction(()=>client.openDurableProject(path))}
+      onRemove={remove}/>
+  </div>;
+}
+
 export default function App() {
   const [state, setState] = useState(client.getState());
   const locale=useLocale();
@@ -151,7 +276,7 @@ export default function App() {
   const [isRuntimeSettingsOpen,setIsRuntimeSettingsOpen]=useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [lastReadChat,setLastReadChat]=useState(0);
-  const [folderPickerMode,setFolderPickerMode]=useState<null|'exercise'|'create'|'project'>(null);
+  const [folderPickerMode,setFolderPickerMode]=useState<PickerMode | null>(null);
   const [projectBusy,setProjectBusy]=useState(false);
   const [projectActionError,setProjectActionError]=useState('');
   const [recentProjects,setRecentProjects]=useState(()=>{
@@ -182,10 +307,7 @@ export default function App() {
     setIsRuntimeSettingsOpen(false);
   });
   useEffect(()=>{if(sidebarTab==='chat')setLastReadChat(state.chatEntries.length);},[sidebarTab,state.chatEntries.length]);
-  const isLive=state.transportMode==='LIVE_BACKEND';
-  const hasProject=!isLive||!!state.durableProject;
-  const hasExercise=!isLive||!!state.durableProject?.exercisePath;
-  const emptyWorkspaceLabel=!hasProject?'Brak otwartego projektu':!hasExercise?'Brak otwartego ćwiczenia':undefined;
+  const {isLive, hasProject, hasExercise, emptyWorkspaceLabel} = workspaceAvailability(state);
   async function changeLocale() {
     const next=locale==='pl'?'en':'pl', request=++localeChange.current;
     const projectId=client.getState().durableProject?.id;
@@ -217,7 +339,6 @@ export default function App() {
     }catch(error){reportFailure(error instanceof Error?error.message:String(error));return false;}
     finally {projectActionLock.current=false;setProjectBusy(false);}
   }
-  const projectSettings = state.projectSettings;
 
   // Splitter dragging refs
   const isDraggingHorizontalRef = useRef(false);
@@ -333,9 +454,7 @@ export default function App() {
     setIsBottomCollapsed(false);
   };
 
-  const taskFile = state.files.find((f) => f.path === state.scenario.taskFilePath);
-  const taskMarkdownContent = taskFile?.loaded === false && !state.taskReadError ? t('Wczytywanie zadania…') : taskFile?.content ?? t('Treść zadania nie została znaleziona.');
-
+  const taskMarkdownContent = taskContent(state);
   const runBlocked = runBlockReason(state);
   const recovery = useRuntimeRecovery(state);
   const connectionStatus = <ConnectionStatus state={state} projectBusy={projectBusy} hasProject={hasProject}
@@ -343,17 +462,10 @@ export default function App() {
     reconnect={() => {setProjectActionError('');client.reconnect();}} />;
   const environmentDetails = isLive && <EnvironmentDetails state={state} runBlocked={runBlocked}
     recovery={recovery} openSettings={() => setIsRuntimeSettingsOpen(true)} />;
-  const projectControls=<div className="flex flex-wrap gap-2 text-xs [overflow-wrap:anywhere]">
-    {state.durableProject && <strong className="basis-full break-all" title={state.durableProject.projectFile}>{state.durableProject.name}</strong>}
-    <button type="button" disabled={projectBusy||state.isOffline} onClick={()=>{setProjectActionError('');setFolderPickerMode('create');}} className="underline">{t('Utwórz projekt')}</button>
-    <button type="button" disabled={projectBusy||state.isOffline} onClick={()=>{setProjectActionError('');setFolderPickerMode('project');}} className="underline">{t('Otwórz projekt')}</button>
-    {state.durableProject && <button type="button" disabled={projectBusy||state.isOffline} className="underline"
-      onClick={()=>void projectAction(()=>client.closeDurableProject())}>{t('Zamknij projekt')}</button>}
-    <RecentProjects projects={recentProjects} disabled={projectBusy||state.isOffline}
-      storageUnavailable={recentStorageUnavailable}
-      onOpen={path=>void projectAction(()=>client.openDurableProject(path))}
-      onRemove={path=>setRecentProjects(entries=>entries.filter(entry=>entry.projectFile!==path))}/>
-  </div>;
+  const projectControls = <ProjectControls state={state} projectBusy={projectBusy} projectAction={projectAction}
+    recentProjects={recentProjects} recentStorageUnavailable={recentStorageUnavailable}
+    remove={path=>setRecentProjects(entries=>entries.filter(entry=>entry.projectFile!==path))}
+    open={mode=>{setProjectActionError('');setFolderPickerMode(mode);}} />;
   const projectFooter = <div className="space-y-2">
     {isLive && projectControls}
     {connectionStatus}
@@ -373,19 +485,7 @@ export default function App() {
         contentFontSize={contentFontSize}
         onDecreaseContentFont={()=>setContentFontSize(size=>Math.max(10,size-1))}
         onIncreaseContentFont={()=>setContentFontSize(size=>Math.min(30,size+1))}
-        writeOwner={state.writeOwner}
-        coachMode={state.coachMode}
-        aiStatus={state.aiStatus}
-        coachStatusContext={{ consent: projectSettings.aiConsent, offline: state.isOffline, exerciseOpen: hasExercise,
-          leaseConflict: state.isOffline && state.connectionError?.startsWith('LEASE_CONFLICT:'),
-          reason: state.aiStatusReason, diagnostic: state.coachFailure, lifecycle: state.coachSessionLifecycle, presence: state.windowPresence }}
-        onOpenCoachSettings={hasExercise ? () => setIsSettingsModalOpen(true) : undefined}
-        onUnmuteCoach={isLive && hasExercise ? () => client.unmuteCoach() : undefined}
-        coachModelTier={state.coachModelTier}
-        coachModelPending={state.coachModelPending}
-        onCoachModelTier={hasExercise && (!isLive || state.durableProject) ? tier => void client.setCoachModelTier(tier) : undefined}
-        tokenMeter={isLive ? {usage:state.tokenUsage,atOpen:state.tokenUsageAtOpen,offline:state.isOffline,receivedAt:state.tokenUsageReceivedAt,
-          projectName:state.durableProject?.name,exerciseOpen:hasExercise} : undefined}
+        {...coachHeaderProps(state, isLive, hasExercise, () => setIsSettingsModalOpen(true))}
         sessionStatus={state.sessionStatus}
         elapsedMs={state.elapsedMs}
         limitMs={state.limitMs}
@@ -467,22 +567,9 @@ export default function App() {
           />}
           </div>
           <div role="tabpanel" id="sidebar-panel-environment" aria-labelledby="sidebar-tab-environment" hidden={sidebarTab!=='environment'} className="flex-1 min-h-0 overflow-y-auto p-2">{environmentDetails}</div>
-          <div role="tabpanel" id={'sidebar-panel-'+(sidebarTab==='chat'?'chat':'task')} aria-labelledby={'sidebar-tab-'+(sidebarTab==='chat'?'chat':'task')}
-            hidden={sidebarTab!=='task'&&sidebarTab!=='chat'} className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {isLive && hasExercise && <TrainingControls key={'training:'+state.durableProject?.exercisePath} showDetails={sidebarTab==='chat'} client={client} state={state} onSettings={()=>setIsSettingsModalOpen(true)} />}
-            {sidebarTab==='task' && isLive && state.durableProject && <SprintPanel
-              key={'sprint:'+state.durableProject.id} client={client} state={state} />}
-            {sidebarTab==='task' && state.taskReadError && <div role="alert" aria-label={t('Błąd pliku zadania')} className="p-2 text-xs text-amber-300">{t('Błąd pliku zadania')}: {state.taskReadError.path}: {problemText(state.taskReadError.message)}</div>}
-            {/* Keep actions outside the chat/markdown scroll viewport. */}
-            <div className="flex-1 min-h-[96px] overflow-hidden">
-            <SessionPanel key={workspaceViewKey(state.durableProject) ?? state.scenario.id} sidebar activeTab={sidebarTab==='chat'?'chat':'task'} taskContent={taskMarkdownContent}
-              chatEntries={state.chatEntries} activeProposal={state.activeProposal} activeRun={state.activeRun} report={null}
-              offerTaskEdit={canDraftTaskEdit(state)}
-              height={0} isMaximized={false} isCollapsed={false} onSelectTab={tab=>{if(tab==='task'||tab==='chat')setSidebarTab(tab);}}
-              onSendMessage={msg=>client.sendChatMessage(msg)} onProposalResponse={(id,accept)=>client.respondToProposal(id,accept)}
-              onRetryReport={()=>{}} onToggleCollapse={()=>{}} onToggleMaximize={()=>{}} />
-            </div>
-          </div>
+          <LearningPanel state={state} isLive={isLive} hasExercise={hasExercise}
+            sidebarTab={sidebarTab} setSidebarTab={setSidebarTab} taskMarkdownContent={taskMarkdownContent}
+            openSettings={() => setIsSettingsModalOpen(true)} />
         </aside>
 
         {/* Horizontal Resizable Splitter */}
@@ -578,36 +665,11 @@ export default function App() {
         onConfirm={handleConfirmFinish}
       />
 
-      <RuntimeSettingsV2 open={isRuntimeSettingsOpen} settings={state.projectSettings.rawSettings}
-        expectedWorkspaceVersion={state.workspaceVersion} execution={state.runtime?.execution ?? null}
-        connected={!state.isOffline} canSave={state.writeOwner==='STUDENT' && !state.runtime?.pending && !state.runtime?.reconciliationRequired && !state.runtime?.maintenance?.blocked}
-        onSave={(settings,version)=>client.saveRuntimeSettings(settings,version)} onClose={()=>setIsRuntimeSettingsOpen(false)} />
-      {/* Project Settings Modal */}
-      {folderPickerMode && <FolderPicker key={folderPickerMode+':'+(state.durableProject?.id??'empty')}
-        mode={folderPickerMode} actionError={projectActionError} list={(path,signal)=>{
-          setProjectActionError('');
-          return client.listFolders(path,signal);
-        }}
-        open={path=>projectAction(()=>folderPickerMode==='project'?client.openDurableProject(path):client.openProject(path))}
-        create={(directory,name)=>projectAction(()=>client.createDurableProject(directory,name))}
-        blocked={projectBusy?t('Otwieranie…'):folderPickerMode==='exercise'?client.folderOpenProblem():null}
-        onClose={()=>setFolderPickerMode(null)} />}
-      <ProjectSettingsModal
-        isOpen={isSettingsModalOpen}
-        settings={projectSettings}
-        settingsVersion={state.workspaceVersion}
-        connected={!state.isOffline}
-        canSave={state.transportMode!=='LIVE_BACKEND' || (state.writeOwner==='STUDENT' && !state.runtime?.pending && !state.runtime?.reconciliationRequired && !state.runtime?.maintenance?.blocked)}
-        rootPath={state.transportMode === 'LIVE_BACKEND' ? state.scenario.title : undefined}
-        onOpenProject={state.transportMode === 'LIVE_BACKEND' ? (root) => projectAction(()=>client.openProject(root)) : undefined}
-        snapshots={state.snapshots}
-        snapshotsError={state.snapshotsError}
-        onClose={() => setIsSettingsModalOpen(false)}
-        onSave={(updated) => client.updateProjectSettings(updated)}
-        onRestoreSnapshot={(snapshotId) => {
-          client.restoreSnapshotById(snapshotId);
-        }}
-      />
+      <WorkspaceSettings state={state} projectAction={projectAction}
+        isRuntimeSettingsOpen={isRuntimeSettingsOpen} closeRuntime={() => setIsRuntimeSettingsOpen(false)}
+        isSettingsModalOpen={isSettingsModalOpen} closeSettings={() => setIsSettingsModalOpen(false)}
+        folderPickerMode={folderPickerMode} closePicker={() => setFolderPickerMode(null)}
+        projectBusy={projectBusy} projectActionError={projectActionError} clearError={() => setProjectActionError('')} />
     </div>
   );
 }
