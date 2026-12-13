@@ -95,6 +95,8 @@ export interface ConsoleOutputEntry {
 
 export interface ExecutionRun {
   runId: string;
+  mode?: 'RUN_MAIN' | 'RUN_TESTS';
+  workspaceVersionAtStart?: number;
   profileName: string;
   status: ExecutionStatus;
   exitCode?: number;

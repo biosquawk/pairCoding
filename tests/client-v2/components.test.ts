@@ -26,6 +26,20 @@ test('SSR status loading/empty/error/unconfirmed same-run retry and mode recover
   const loading=renderToStaticMarkup(React.createElement(RuntimeStatusV2,{...props,execution:null,run:null}));assert.match(loading,/Ładowanie/);
   const failed=renderToStaticMarkup(React.createElement(RuntimeStatusV2,{...props,connected:false,error:'Błąd połączenia'}));assert.match(failed,/role="alert"/);assert.match(failed,/ręczna edycja i draft/);
 });
+test('completed results are marked after a later save and the notice clears on a new run', () => {
+  const props={execution:execution(), language:null, connected:true, canExecute:true,
+    onRun:()=>{}, onStop:()=>{}, onSettings:()=>{}, workspaceVersion:2};
+  const render = (overrides: Partial<ReturnType<typeof run>>) => renderToStaticMarkup(React.createElement(RuntimeStatusV2,
+    {...props,run:{...run(), status:'SUCCEEDED',testOutcome:'PASSED',workspaceVersionAtStart:1,...overrides}}));
+  assert.match(render({}), /uruchom testy ponownie/);
+  assert.match(render({status:'FAILED', testOutcome:'FAILED'}), /uruchom testy ponownie/);
+  assert.match(render({mode:'RUN_MAIN',testOutcome:'NOT_APPLICABLE'}), /uruchom program ponownie/);
+  assert.doesNotMatch(render({workspaceVersionAtStart:2}), /poprzedniej wersji/);
+  assert.doesNotMatch(render({status:'RUNNING'}), /poprzedniej wersji/);
+  const changed=render({workspaceChangedDuringRun:true});
+  assert.match(changed,/Kod zmienił się od uruchomienia/);
+  assert.doesNotMatch(changed,/poprzedniej wersji/);
+});
 test('SSR dialog uses labels, tests-only descriptor, [] instructions and non-destructive migration UX',()=>{
   const props={open:true,settings:settings(),expectedWorkspaceVersion:1,execution:execution(),connected:true,canSave:true,onSave:async()=>({ok:false as const,message:'conflict'}),onClose:()=>{}};
   const html=renderToStaticMarkup(React.createElement(RuntimeSettingsV2,props));assert.match(html,/role="dialog"/);assert.match(html,/htmlFor|for=/);assert.match(html,/Tylko testy/);assert.match(html,/pustą listę \[\]/);

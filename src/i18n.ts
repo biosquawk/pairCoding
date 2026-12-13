@@ -224,6 +224,8 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "Przejdź do nowej wiadomości": "Jump to new message",
   "Wiadomość do trenera": "Message the coach",
   "Wyjaśnij błąd": "Explain the failure",
+  "Po zmianach uruchom testy ponownie. Ten wynik dotyczy poprzedniej wersji.": "Run the tests again after your changes. This result is for the previous version.",
+  "Po zmianach uruchom program ponownie. Ten wynik dotyczy poprzedniej wersji.": "Run the program again after your changes. This result is for the previous version.",
   "Zmień zadanie": "Edit exercise",
   "Dopisz, co chcesz przećwiczyć. Po wysłaniu trener może zmienić plik zadania.": "Describe what you want to practice. Once you send the message, the coach can edit the exercise file.",
   "Wyjaśnij ostatni błąd w kontekście zadania. Daj mi jedną wskazówkę bez gotowego rozwiązania.": "Explain the last failure in the context of this exercise. Give me one hint without solving it for me.",

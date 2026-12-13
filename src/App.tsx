@@ -286,6 +286,7 @@ export default function App() {
     <div id="project-environment-panel" className="min-w-0 text-xs [overflow-wrap:anywhere]">
         <RuntimeStatusV2 execution={state.runtime?.execution && (state.runtime.reconciliationRequired || state.writeOwner!=='STUDENT' || !!state.fileConflict) ? {...state.runtime.execution,modes:{RUN_MAIN:{...state.runtime.execution.modes.RUN_MAIN,canRun:false},RUN_TESTS:{...state.runtime.execution.modes.RUN_TESTS,canRun:false}}} : state.runtime?.execution ?? null} language={state.language ?? null} diagnostics={state.languageDiagnostics}
           run={state.runtime?.run ?? null} connected={!state.isOffline} canExecute={!state.isOffline}
+          workspaceVersion={state.workspaceVersion}
           preparation={state.runtime?.maintenance} onPrepare={state.transportMode==='LIVE_BACKEND'?reconcile=>{void client.prepareRuntimeEnvironment(reconcile);}:undefined}
           pending={!!state.runtime?.pending}
           error={state.runtime?.reconciliationRequired ? t("Wynik Run lub zapisu nieznany. Wymagany autoryzowany odczyt dokładnego requestId; ponowne połączenie nie usuwa blokady. Ręczna edycja dostępna.") : state.runtime?.error}
@@ -505,6 +506,7 @@ export default function App() {
             chatEntries={state.chatEntries}
             activeProposal={state.activeProposal}
             activeRun={state.activeRun}
+            workspaceVersion={state.workspaceVersion}
             report={state.report}
             reportHistorySource={state.transportMode === 'LIVE_BACKEND' ? client : undefined}
             reportHistoryScope={client.getReportHistoryScope()}

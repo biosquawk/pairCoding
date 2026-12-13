@@ -5,6 +5,7 @@ import { getUiLocale, t, problemText, stateText, type UiLocale } from '../i18n';
  */
 
 import { EditorChatSubmissionP2, type EditorChatSenderP2 } from '../services/editorChatP2';
+import { RunResultNotice } from './RunResultNotice';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActionProposal,
@@ -47,6 +48,7 @@ interface SessionPanelProps {
   chatEntries: ChatEntry[];
   activeProposal: ActionProposal | null;
   activeRun: ExecutionRun | null;
+  workspaceVersion?: number;
   report: SessionReport | null;
   reportHistorySource?: ReportHistorySource;
   reportHistoryScope?: string | null;
@@ -263,6 +265,7 @@ function ChatPanel({ visible, chatEntries, activeProposal, onProposalResponse, o
 export const SessionPanel: React.FC<SessionPanelProps> = ({
   sidebar=false,
   offerTaskEdit=false,
+  workspaceVersion,
   activeTab,
   taskContent,
   chatEntries,
@@ -306,7 +309,7 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({
             onProposalResponse={onProposalResponse} onSendMessage={onSendMessage}
             offerTaskEdit={offerTaskEdit} failedRun={activeRun?.status === 'FAILED'} />}
 
-          {activeTab === 'console' && <RunConsole activeRun={activeRun} />}
+          {activeTab === 'console' && <RunConsole activeRun={activeRun} workspaceVersion={workspaceVersion} />}
 
           {/* TAB 4: Raport */}
           {activeTab === 'report' && (
@@ -379,7 +382,7 @@ function PanelTabs({ activeTab, activeRun, report, isMaximized, isCollapsed, onS
   );
 }
 
-function RunConsole({ activeRun }: Pick<SessionPanelProps, 'activeRun'>) {
+function RunConsole({ activeRun, workspaceVersion }: Pick<SessionPanelProps, 'activeRun' | 'workspaceVersion'>) {
   const consoleBottomRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     consoleBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -424,6 +427,7 @@ function RunConsole({ activeRun }: Pick<SessionPanelProps, 'activeRun'>) {
         </div>
       </div>
 
+      <RunResultNotice run={activeRun} workspaceVersion={workspaceVersion} />
       {/* Logs Stream */}
       <div className="pc-message-content flex-1 overflow-y-auto p-3 space-y-1 text-zinc-300">
         {activeRun?.logs && activeRun.logs.length > 0 ? (

@@ -1,9 +1,11 @@
 import { t, problemText, stateText } from '../i18n';
 import type { ServicePreparationState } from '../services/ServicePreparationV2';
 import React, { useId } from 'react';
+import { RunResultNotice } from './RunResultNotice';
 import type { ExecutionView, RunKind, RunV2 } from '../shared/runtime-v2';
 import type { LanguageView } from '../shared/language-v2';
 export interface RuntimeStatusV2Props {
+  workspaceVersion?: number;
   diagnostics?: 'OFF'|'INDEXING'|'ON'|'FAILED'|'N/A';
   execution: ExecutionView | null; language: LanguageView | null; run: RunV2 | null;
   connected: boolean; canExecute: boolean; pending?: boolean; error?: string | null;
@@ -11,7 +13,7 @@ export interface RuntimeStatusV2Props {
   onRun(mode: RunKind): void; onStop(runId: string): void; onSettings(): void;
 }
 /** Neutral status surface; container/service readiness never means terminal success. No editing controls are disabled. */
-export function RuntimeStatusV2({ execution, language, diagnostics, run, connected, canExecute, pending = false, error, preparation, onPrepare, onRun, onStop, onSettings }: RuntimeStatusV2Props) {
+export function RuntimeStatusV2({ execution, language, diagnostics, run, workspaceVersion, connected, canExecute, pending = false, error, preparation, onPrepare, onRun, onStop, onSettings }: RuntimeStatusV2Props) {
   const id = useId();
   const active = run && ['QUEUED','RUNNING','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(run.status);
   const disabled = !connected || !canExecute || pending;
@@ -29,6 +31,7 @@ export function RuntimeStatusV2({ execution, language, diagnostics, run, connect
       {run && <p>{t("Wykonanie")}{' '}{run.runId}: {stateText(run.status)} {' '}{t("· Testy:")}{' '}{stateText(run.testOutcome)}{run.testCount !== null ? ` (${run.testCount})` : ''}</p>}
       {run?.serviceReadiness?.ready && <p>{t("Usługa HTTP gotowa:")}{' '}<a className="underline break-all" href={run.serviceReadiness.url!} target="_blank" rel="noreferrer">{run.serviceReadiness.url}</a> {' '}{t("— wykonanie nadal trwa.")}</p>}
       {run?.workspaceChangedDuringRun && <p>{t("Kod zmienił się od uruchomienia. Wynik dotyczy wejścia w wersji")}{' '}{run.workspaceVersionAtStart}.</p>}
+      <RunResultNotice run={run} workspaceVersion={workspaceVersion} />
       {run?.processProblem && <p>{problemText(run.processProblem.message)} {problemText(run.processProblem.recovery)}</p>}
       {run?.status === 'STOPPING' && <p>{t("Oczekiwanie na potwierdzenie zatrzymania. Nowe uruchomienie zablokowane.")}</p>}
       {run?.status === 'PROCESS_STOP_UNCONFIRMED' && <p>{t("Brak potwierdzenia zatrzymania. Ponów Stop dla tego samego wykonania; nowe uruchomienie zablokowane. Edycja pozostaje dostępna.")}</p>}

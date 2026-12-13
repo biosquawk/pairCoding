@@ -845,6 +845,8 @@ export class MockBackendSimulator {
 
     const run: ExecutionRun = {
       runId,
+      mode: isTest ? 'RUN_TESTS' : 'RUN_MAIN',
+      workspaceVersionAtStart: this.workspaceVersion,
       profileName,
       status: 'QUEUED',
       testOutcome: isTest ? 'UNKNOWN' : 'NOT_APPLICABLE',
