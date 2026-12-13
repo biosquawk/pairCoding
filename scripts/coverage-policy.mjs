@@ -105,6 +105,7 @@ export const boundedFiles = [
   'tests/executor-unstarted-recovery/absent-intent.test.ts',
   'tests/frontend-cutover/live.test.ts',
   'tests/frontend-cutover/mutation-retention.test.ts',
+  'tests/fix-sprint-coach/training-controls.test.ts',
   'tests/lightweight-backend/handshake-readiness.test.ts',
   'tests/lightweight-backend/http.test.ts',
   'tests/lightweight-backend/staging.test.mjs',

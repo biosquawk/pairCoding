@@ -166,6 +166,91 @@ function SessionTimer({sessionStatus, elapsedMs, limitMs, pauseOnHidden, finishe
   );
 }
 
+type CoachIndicatorsProps = Pick<HeaderBarProps, 'coachMode' | 'aiStatus' | 'sessionStatus' | 'locale' | 'coachStatusContext' |
+  'onOpenCoachSettings' | 'onUnmuteCoach' | 'coachModelTier' | 'coachModelPending' | 'onCoachModelTier'>;
+
+function CoachIndicators({coachMode, aiStatus, sessionStatus, locale, coachStatusContext, onOpenCoachSettings,
+    onUnmuteCoach, coachModelTier, coachModelPending, onCoachModelTier}: CoachIndicatorsProps) {
+  const details = coachStatusContext && coachStatusDetails(coachStatusContext, aiStatus, coachMode, sessionStatus);
+  const visibleAiStatus = details?.off ? 'OFF' : aiStatus;
+  const coachBadge = details?.off ? { label: stateText('OFF'), color: 'bg-zinc-900 text-zinc-400 border-zinc-700' }
+    : getCoachModeBadge(coachMode, aiStatus, sessionStatus, coachStatusContext);
+  return <>
+      <CoachStatusBadge description={details?.coach} className={`text-[11px] px-2 py-0.5 rounded border ${coachBadge.color} inline-flex items-center gap-1 focus-visible:outline focus-visible:outline-2`}>
+        <BrainCircuit aria-hidden="true" className="w-3 h-3" />
+        <span>{t("Trener:")}{' '}{coachBadge.label}</span>
+      </CoachStatusBadge>
+      <CoachStatusBadge description={details?.engine}
+        className="text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 inline-flex items-center gap-1 focus-visible:outline focus-visible:outline-2">
+        <Sparkles aria-hidden="true" className={`w-3 h-3 ${visibleAiStatus === 'THINKING' ? 'text-amber-400 animate-spin' : 'text-zinc-500'}`} />
+        <span className="font-mono text-[10px]">AI: {stateText(visibleAiStatus)}</span>
+        {visibleAiStatus === 'FAILED' && coachStatusContext?.diagnostic &&
+          <span className="hidden max-w-36 truncate xl:inline">{coachStatusContext.diagnostic.code}</span>}
+      </CoachStatusBadge>
+      {onCoachModelTier && <select aria-label={t('Model trenera', {}, locale)}
+        value={coachModelTier ?? 'auto'} disabled={coachStatusContext?.offline || coachModelPending}
+        onChange={event => {
+          const tier = event.target.value;
+          if (isCoachModelTier(tier)) onCoachModelTier(tier);
+        }} className="rounded border border-zinc-800 bg-zinc-900 px-1 text-[11px]">
+        {coachModelTiers.map(tier => <option key={tier} value={tier}>{tier[0].toUpperCase()+tier.slice(1)}</option>)}
+      </select>}
+      {onOpenCoachSettings && <button type="button" onClick={onOpenCoachSettings}
+        className="px-2 py-1 text-xs underline rounded focus-visible:outline focus-visible:outline-2">{t("Ustawienia AI")}</button>}
+    {coachMode === 'MUTED_MANUAL' && onUnmuteCoach && <button type="button" onClick={onUnmuteCoach} disabled={coachStatusContext?.offline}
+      className="px-2 py-1 text-xs underline rounded">{t("Włącz trenera")}</button>}
+  </>;
+}
+
+type RunControlsProps = Pick<HeaderBarProps, 'capabilities' | 'executionStatus' | 'onRunMain' | 'onRunTests' | 'onStopExecution'>;
+
+function RunControls({capabilities, executionStatus, onRunMain, onRunTests, onStopExecution}: RunControlsProps) {
+  const isProcessRunning = ['RUNNING','QUEUED','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(executionStatus);
+  return <>
+    {/* Run Main Button */}
+    <button
+      onClick={onRunMain}
+      disabled={!capabilities.canRunMain || isProcessRunning}
+      title={capabilities.canRunMain ? t("Uruchom program główny (Run Main)") : problemText(capabilities.runMainReason) || t("Niedostępne")}
+      className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold transition-all ${
+        capabilities.canRunMain && !isProcessRunning
+          ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700'
+          : 'bg-zinc-900/50 text-zinc-600 border border-zinc-800 cursor-not-allowed'
+      }`}
+    >
+      <Play className="w-3 h-3 text-emerald-400 fill-emerald-400" />
+      <span className="hidden sm:inline">{t("Uruchom")}</span>
+    </button>
+
+    {/* Run Tests Button */}
+    <button
+      onClick={onRunTests}
+      disabled={!capabilities.canRunTests || isProcessRunning}
+      title={capabilities.canRunTests ? t("Uruchom zestaw testów automatycznych") : problemText(capabilities.runTestsReason) || t("Brak profilu testów dla tego zadania")}
+      className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold transition-all ${
+        capabilities.canRunTests && !isProcessRunning
+          ? 'bg-emerald-950 hover:bg-emerald-900 text-emerald-200 border border-emerald-700'
+          : 'bg-zinc-900/50 text-zinc-600 border border-zinc-800 cursor-not-allowed'
+      }`}
+    >
+      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+      <span>{t("Uruchom testy")}</span>
+    </button>
+
+    {/* Stop Process Button (only active during process execution) */}
+    {isProcessRunning && (
+      <button
+        onClick={onStopExecution}
+        className="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-rose-950 text-rose-300 border border-rose-700 hover:bg-rose-900 animate-pulse"
+        title={t("Zatrzymaj trwające uruchomienie programu lub testów (odrębne od weta trenera)")}
+      >
+        <Square className="w-3 h-3 fill-rose-400 text-rose-400" />
+        <span>{t("Zatrzymaj")}</span>
+      </button>
+    )}
+  </>;
+}
+
 export const HeaderBar: React.FC<HeaderBarProps> = ({
   emptyWorkspaceLabel,
   theme='darcula',onToggleTheme,onSelectVampire,
@@ -195,12 +280,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onToggleDevSimulator,
 }) => {
   const isCoachWriting = writeOwner === 'COACH';
-  const isProcessRunning = ['RUNNING','QUEUED','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(executionStatus);
 
-  const details = coachStatusContext && coachStatusDetails(coachStatusContext, aiStatus, coachMode, sessionStatus);
-  const visibleAiStatus = details?.off ? 'OFF' : aiStatus;
-  const coachBadge = details?.off ? { label: stateText('OFF'), color: 'bg-zinc-900 text-zinc-400 border-zinc-700' }
-    : getCoachModeBadge(coachMode, aiStatus, sessionStatus, coachStatusContext);
 
   return (
     <header aria-label={t("Pasek menu")} className="app-menu shrink-0 border-b border-zinc-800 select-none text-zinc-200">
@@ -257,29 +337,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 </div>
               )}
 
-              <CoachStatusBadge description={details?.coach} className={`text-[11px] px-2 py-0.5 rounded border ${coachBadge.color} inline-flex items-center gap-1 focus-visible:outline focus-visible:outline-2`}>
-                <BrainCircuit aria-hidden="true" className="w-3 h-3" />
-                <span>{t("Trener:")}{' '}{coachBadge.label}</span>
-              </CoachStatusBadge>
-              <CoachStatusBadge description={details?.engine}
-                className="text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 inline-flex items-center gap-1 focus-visible:outline focus-visible:outline-2">
-                <Sparkles aria-hidden="true" className={`w-3 h-3 ${visibleAiStatus === 'THINKING' ? 'text-amber-400 animate-spin' : 'text-zinc-500'}`} />
-                <span className="font-mono text-[10px]">AI: {stateText(visibleAiStatus)}</span>
-                {visibleAiStatus === 'FAILED' && coachStatusContext?.diagnostic &&
-                  <span className="hidden max-w-36 truncate xl:inline">{coachStatusContext.diagnostic.code}</span>}
-              </CoachStatusBadge>
-              {onCoachModelTier && <select aria-label={t('Model trenera', {}, locale)}
-                value={coachModelTier ?? 'auto'} disabled={coachStatusContext?.offline || coachModelPending}
-                onChange={event => {
-                  const tier = event.target.value;
-                  if (isCoachModelTier(tier)) onCoachModelTier(tier);
-                }} className="rounded border border-zinc-800 bg-zinc-900 px-1 text-[11px]">
-                {coachModelTiers.map(tier => <option key={tier} value={tier}>{tier[0].toUpperCase()+tier.slice(1)}</option>)}
-              </select>}
-              {onOpenCoachSettings && <button type="button" onClick={onOpenCoachSettings}
-                className="px-2 py-1 text-xs underline rounded focus-visible:outline focus-visible:outline-2">{t("Ustawienia AI")}</button>}
-            {coachMode === 'MUTED_MANUAL' && onUnmuteCoach && <button type="button" onClick={onUnmuteCoach} disabled={coachStatusContext?.offline}
-              className="px-2 py-1 text-xs underline rounded">{t("Włącz trenera")}</button>}
+              <CoachIndicators locale={locale} coachMode={coachMode} aiStatus={aiStatus} sessionStatus={sessionStatus}
+                coachStatusContext={coachStatusContext} onOpenCoachSettings={onOpenCoachSettings} onUnmuteCoach={onUnmuteCoach}
+                coachModelTier={coachModelTier} coachModelPending={coachModelPending} onCoachModelTier={onCoachModelTier} />
             </div>
 
             {/* Emergency Veto Button */}
@@ -309,47 +369,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               <span className="font-medium">{t(taskMode === 'IMPLEMENTATION' ? "Implementacja" : "Przegląd kodu")}</span>
             </div>
 
-            {/* Run Main Button */}
-            <button
-              onClick={onRunMain}
-              disabled={!capabilities.canRunMain || isProcessRunning}
-              title={capabilities.canRunMain ? t("Uruchom program główny (Run Main)") : problemText(capabilities.runMainReason) || t("Niedostępne")}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold transition-all ${
-                capabilities.canRunMain && !isProcessRunning
-                  ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700'
-                  : 'bg-zinc-900/50 text-zinc-600 border border-zinc-800 cursor-not-allowed'
-              }`}
-            >
-              <Play className="w-3 h-3 text-emerald-400 fill-emerald-400" />
-              <span className="hidden sm:inline">{t("Uruchom")}</span>
-            </button>
-
-            {/* Run Tests Button */}
-            <button
-              onClick={onRunTests}
-              disabled={!capabilities.canRunTests || isProcessRunning}
-              title={capabilities.canRunTests ? t("Uruchom zestaw testów automatycznych") : problemText(capabilities.runTestsReason) || t("Brak profilu testów dla tego zadania")}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold transition-all ${
-                capabilities.canRunTests && !isProcessRunning
-                  ? 'bg-emerald-950 hover:bg-emerald-900 text-emerald-200 border border-emerald-700'
-                  : 'bg-zinc-900/50 text-zinc-600 border border-zinc-800 cursor-not-allowed'
-              }`}
-            >
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span>{t("Uruchom testy")}</span>
-            </button>
-
-            {/* Stop Process Button (only active during process execution) */}
-            {isProcessRunning && (
-              <button
-                onClick={onStopExecution}
-                className="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-rose-950 text-rose-300 border border-rose-700 hover:bg-rose-900 animate-pulse"
-                title={t("Zatrzymaj trwające uruchomienie programu lub testów (odrębne od weta trenera)")}
-              >
-                <Square className="w-3 h-3 fill-rose-400 text-rose-400" />
-                <span>{t("Zatrzymaj")}</span>
-              </button>
-            )}
+            <RunControls capabilities={capabilities} executionStatus={executionStatus} onRunMain={onRunMain}
+              onRunTests={onRunTests} onStopExecution={onStopExecution} />
 
             {/* Finish & Abandon Buttons */}
             <div className="flex items-center gap-1 border-l border-zinc-800 pl-2">

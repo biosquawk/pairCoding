@@ -15,6 +15,11 @@ function markup(extra:Partial<ClientState>={},showDetails=true){
   const forbidden=()=>{throw Error('Rendering must never resume, start, or grant consent');};
   return renderToStaticMarkup(createElement(TrainingControls,{state,showDetails,client:{resumeTimer:forbidden,startTimer:forbidden} as unknown as PairCoachClient,onSettings:forbidden}));
 }
+test('active training describes the local compiler and test hints in both languages',()=>{
+  assert.match(markup({locale:'pl'}),/kompilacji lub testów nie zużywają tokenów/);
+  assert.match(markup({locale:'en'}),/compiler and test hints use no tokens/);
+  assert.doesNotMatch(markup({coachMode:'MUTED_MANUAL'}),/kompilacji lub testów/);
+});
 test('paused task offers a real explicit resume control, separate READY provider explanation; rendering never resumes',()=>{
   const html=markup({sessionStatus:'PAUSED',coachMode:'MUTED_MANUAL'});
   assert.match(html,/Trening i trener/);assert.match(html,/Wznów trening/);assert.match(html,/Włącz trenera/);

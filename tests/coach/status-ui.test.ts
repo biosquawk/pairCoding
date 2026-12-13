@@ -75,6 +75,21 @@ const header = { writeOwner: 'STUDENT', coachMode: 'UNAVAILABLE', aiStatus: 'OFF
   limitMs: 0, pauseOnHidden: true, taskMode: 'IMPLEMENTATION', capabilities: {}, executionStatus: 'IDLE',
   isDevSimulatorOpen: false } as ComponentProps<typeof HeaderBar>;
 
+test('a running test disables both launch buttons but manual mute and stop remain independent actions', () => {
+  const markup = renderToStaticMarkup(createElement(HeaderBar, { ...header, coachStatusContext:context,
+    aiStatus:'READY', coachMode:'MUTED_MANUAL', executionStatus:'RUNNING', onUnmuteCoach:()=>{},
+    capabilities:{...header.capabilities, canRunMain:true, canRunTests:true} }));
+  const buttons = markup.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
+  for (const label of ['Uruchom testy', 'Uruchom program główny']) {
+    assert.match(buttons.find(button=>button.includes(label)) ?? '', /disabled=""/);
+  }
+  for (const label of ['Włącz trenera', 'Zatrzymaj']) {
+    const action = buttons.find(button=>button.includes(label));
+    assert.ok(action);
+    assert.doesNotMatch(action,/disabled=/);
+  }
+});
+
 test('both status badges are keyboard-focusable and expose consent instructions plus an explicit settings action in PL and EN', () => {
   try {
     for (const locale of ['pl','en'] as const) {
