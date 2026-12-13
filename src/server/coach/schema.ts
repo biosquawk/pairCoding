@@ -148,6 +148,18 @@ function resolveHint(context: Readonly<CoachContext>, text: string, indices: num
     documentVersion: null, range: null, showPointer: false, evidenceIds });
 }
 
+function resolveProposal(context: Readonly<CoachContext>, value: {
+  proposalKind: NonNullable<CoachContext['allowedProposalKinds']>[number]; text: string; snapshotIndex: number | null;
+}): CoachDecision {
+  const {proposalKind, snapshotIndex} = value;
+  if (!context.allowedProposalKinds?.includes(proposalKind)) throw Error('COACH_INVALID_PROPOSAL');
+  if (proposalKind === 'FINISH_EXERCISE' && snapshotIndex !== null) throw Error('COACH_INVALID_SNAPSHOT');
+  const snapshot = snapshotIndex === null ? undefined : context.availableSnapshots?.[snapshotIndex];
+  if (snapshotIndex !== null && !snapshot) throw Error('COACH_INVALID_SNAPSHOT');
+  return parseCoachDecision({ kind: 'PROPOSE', proposalKind, questionText: value.text,
+    snapshotId: snapshot?.snapshotId ?? null, paths: snapshot?.paths ?? [], resetTimer: false });
+}
+
 export function codexDecisionContract(context: Readonly<CoachContext>) {
   const message = context.messages.find(entry => entry.author === 'STUDENT' && entry.messageId === context.trigger?.messageId);
   const document = context.documents.find(item => item.path === (context.editorRequest?.path ?? context.activeFilePath));
@@ -174,13 +186,7 @@ export function codexDecisionContract(context: Readonly<CoachContext>) {
         path: document.path, documentVersion: document.version, workspaceVersion: context.workspaceVersion });
     }
     if (value.kind === 'MUTE' && message) return parseCoachDecision({ ...value, sourceUserMessageId: message.messageId });
-    if (value.kind === 'PROPOSE') {
-      if (!context.allowedProposalKinds?.includes(value.proposalKind)) throw Error('COACH_INVALID_PROPOSAL');
-      const snapshot = value.snapshotIndex === null ? undefined : context.availableSnapshots?.[value.snapshotIndex];
-      if (value.snapshotIndex !== null && !snapshot) throw Error('COACH_INVALID_SNAPSHOT');
-      return parseCoachDecision({ kind: 'PROPOSE', proposalKind: value.proposalKind, questionText: value.text,
-        snapshotId: snapshot?.snapshotId ?? null, paths: snapshot?.paths ?? [], resetTimer: false });
-    }
+    if (value.kind === 'PROPOSE') return resolveProposal(context, value);
     return parseCoachDecision(value);
   } };
 }

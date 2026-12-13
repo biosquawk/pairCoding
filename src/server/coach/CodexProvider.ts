@@ -444,6 +444,20 @@ export class CodexCoachProvider implements CoachProvider {
               stop('COACH_CODEX_TOOL_EVENT');
           }
         };
+        // A single invocation accounts for exactly one turn. Reconnect notices
+        // are allowed within it, but a second start cannot reuse that receipt.
+        let turnStarted = false;
+        const handleTurn = (type: 'turn.started' | 'turn.completed', usage: unknown) => {
+          if (completed) throw Error();
+          if (type === 'turn.started') {
+            if (turnStarted) throw Error();
+            turnStarted = true;
+            dispatched();
+          } else {
+            completed = true;
+            stdoutUsage = nativeUsage(usage);
+          }
+        };
         const line=(raw:string)=>{
           if(!raw.trim()||failure)return;
           try {
@@ -455,13 +469,7 @@ export class CodexCoachProvider implements CoachProvider {
               if (threadId) audit?.thread(threadId);
               return;
             }
-            if (event.type === 'turn.started') { dispatched(); return; }
-            if (event.type === 'turn.completed') {
-              if (completed) throw Error();
-              completed = true;
-              stdoutUsage = nativeUsage(event.usage);
-              return;
-            }
+            if (event.type === 'turn.started' || event.type === 'turn.completed') return handleTurn(event.type, event.usage);
             if (['item.started','item.updated','item.completed'].includes(event.type)) return handleItem(event.type, event.item);
             if (event.type === 'error' && !completed && isReconnecting(event.message)) return;
             if (event.type === 'error' || event.type === 'turn.failed') {

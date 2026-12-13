@@ -711,6 +711,9 @@ for(const [label,body,code] of [
   ['stdout bound',`process.stdout.write('x'.repeat(524289));setInterval(()=>{},1000);`,'COACH_CODEX_OUTPUT_LIMIT'],
   ['stderr bound',`process.stderr.write('x'.repeat(65537));setInterval(()=>{},1000);`,'COACH_CODEX_OUTPUT_LIMIT'],
   ['missing completion',`emit({type:'thread.started',thread_id:'synthetic'});`,'COACH_CODEX_INCOMPLETE'],
+  ['two starts in a single request',success.replace("emit({type:'turn.started'});","emit({type:'turn.started'});emit({type:'turn.started'});"),'COACH_CODEX_INVALID_RESPONSE'],
+  ['an extra turn after the usage receipt',success+"emit({type:'turn.started'});",'COACH_CODEX_INVALID_RESPONSE'],
+  ['a second completion receipt',success+"emit({type:'turn.completed'});",'COACH_CODEX_INVALID_RESPONSE'],
   ['nonzero exit',success+'process.exitCode=2;','COACH_CODEX_INCOMPLETE'],
   ['unexpected event',`emit({type:'future.tool'});setInterval(()=>{},1000);`,'COACH_CODEX_UNEXPECTED_EVENT'],
 ] as const)test('Codex fakeCLI rejects '+label+' and removes scratch',async t=>{

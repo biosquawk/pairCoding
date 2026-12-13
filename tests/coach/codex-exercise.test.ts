@@ -535,6 +535,19 @@ test('a chat with a full snapshot history sends small previews and keeps server-
   }
 });
 
+test('a compact proposal can restore only a known snapshot and cannot attach files to Finish', () => {
+  const {parse} = codexDecisionContract({...context,trigger:{reason:'CHAT',messageId:null},
+    allowedProposalKinds:['FINISH_EXERCISE','RESTORE_SNAPSHOT'],
+    availableSnapshots:[{snapshotId:'s1',label:'before',workspaceVersion:1,paths:['main.py']}]});
+  const decision = {kind:'PROPOSE',proposalKind:'FINISH_EXERCISE', text:'Finish?',snapshotIndex:null};
+  assert.deepEqual(parse(decision), {kind:'PROPOSE',proposalKind:'FINISH_EXERCISE',questionText:'Finish?',
+    snapshotId:null,paths:[],resetTimer:false});
+  assert.throws(()=>parse({...decision,snapshotIndex:0}), /INVALID_SNAPSHOT/);
+  for (const snapshotIndex of [null,1]) {
+    assert.throws(()=>parse({...decision,proposalKind:'RESTORE_SNAPSHOT',snapshotIndex}),/INVALID_SNAPSHOT/);
+  }
+});
+
 test('a resumed thread reuses identical backup choices and refreshes changed indices and empty lists', () => {
   const backups = Array.from({length:20}, (_, i) => ({
     snapshotId:`backup-${i}`, label:`Saved exercise state before checkpoint ${i}`,
