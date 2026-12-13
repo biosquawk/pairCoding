@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { parseArguments, buildPublicPreparePlan } from '../../scripts/runtime-prepare-cli.mjs';
-import { spawnPrepareCommand } from '../../scripts/runtime-prepare-control.mjs';
+import { spawnPrepareCommand, supervisePublicPrepare } from '../../scripts/runtime-prepare-control.mjs';
 import { stopOwnedPreparation } from '../../scripts/runtime-prepare.mjs';
 import { stageInputs } from '../../scripts/runtime-stage-inputs.mjs';
 const repo = process.cwd();
@@ -136,4 +136,43 @@ test('cancel immediately before publication never publishes runtime config after
   const plan=await f.cli.buildPublicPreparePlan(['--project',project,'--profile','javascript-node','--output',output]);let cancelled=false;
   await assert.rejects(f.cli.executePublicPreparePlan(plan,{stageInputs:f.stage,spawnSync:m.spawn,control:{cancelled:()=>cancelled,progress:()=>{},commit:()=>{cancelled=true;throw new Error('UNIT cancellation at publication fence');}}}),/publication fence/);
   assert.equal(fs.existsSync(plan.runtimeConfig),false);assert.equal(JSON.parse(fs.readFileSync(path.join(output,'receipt.json'))).status,'CANCELLED_RETAIN_AND_RECONCILE');
+});
+
+test('supervisor returns a durable failure if the command progress callback fails before launch',async t=>{
+  const p=root(t);project(p);
+  const old=process.env.PATH;
+  const empty=path.join(p,'empty-bin');
+  fs.mkdirSync(empty);
+  process.env.PATH=empty;
+  try {
+    const phases=[];
+    await assert.rejects(supervisePublicPrepare([...args(p),'--execute'],{timeoutMs:10000,onProgress:event=>{
+      phases.push(event.phase);
+      if(event.phase==='docker')throw new Error('test progress output closed');
+    }}),/progress output closed/);
+    assert.equal(phases.filter(phase=>phase==='docker').length,1);
+    assert.equal(fs.existsSync(path.join(p,'output/runtime-config.json')),false);
+    const receipt=JSON.parse(fs.readFileSync(path.join(p,'output/receipt.json')));
+    assert.equal(receipt.status,'CANCELLED_RETAIN_AND_RECONCILE');
+  } finally {process.env.PATH=old;}
+});
+
+test('supervisor records one failing CLI call, relays its diagnostic and never retries', {skip:process.platform==='win32'}, async t=>{
+  const p=root(t);project(p);
+  const old=process.env.PATH;
+  const bin=path.join(p,'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin,'docker'),'#!'+process.execPath+'\nprocess.stderr.write("unit daemon unavailable");process.exitCode=27;\n',{mode:0o700});
+  process.env.PATH=bin;
+  try {
+    const progress=[];
+    await assert.rejects(supervisePublicPrepare([...args(p),'--execute'],{timeoutMs:15000,onProgress:event=>progress.push(event)}));
+    assert.ok(progress.some(e=>e.phase==='docker-stderr' && e.text.includes('unit daemon unavailable')));
+    const receipt=JSON.parse(fs.readFileSync(path.join(p,'output/receipt.json')));
+    assert.equal(receipt.status,'FAILED_RETAIN_AND_RECONCILE');
+    assert.equal(receipt.commands.length,1);
+    assert.equal(receipt.commands[0].exit,27);
+    assert.equal(receipt.commands[0].stderr,'unit daemon unavailable');
+    assert.equal(fs.existsSync(path.join(p,'output/runtime-config.json')),false);
+  } finally {process.env.PATH=old;}
 });

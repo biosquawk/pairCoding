@@ -4,6 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { spawnPrepareCommand } from '../../scripts/runtime-prepare-control.mjs';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const linux = { skip: process.platform !== 'linux', timeout: 10000 };
@@ -126,4 +130,36 @@ test('pre-abort never spawns and immediate abort safely waits for spawn identity
   const raw = await operation;
   assert.match(raw.error.message, /immediate cancellation/); assert.equal(raw.ownedProcessGroup, 'STOPPED');
   assert.notEqual(raw.status, 0);
+});
+
+test('simulated Windows taskkill without child close returns an unknown result after the bounded wait',async t=>{
+  const platform=Object.getOwnPropertyDescriptor(process,'platform');
+  const child=Object.assign(new EventEmitter(),{pid:12345,exitCode:null,signalCode:null,
+    stdout:new PassThrough(),stderr:new PassThrough(),unref:t.mock.fn()});
+  const calls=[];
+  t.mock.timers.enable({apis:['setTimeout']});
+  try {
+    t.mock.method(childProcess,'spawn',(file,args)=>{
+      calls.push({file,args});
+      return calls.length===1 ? child : Object.assign(new EventEmitter(),{kill:()=>{}});
+    });
+    syncBuiltinESMExports();
+    Object.defineProperty(process,'platform',{value:'win32'});
+    const pending=spawnPrepareCommand('docker',['info'],{timeout:100,maxBuffer:1024});
+    child.emit('spawn');
+    t.mock.timers.tick(100);
+    t.mock.timers.tick(5000);
+    const result=await Promise.race([pending,Promise.resolve(null)]);
+    assert.ok(result,'cancellation must settle even if the child never emits close');
+    assert.equal(result.ownedProcessGroup,'UNKNOWN_RETAIN_AND_RECONCILE');
+    assert.equal(result.timedOut,true);
+    assert.match(result.error.message,/unconfirmed/);
+    assert.equal(child.unref.mock.calls.length,1);
+    assert.deepEqual(calls[1].args,['/PID',String(child.pid),'/T','/F']);
+    assert.equal(calls.length,2,'no repeated forced termination');
+  } finally {
+    Object.defineProperty(process,'platform',platform);
+    t.mock.restoreAll();syncBuiltinESMExports();
+    child.emit('close',1,null);
+  }
 });

@@ -27,6 +27,14 @@ function linuxGroup(pid) {
 const liveProcess = p => !['Z', 'X'].includes(p.state);
 const sameProcess = (a, b) => a && b && a.pid === b.pid && a.start === b.start && a.group === b.group && a.session === b.session;
 
+function stopWindowsChild(pid) {
+  const command = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+  const killer = spawn(command, ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+  const limit = setTimeout(() => killer.kill(), 2000);
+  killer.on('error', () => clearTimeout(limit));
+  killer.on('close', () => clearTimeout(limit));
+}
+
 /** Actual asynchronous child transport; bounded output, no shell, hard kill escalation.
  * An aborted Docker CLI is UNKNOWN, not evidence that its daemon operation was undone.
  * Linux cancellation settles only after bounded owned-group kill/readback, not leader close.
@@ -59,10 +67,8 @@ export function spawnPrepareCommand(executable, argv, options, { signal, onProgr
       if (!child?.pid) return;
       if (!linux && (child.exitCode !== null || child.signalCode !== null)) return;
       if (process.platform === 'win32') {
-        // Unchanged Windows path; native tree termination is NOT verified by Linux tests.
-        const killer = spawn(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
-        const limit = setTimeout(() => killer.kill(), 2000);
-        killer.on('error', () => {}); killer.on('close', () => clearTimeout(limit));
+        // The first taskkill already forces termination. Never retry by numeric PID.
+        if (!hard) stopWindowsChild(child.pid);
       } else {
         if (linux && groupState() !== 'OWNED_LIVE') return;
         // Without kernel identity readback, never escalate a reused PID after leader close.
@@ -79,7 +85,7 @@ export function spawnPrepareCommand(executable, argv, options, { signal, onProgr
       killTree(false);
       escalation = setTimeout(() => {
         killTree(true);
-        if (!linux) { if (closed) finish(); return; }
+        if (!linux) { finish(closed ? undefined : 'UNKNOWN_RETAIN_AND_RECONCILE'); return; }
         const deadline = Date.now() + 250;
         const readback = () => {
           const state = groupState();
@@ -132,7 +138,16 @@ export function spawnPrepareCommand(executable, argv, options, { signal, onProgr
 /** No argv/env override for worker module, executable or transport. */
 export async function supervisePublicPrepare(argv, { timeoutMs = 2700000, signal, onProgress = prepareProgress } = {}) {
   const controller = new AbortController(), shared = new Int32Array(new SharedArrayBuffer(4));
-  const abort = reason => { if (!controller.signal.aborted && Atomics.compareExchange(shared, 0, 0, 1) !== 2) { controller.abort(reason); onProgress({ phase: 'cancelling', text: String(reason) }); } };
+  let progressFailed = false;
+  const report = event => {
+    if (progressFailed) return;
+    try { onProgress(event); }
+    catch (error) {
+      progressFailed = true;
+      abort('Prepare progress failed: ' + String(error));
+    }
+  };
+  const abort = reason => { if (!controller.signal.aborted && Atomics.compareExchange(shared, 0, 0, 1) !== 2) { controller.abort(reason); report({ phase: 'cancelling', text: String(reason) }); } };
   const cancelled = () => abort(signal.reason ?? 'Prepare cancelled');
   signal?.addEventListener('abort', cancelled, { once: true });
   if (signal?.aborted) cancelled();
@@ -140,20 +155,34 @@ export async function supervisePublicPrepare(argv, { timeoutMs = 2700000, signal
   const { port1, port2 } = new MessageChannel();
   const worker = new Worker(new URL(import.meta.url), { workerData: { publicPrepare: true, argv, port: port2, shared: shared.buffer }, transferList: [port2] });
   let cleanupCommands = 0, active = false;
+  const canStart = ({executable, options}) => {
+    if (active || executable !== 'docker') return false;
+    if (!options.prepareCleanup) return true;
+    return ++cleanupCommands <= 6;
+  };
+  const dispatch = async ({executable, args, options}) => {
+    report({ phase: options.prepareCleanup ? 'cancel-readback' : 'docker', text: args.slice(4, 7).join(' ') });
+    const raw = await spawnPrepareCommand(executable, args, options, {
+      signal: options.prepareCleanup ? undefined : controller.signal, onProgress: report,
+    });
+    if (raw.timedOut) abort('PREPARE_COMMAND_TIMEOUT: active operation interrupted; retain/reconcile');
+    return raw;
+  };
   // A single command at a time, including bounded cancellation readback. The worker owns
   // the unforgeable in-process Docker-client capability and durable per-command receipts.
   port1.on('message', async message => {
     if (message.kind !== 'command') return;
-    const { executable, args, options } = message;
     let raw;
-    if (active || executable !== 'docker' || options.prepareCleanup && ++cleanupCommands > 6) {
+    if (!canStart(message)) {
       raw = { status: null, signal: null, error: { message: 'Invalid/overlapping prepare transport operation' }, stdout: '', stderr: '' };
     } else {
       active = true;
-      onProgress({ phase: options.prepareCleanup ? 'cancel-readback' : 'docker', text: args.slice(4, 7).join(' ') });
-      raw = await spawnPrepareCommand(executable, args, options, { signal: options.prepareCleanup ? undefined : controller.signal, onProgress });
-      if (raw.timedOut) abort('PREPARE_COMMAND_TIMEOUT: active operation interrupted; retain/reconcile');
-      active = false;
+      try {
+        raw = await dispatch(message);
+      } catch (error) {
+        abort('Prepare transport failed: ' + String(error));
+        raw = {status:null, signal:null, error:{message:String(error)}, stdout:'', stderr:''};
+      } finally { active = false; }
     }
     port1.postMessage({ raw });
   });
@@ -161,7 +190,7 @@ export async function supervisePublicPrepare(argv, { timeoutMs = 2700000, signal
     return await new Promise((resolve, reject) => {
       let settled = false;
       worker.on('message', message => {
-        if (message.kind === 'progress') onProgress(message.event);
+        if (message.kind === 'progress') report(message.event);
         if (message.kind === 'result') {
           settled = true;
           if (controller.signal.aborted) reject(new Error(String(controller.signal.reason)));
