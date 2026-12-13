@@ -522,6 +522,28 @@ test('a resumed thread reuses identical backup choices and refreshes changed ind
   assert.deepEqual(exerciseTurn({...chat, availableSnapshots:[]}, reordered.state).input.snapshots, []);
 });
 
+test('a fresh thread keeps the latest student learning goal through chat, hints and edits within four history slots', () => {
+  for (const goal of ['Chcę w tym zadaniu nauczyć się analizy amortyzowanej.', 'I want to practice amortized analysis.']) {
+    const messages = ['Naucz mnie rekurencji.', goal, 'OK', '/undo', 'Cofnięto', '/redo', 'Przywrócono',
+      'Naucz mnie sortowania.', 'Zgodnie z naszym celem'].map((text, index) => ({
+        messageId: 'm'+index, text, author: index === 7 || [2,4,6].includes(index) ? 'COACH' as const : 'STUDENT' as const,
+        createdAt: new Date(index).toISOString(),
+      }));
+    for (const intent of [undefined, 'HINT', 'EDIT'] as const) {
+      const request: CoachContext = { ...context, messages: intent ? messages.slice(0, -1) : messages,
+        allowedEvidenceIds: messages.map(m => m.messageId),
+        trigger: intent ? {reason:'EDITOR_REQUEST', messageId:null} : {reason:'CHAT', messageId:'m8'},
+        editorRequest: intent && {intent, path:'main.py', line:1, documentVersion:1, text:'Zgodnie z naszym celem'} };
+      const turn = exerciseTurn(request);
+      assert.ok('recentChat' in turn.input && turn.input.recentChat);
+      assert.deepEqual(turn.input.recentChat.map(m=>m.text), [goal, ...messages.slice(5,8).map(m=>m.text)]);
+      assert.deepEqual(turn.input.evidence?.filter(e=>e.source==='recentChat').map(e=>e.index), [1,5,6,7]);
+      assert.equal(turn.input.request?.text, 'Zgodnie z naszym celem');
+      assert.ok(!('recentChat' in exerciseTurn(request, turn.state).input));
+    }
+  }
+});
+
 test('a fresh Codex thread clips inherited chat without clipping the current request', () => {
   const past = 'a' + '🧪'.repeat(2400) + ' archived tail';
   const request = 'Current request: ' + 'q'.repeat(1400);

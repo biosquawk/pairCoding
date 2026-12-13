@@ -1263,6 +1263,31 @@ test('chat changes the configured exercise from the code tab once, with the prev
   assert.equal(f.workspace.getDocument('challenge.md').content, expected);
 });
 
+test('local history commands do not evict the learning goal or trigger extra model turns', async t => {
+  const contexts: Readonly<CoachContext>[] = [];
+  const f = fixture(t, {name:'goal continuity',mode:'CODEX',async decide(ctx) {
+    contexts.push(ctx);
+    return {kind:'REPLY',text:'OK'};
+  }});
+  f.session.noteCommittedEditorPath('main.py');
+  const send = async (id: string, text: string) => {
+    f.adapter.trigger('CHAT', chat(id, text));
+    await until(() => f.events.some(e => e.type === 'CHAT_REPLY' && e.payload.replyTo === id));
+  };
+  await send('goal','Chcę przećwiczyć analizę złożoności.');
+  for (let n = 0; n < 11; n++) await send('local'+n, n % 2 ? '/undo' : '/redo');
+  await send('question','Co dalej?');
+  assert.equal(contexts.length,2);
+  assert.equal(contexts[1].messages.length,20);
+  assert.equal(contexts[1].messages[0].messageId,'goal');
+  const {input} = exerciseTurn(contexts[1]);
+  assert.ok('recentChat' in input && input.recentChat);
+  assert.equal(input.recentChat.length,4);
+  assert.equal(input.recentChat[0].text,'Chcę przećwiczyć analizę złożoności.');
+  assert.equal(input.request?.text,'Co dalej?');
+  assert.equal(contexts[1].taskEditPath,undefined);
+});
+
 test('a task edit cannot modify source, config, fixtures, hidden files or code review tasks', async t => {
   const f = fixture(t, { name: 'wrong target', mode: 'CODEX', async decide(ctx) { return plan(ctx); } });
   for (const path of ['AGENTS.md', 'fixtures/lesson.md', 'config/settings.md', 'settings.toml', 'main.py', '.git/task.md'])

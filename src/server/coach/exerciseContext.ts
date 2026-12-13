@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { viewOffsets } from '../EditorView';
 import type { CoachContext } from './context';
-import { CONTEXT_DOCUMENT_BYTES, isCoachWriteAllowed, redactSecrets, TASK_EXCERPT_BYTES } from './context';
+import { CONTEXT_DOCUMENT_BYTES, isCoachWriteAllowed, recentCoachMessages, redactSecrets, TASK_EXCERPT_BYTES } from './context';
 import { isModelId } from './codexConfig';
 import { projectCoachRunFacts, projectRunFacts } from './runFacts';
 import { projectSprintContext } from '../sprint/sprintFacts';
@@ -390,7 +390,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     (context.trigger?.reason === 'CHAT' ? context.messages.at(-1) : undefined);
   const request = context.editorRequest ?? (message ? { text: message.text } : undefined);
   const requestText = request?.text ?? '';
-  const recentChat = previous ? [] : context.messages.filter(entry => entry.messageId !== message?.messageId).slice(-4);
+  const recentChat = previous ? [] : recentCoachMessages(context.messages.filter(entry => entry.messageId !== message?.messageId), 4);
   const { projection: lastRun, needsTest } = exerciseRunFacts(context, requestText, previous);
   const targets = selectDocuments(context, observed, active, needsTest, requestText);
   const numbered = activeSourceView(context, active, previous);

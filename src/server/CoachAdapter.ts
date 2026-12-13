@@ -8,7 +8,7 @@ import type { WriteGate } from './WriteGate';
 import { viewOffsets } from './EditorView';
 import { AppError } from './errors';
 import { patchBetween } from './EditHistory';
-import { buildContext, CoachContextTooLarge, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, matchesContextPattern, redactSecrets } from './coach/context';
+import { buildContext, CoachContextTooLarge, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, matchesContextPattern, recentCoachMessages, redactSecrets } from './coach/context';
 import type { CoachContext, EditorRequest } from './coach/context';
 import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, editorRequestMatches, repeatsCommentRequest, requestedCommentText } from './coach/editorRequest';
 import { applyTextEdit } from './coach/edits';
@@ -69,7 +69,7 @@ const historyMessages = {
 export class CoachAdapter {
   private readonly provider: CoachProvider;
   private readonly explicitOnly: boolean;
-  private readonly messages: ChatEntry[] = [];
+  private messages: ChatEntry[];
   private readonly interventions: CoachContext['previousInterventions'] = [];
   private readonly sensitive: readonly string[];
   private readonly fingerprints = new Set<string>();
@@ -94,7 +94,7 @@ export class CoachAdapter {
   private lastFailure?: { reason: NonNullable<Session['aiStatusReason']>; diagnostic: NonNullable<Session['coachFailure']> };
 
   constructor(private readonly options: CoachOptions) {
-    this.messages.push(...structuredClone(options.restoredMessages?.slice(-100) ?? []));
+    this.messages = structuredClone(options.restoredMessages?.slice(-20) ?? []);
     this.lastRun = options.restoredRun ? { ...structuredClone(options.restoredRun), previousSession: true } : null;
     this.provider = options.provider ?? defaultCoachProvider();
     if (this.provider.defaultModelTier && !options.session.state.coachModelTier)
@@ -263,8 +263,7 @@ export class CoachAdapter {
     // Admission precedes even fallback replies, status changes and deferred triggers.
     if (this.closed || this.options.canAnalyze?.() === false) return;
     if (message?.author === 'STUDENT' && !this.messages.some(item => item.messageId === message.messageId)) {
-      this.messages.push(structuredClone(message));
-      if (this.messages.length > 20) this.messages.shift();
+      this.messages = recentCoachMessages([...this.messages, structuredClone(message)], 20);
     }
     const explicitChat = reason === 'CHAT' && message?.author === 'STUDENT';
     const explicitEditor = reason === 'EDIT' && !!this.editorRequest;
@@ -907,8 +906,8 @@ export class CoachAdapter {
   }
 
   private rememberReply(text: string): void {
-    this.messages.push({ messageId: randomUUID(), author: 'COACH', text, createdAt: new Date().toISOString() });
-    if (this.messages.length > 20) this.messages.shift();
+    this.messages = recentCoachMessages([...this.messages,
+      { messageId: randomUUID(), author: 'COACH', text, createdAt: new Date().toISOString() }], 20);
   }
 
   private async executeHistory(action: 'UNDO' | 'REDO', context: CoachContext, pending: Pending, generation: number,

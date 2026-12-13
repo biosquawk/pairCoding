@@ -100,7 +100,12 @@ Zachowaj cały folder projektu, w tym `.pairCoding/codex/`; po rzeczywistym wywo
 Codexa plik `.pairCoding/codex/resume.json` zawiera ID i argumenty wznowienia
 z terminala, wymagające tego samego konta/CODEX_HOME. Nie kopiuj danych logowania.
 
-Ustal z trenerem na czacie, co chcesz przećwiczyć. Potem napisz
+Ustal z trenerem na czacie, co chcesz przećwiczyć. Zacznij np. od „Chcę
+przećwiczyć analizę złożoności” albo „Naucz mnie rekurencji”. W trakcie
+pracy nad ćwiczeniem PairCoach zachowuje ostatni tak podany cel w krótkiej
+historii przekazywanej przy zmianie wątku. Możesz go zastąpić nowym.
+Po ponownym otwarciu ćwiczenia aplikacja odtwarza kontekst rozmowy
+z ostatnich 20 wiadomości. Aby zmienić treść ćwiczenia, napisz
 „Rozszerz bieżące zadanie zgodnie z ustaleniem” lub użyj
 `/zadanie Dodaj kolejne ćwiczenie o złożoności` (ang. `/task`).
 W trybie implementacji trener może w tej jednej turze zmienić skonfigurowany

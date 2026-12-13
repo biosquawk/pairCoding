@@ -245,25 +245,55 @@ function halveContextText(content: string): string {
   return points.slice(0, Math.floor(points.length / 2)).join('');
 }
 
+function statesLearningGoal(entry: ChatEntry): boolean {
+  if (entry.author !== 'STUDENT') return false;
+  const start = entry.text.slice(0, 256).trim().toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+  return /^(?:chce\b[^.!?\n]{0,80}\b(?:nauczyc|przecwiczyc|zrozumiec|pocwiczyc|uczyc)\b|naucz mnie\b|(?:moj )?cel nauki\b)/.test(start) ||
+    /^(?:i (?:want|would like) to (?:learn|understand|practi[cs]e)\b|teach me\b|(?:my )?learning goal\b)/.test(start);
+}
+
+/** Reserve one existing history slot for the latest explicit learning goal.
+ * It remains a past student message, never a new command or write permission. */
+export function recentCoachMessages(entries: readonly ChatEntry[], limit: number): ChatEntry[] {
+  const recent = entries.slice(-limit);
+  if (recent.length === entries.length || recent.some(statesLearningGoal)) return recent;
+  for (let index = entries.length - limit - 1; index >= 0; index--) {
+    if (!statesLearningGoal(entries[index])) continue;
+    recent[0] = entries[index];
+    break;
+  }
+  return recent;
+}
+
+function serializedMessages(context: Readonly<CoachContext>) {
+  const editor = context.editorRequest;
+  const question = context.messages.find(entry => entry.messageId === context.trigger?.messageId);
+  if (editor?.intent === 'COMMENT') return { messages: [], question };
+  const limit = editor ? (editor.intent === 'EDIT' ? 4 : 2) : 12;
+  const messages = recentCoachMessages(context.messages, limit);
+  if (!editor && question && !messages.includes(question)) messages.unshift(question);
+  return { messages, question };
+}
+
+function serializedProject(project: CoachContext['durableProject'], editor: boolean) {
+  return project && {
+    projectId: project.projectId, rules: project.rules.slice(-20),
+    notes: editor ? [] : project.notes.slice(-4),
+    transitions: [],
+    observations: editor ? [] : project.observations.slice(-6),
+  };
+}
+
 /** Leave the current request and the active document intact, including edit coordinates. */
 export function serializeCoachContext(context: Readonly<CoachContext>, applicationTurnRules?: string): string {
-  const messageId = context.trigger?.messageId;
   const editor = context.editorRequest;
-  const messages = editor?.intent === 'COMMENT' ? [] : context.messages.slice(editor ? (editor.intent === 'EDIT' ? -4 : -2) : -12);
-  const question = context.messages.find(message => messageId && message.messageId === messageId);
-  if (!editor && question && !messages.includes(question)) messages.unshift(question);
-  const project = context.durableProject;
+  const { messages, question } = serializedMessages(context);
   const projected = {
     locale: context.locale, taskMode: context.taskMode, taskFilePath: context.taskFilePath,
     reviewNotesPath: context.reviewNotesPath, capabilities: context.capabilities,
     documents: [...context.documents], omittedPaths: [...context.omittedPaths],
     taskExcerpt: context.taskExcerpt && taskDocumentExcerpt(context.taskExcerpt),
-    durableProject: project && {
-      projectId: project.projectId, rules: project.rules.slice(-20),
-      notes: editor ? [] : project.notes.slice(-4),
-      transitions: [],
-      observations: editor ? [] : project.observations.slice(-6),
-    },
+    durableProject: serializedProject(context.durableProject, !!editor),
     sprint: context.sprint, availableSnapshots: editor ? [] : [...(context.availableSnapshots ?? [])],
     allowedProposalKinds: context.allowedProposalKinds, allowedEvidenceIds: context.allowedEvidenceIds,
     previousInterventions: editor ? [] : [...context.previousInterventions],

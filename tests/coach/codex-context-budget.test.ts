@@ -117,6 +117,20 @@ test('aggregated provider parts must stay within safe integer precision', () => 
   assert.equal(missing.outputTokens, undefined);
 });
 
+test('editor and chat keep the most recent student goal in their own message and citation budgets', () => {
+  const goal = {...question, messageId:'goal', text:'Chcę przećwiczyć analizę złożoności.'};
+  const other = Array.from({length:14}, (_,i)=>({...question, messageId:'q'+i, text:'Other question '+i}));
+  const messages = [{...goal,messageId:'old',text:'Teach me recursion.'},goal,...other,question];
+  const ctx = {...base,messages,allowedEvidenceIds:messages.map(m=>m.messageId)};
+  const chat = JSON.parse(serializeCoachContext(ctx));
+  assert.deepEqual(chat.messages,[goal,...other.slice(-10),question]);
+  assert.deepEqual(chat.allowedEvidenceIds,['goal',...other.slice(-10).map(m=>m.messageId),'live']);
+  const inline = JSON.parse(serializeCoachContext({...ctx,trigger:undefined,
+    editorRequest:{intent:'HINT', path:active.path, documentVersion:1, line:1, text:'Help'}}));
+  assert.deepEqual(inline.messages,[goal,question]);
+  assert.deepEqual(inline.allowedEvidenceIds,['goal','live']);
+});
+
 test('low-priority metadata is trimmed before recent chat and source, and editor payload has small fixed windows', () => {
   const messages = Array.from({length: 8}, (_, i) => ({...question,messageId:'q'+i,text:'prior '+i}));
   const project = {
