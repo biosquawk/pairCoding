@@ -6,6 +6,7 @@ import { selectTests } from './runtime-test.mjs';
 export const sourceRoots = ['src', 'scripts', 'vite.config.ts', 'java-puzzlers/prepare-tasks.mjs'];
 export const boundedFiles = [
   'tests/platform-coverage/coverage.test.mjs',
+  'tests/public-start/browser-origin.test.ts',
   'tests/sprint/app-panels.test.ts',
   'tests/sprint/app-workspace-view.test.ts',
   'tests/sprint/http.test.ts',
