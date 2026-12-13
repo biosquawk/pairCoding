@@ -119,8 +119,9 @@ export async function readInvocationUsage({ home, threadId, resumeId, previousRo
   const offset = rollout ? turnUsageOffset(rollout, !!resumeId, previousRollout) : undefined;
   const fromRollout = rollout && offset !== undefined
     ? await readTurnUsage(rollout, offset).catch(() => undefined) : undefined;
-  if (fromRollout) return fromRollout;
-  // Native resumes can emit lifetime totals on stdout. Only wrapper threads
-  // without a native rollout are allowed to fall back to per-invocation JSONL.
-  if (completed && !rollout && !previousRollout && !isNativeThreadId(resumeId)) return stdoutUsage;
+  if (fromRollout || !completed) return fromRollout;
+  // A fresh CLI invocation has no historical charges, even if its rollout
+  // lacks a usable receipt. Native resumes can emit lifetime totals instead.
+  if (!resumeId) return stdoutUsage;
+  if (!isNativeThreadId(resumeId) && !rollout && !previousRollout) return stdoutUsage;
 }

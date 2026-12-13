@@ -152,10 +152,17 @@ test('a growing exercise thread rotates before another expensive resume', async 
   }
 });
 
-test('resumed native stdout without a matching rollout cannot bill cumulative history or keep the checkpoint', async t => {
+test('fresh native stdout measures an incomplete rollout, but a resume cannot bill cumulative stdout', async t => {
   const f = await fake(t, `
+    const path=require('node:path');
     const resume=argv.indexOf('resume');
     const id=resume===-1?require('node:crypto').randomUUID():argv[resume+1];
+    if(resume===-1){
+      const directory=path.join(process.env.CODEX_HOME,'sessions',id);
+      fs.mkdirSync(directory,{recursive:true});
+      fs.writeFileSync(path.join(directory,'rollout-'+id+'.jsonl'),
+        JSON.stringify({type:'event_msg',payload:{type:'task_started'}})+'\\n');
+    }
     emit({type:'thread.started',thread_id:id});emit({type:'turn.started'});
     emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
       decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:'Remember this exercise.'
@@ -163,8 +170,9 @@ test('resumed native stdout without a matching rollout cannot bill cumulative hi
     emit({type:'turn.completed',usage:resume===-1?{input_tokens:100,output_tokens:5}:{input_tokens:250000,output_tokens:150}});
   `);
   const replies: string[] = [];
+  const statuses: string[] = [];
   let checkpoint: ExerciseCheckpoint | undefined;
-  const budget = new ModelBudget();
+  const budget = new ModelBudget(call => statuses.push(call.status));
   const provider = () => new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000, undefined, undefined, () => ({
     started: () => {},
     remember: note => replies.push(note),
@@ -179,7 +187,10 @@ test('resumed native stdout without a matching rollout cannot bill cumulative hi
   assert.deepEqual(await provider().decide(context, signal), {kind:'REPLY',text:'Exercise response.'});
   assert.ok((await f.read()).argv.includes('resume'));
   assert.equal(checkpoint, undefined);
-  assert.equal(budget.snapshot().inputTokens, 100);
+  assert.deepEqual(budget.snapshot(), {
+    calls:2,inputTokens:100,cachedInputTokens:0,outputTokens:5,unmeasuredAborts:0,
+  });
+  assert.deepEqual(statuses, ['PENDING', 'MEASURED', 'PENDING', 'UNMEASURED']);
   await provider().decide(context, signal);
   assert.equal((await f.read()).argv.includes('resume'), false);
   assert.equal(replies.length, 3);
