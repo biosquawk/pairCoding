@@ -5,6 +5,8 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {ChatEntry, Session} from '../shared/protocol';
 import {isLocale, validProjectWorkspace, type DurableProject, type Locale, type ProjectWorkspace} from '../shared/durable-project';
+import type {RunV2} from '../shared/runtime-v2';
+import {validateRunV2} from '../shared/validation-v2';
 import {canonical, canonicalDirectory, privateDirectory, createRecord, replaceRecord, readRecord, sha256} from './runtime-coordinator/storage';
 import {JournalLease} from './runtime-coordinator/JournalLease';
 import {TransportError} from './transport';
@@ -16,6 +18,7 @@ import { validExerciseCheckpoint, type ExerciseCheckpoint } from './coach/exerci
 export interface SavedTrainingSession {
   lifecycle: Session['lifecycle']; timer: Session['timer']; activeFilePath: string | null;
   tokenMeasurementId?: string;
+  lastCoachRun?: RunV2;
 }
 interface State {
   sprint?: SprintState;
@@ -32,6 +35,12 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const uuid = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
 const fail = (code: string, message: string): never => {throw new TransportError(409, code, message);};
 const copy = <T>(v: T): T => structuredClone(v);
+
+function saveProgress(session: Session, previous: SavedTrainingSession | null, tokenMeasurementId?: string, lastCoachRun?: RunV2): SavedTrainingSession {
+  const savedRun = lastCoachRun ?? (tokenMeasurementId && previous?.tokenMeasurementId === tokenMeasurementId ? previous.lastCoachRun : undefined);
+  return { lifecycle: session.lifecycle, timer: copy(session.timer), activeFilePath: session.activeFilePath,
+    ...(tokenMeasurementId && { tokenMeasurementId }), ...(savedRun && { lastCoachRun: copy(savedRun) }) };
+}
 
 /** One private, leased atomic JSON record; never copies or writes exercise source. */
 export class DurableProjectStore {
@@ -117,6 +126,9 @@ export class DurableProjectStore {
       typeof saved.timer.pauseOnHidden !== 'boolean' || typeof saved.timer.manualPaused !== 'boolean' ||
       !(saved.activeFilePath === null || typeof saved.activeFilePath === 'string') ||
       saved.tokenMeasurementId !== undefined && !uuid(saved.tokenMeasurementId))) fail('PROJECT_SESSION_INVALID', 'Invalid saved timer/session.');
+    if (saved?.lastCoachRun !== undefined && (!saved.tokenMeasurementId || !validateRunV2(saved.lastCoachRun) ||
+      !saved.lastCoachRun.finishedAt || saved.lastCoachRun.outputTail.length > 5000))
+      fail('PROJECT_SESSION_INVALID', 'Invalid saved coach run.');
   }
   private encode(s: State): Buffer {
     const bytes = Buffer.from(JSON.stringify(s, null, 2) + '\n');
@@ -161,13 +173,13 @@ export class DurableProjectStore {
     s.transitions = [...s.transitions, {path: exercisePath, at: new Date().toISOString()}].slice(-1000);
   });}
   commitExercise(exercisePath:string,chat:ChatEntry[],session:Session,sprint?:SprintState,tokenMeasurementId?:string):void {this.update(s=>{
+    const previous=s.exercisePath===exercisePath?s.session:null;
     if(s.exercisePath!==exercisePath){delete s.exerciseThread;s.exercisePath=exercisePath;s.workspace={openTabs:[],activePath:null};s.transitions=[...s.transitions,{path:exercisePath,at:new Date().toISOString()}].slice(-1000);}
     if(sprint)s.sprint=copy(sprint);
     else if(s.sprint?.status==='ACTIVE')s.sprint.status='SUSPENDED';
-    s.chat=copy(chat);s.session={lifecycle:session.lifecycle,timer:copy(session.timer),activeFilePath:session.activeFilePath,
-      ...(tokenMeasurementId ? {tokenMeasurementId} : {})};
+    s.chat=copy(chat);s.session=saveProgress(session,previous,tokenMeasurementId);
   });}
-  capture(chat: ChatEntry[], session: Session | null, observations: State['observations'] = [], tokenMeasurementId?: string) {this.update(s => {
+  capture(chat: ChatEntry[], session: Session | null, observations: State['observations'] = [], tokenMeasurementId?: string, lastCoachRun?: RunV2) {this.update(s => {
     s.observations = [...s.observations,...copy(observations)].slice(-1000);
     s.chat = copy(chat);
     // Same atomic project capture; no second per-keystroke sprint write/pack scan.
@@ -181,8 +193,7 @@ export class DurableProjectStore {
       s.rules.push({text:redactSecrets(match[1]),sourceMessageId:message.messageId,at:message.createdAt});
       ruleMessages.add(message.messageId);
     }
-    if (session) s.session = {lifecycle: session.lifecycle, timer: copy(session.timer), activeFilePath: session.activeFilePath,
-      ...(tokenMeasurementId ? {tokenMeasurementId} : {})};
+    if (session) s.session = saveProgress(session,s.session,tokenMeasurementId,lastCoachRun);
   });}
   observe(kind: string, path: string | null, workspaceVersion: number | null) {this.update(s => {
     s.observations = [...s.observations, {kind, path, workspaceVersion, at: new Date().toISOString()}].slice(-1000);

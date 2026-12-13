@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createPairCoachServer } from '../../src/server/http';
 import { ModelBudget } from '../../src/server/coach/ModelBudget';
+import { exerciseTurn } from '../../src/server/coach/exerciseContext';
 import { TokenUsageStore } from '../../src/server/coach/TokenUsageStore';
 import { journalCodexCall } from '../../src/server/coach/CodexCallJournal';
 import { JournalLease } from '../../src/server/runtime-coordinator/JournalLease';
@@ -283,6 +284,60 @@ process.stdin.on('end',()=>{
   assert.notEqual(usage().measurementId,measurement);
   assert.equal(usage().session.totalTokens,0);
   assert.equal(usage().project.totalTokens,799);
+});
+
+test('opening a saved exercise gives the coach its last failed run as historical context', {timeout:30000}, async t=>{
+  const f=await httpRunFixture(t,{server:{rootPath:undefined}});
+  const training=path.join(f.root,'training');
+  fs.mkdirSync(training);
+  let client:LiveBackend|undefined;
+  t.after(()=>client?.close());
+  const start=async()=>{
+    const app=f.app(),port=await app.listen();
+    client=new LiveBackend({baseUrl:`http://127.0.0.1:${port}`,token:f.token,clientId:'tab'});
+    await client.connect();
+    await until(()=>!client!.getState().isOffline);
+    return {app,port,client};
+  };
+  const first=await start();
+  assert.equal(await first.client.createDurableProject(training,'Run history fixture'),true);
+  const saved=first.client.getState().durableProject!.projectFile;
+  assert.equal(await first.client.openProject(f.project),true);
+  await until(()=>!first.client.getState().isOffline && !!first.client.getState().activePath);
+  const p=(await f.http(first.port,'GET','/api/project?readiness=actual')).body;
+  const accepted=await f.http(first.port,'POST','/api/run',f.runRequest(p,'RUN_MAIN'));
+  assert.equal(accepted.status,202,JSON.stringify(accepted));
+  f.fake.finish(1);
+  const runId=accepted.body.runId;
+  await until(()=>first.client.getState().activeRun?.runId===runId && first.client.getState().activeRun?.status==='FAILED');
+  first.client.close();
+  await first.app.close();
+
+  const reopened=await start();
+  assert.equal(await reopened.client.openDurableProject(saved),true);
+  await until(()=>!reopened.client.getState().isOffline && !!reopened.client.getState().activePath);
+  assert.equal(await reopened.client.sendChatMessage('What failed in the last run?'),true);
+  type Context=import('../../src/server/coach/context').CoachContext;
+  const context=()=> (f.analyses as Context[]).filter(value=>value.trigger?.reason==='CHAT').at(-1);
+  await until(()=>!!context());
+  const restored=context()!;
+  assert.equal(restored.lastRun?.runId,runId);
+  assert.equal(restored.lastRun?.status,'FAILED');
+  assert.equal(restored.lastRun?.previousSession,true);
+  assert.equal(restored.lastRun?.workspaceChangedDuringRun,false);
+  assert.match(restored.lastRun?.outputTail??'',/RUN_STDERR_SENTINEL/);
+  assert.equal(exerciseTurn(restored).input.lastRunMatchesWorkspace,false);
+  assert.ok(!JSON.stringify(restored).includes(f.token));
+
+  const next=path.join(f.root,'next-exercise');
+  fs.mkdirSync(next);
+  fs.writeFileSync(path.join(next,'main.js'),'const next = true;\n');
+  assert.equal(await reopened.client.openProject(next),true);
+  await until(()=>!reopened.client.getState().isOffline && reopened.client.getState().durableProject?.exercisePath===next);
+  const analyses=f.analyses.length;
+  assert.equal(await reopened.client.sendChatMessage('What ran in this exercise?'),true);
+  await until(()=>f.analyses.length>analyses);
+  assert.equal(context()?.lastRun,null);
 });
 
 test('report receipts include a failed response with valid usage and a separately measured retry', {timeout:30000}, async t=>{

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ChatEntry, Document, Run, Session, Settings, Snapshot } from '../../shared/protocol';
+import type { ChatEntry, Document, Session, Settings, Snapshot } from '../../shared/protocol';
 import {projectCoachRunFacts, type CoachRunFacts} from './runFacts';
 import { viewOffsets, type VersionedEditorView } from '../EditorView';
 import type { SourceRequest } from './editorRequest';
@@ -138,7 +138,7 @@ function projectView(view: VersionedEditorView | null, workspace: ContextWorkspa
   } catch { return null; }
 }
 
-export function buildContext(workspace: ContextWorkspace, session: Session, messages: ChatEntry[], lastRun: Run | null,
+export function buildContext(workspace: ContextWorkspace, session: Session, messages: ChatEntry[], lastRun: CoachRunFacts | null,
   previousInterventions: CoachContext['previousInterventions'], sensitiveValues: readonly string[] = [],
   view: VersionedEditorView | null = null, request?: EditorRequest): CoachContext {
   const settings = workspace.settings;

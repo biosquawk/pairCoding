@@ -36,6 +36,7 @@ export interface CoachOptions {
   readContext?: <T>(read: () => T, signal: AbortSignal) => Promise<T>;
   sensitiveValues?: readonly string[];
   restoredMessages?: readonly ChatEntry[];
+  restoredRun?: NonNullable<CoachContext['lastRun']>;
   editorRequestDebounceMs?: number;
   locale?: () => NonNullable<CoachContext['locale']>;
   contextExtras?: () => Pick<CoachContext, 'locale'|'durableProject'|'sprint'>;
@@ -72,7 +73,7 @@ export class CoachAdapter {
   private readonly interventions: CoachContext['previousInterventions'] = [];
   private readonly sensitive: readonly string[];
   private readonly fingerprints = new Set<string>();
-  private lastRun: Run | null = null;
+  private lastRun: CoachContext['lastRun'];
   private active = false;
   private pending: Pending | null = null;
   private activeRequest: Pending | null = null;
@@ -94,6 +95,7 @@ export class CoachAdapter {
 
   constructor(private readonly options: CoachOptions) {
     this.messages.push(...structuredClone(options.restoredMessages?.slice(-100) ?? []));
+    this.lastRun = options.restoredRun ? { ...structuredClone(options.restoredRun), previousSession: true } : null;
     this.provider = options.provider ?? defaultCoachProvider();
     if (this.provider.defaultModelTier && !options.session.state.coachModelTier)
       options.session.setCoachModelTier(this.provider.defaultModelTier);

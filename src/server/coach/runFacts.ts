@@ -10,7 +10,7 @@ export function projectRunFacts(run:RunFacts):RunFacts {
     testOutcome:run.testOutcome,testCount:run.testCount,startedAt:run.startedAt,finishedAt:run.finishedAt};
 }
 
-export type CoachRunFacts = RunFacts & Partial<Pick<RunV2, 'processProblem' | 'outputTail'>>;
+export type CoachRunFacts = RunFacts & Partial<Pick<RunV2, 'processProblem' | 'outputTail'>> & { previousSession?: true };
 
 const routineMavenInfo = /^\[INFO\]\s*(?:-+|T E S T S|Results:|Total time:.*|Finished at:.*)?$/;
 const routineMavenHelp = /^\[ERROR\]\s*(?:$|(?:-> )?\[Help \d+\]|To see the full stack trace of the errors, re-run Maven|Re-run Maven using .+ to enable full debug logging|For more information about the errors and possible solutions|See .*surefire-reports for the individual test results|See dump files \(if any exist\))/;
@@ -29,7 +29,7 @@ function mavenDiagnostics(output: string, testsFailed: boolean): string {
 }
 
 export function projectCoachRunFacts(run: CoachRunFacts, redact: (text: string) => string): CoachRunFacts {
-  const facts: CoachRunFacts = projectRunFacts(run);
+  const facts: CoachRunFacts = { ...projectRunFacts(run), ...(run.previousSession && { previousSession: true }) };
   if (run.status === 'SUCCEEDED' && run.testOutcome !== 'FAILED') return facts;
   if (typeof run.outputTail === 'string') {
     const diagnostics = mavenDiagnostics(redact(run.outputTail), run.testOutcome === 'FAILED');

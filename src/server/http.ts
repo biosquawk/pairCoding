@@ -24,11 +24,11 @@ import { CoachAdapter, type CoachProvider } from './CoachAdapter';
 import { ReportService, REPORT_SYSTEM_PROMPT, type FrozenFacts, type ReportSummary } from './ReportService';
 import { isContextPathAllowed, matchesContextPattern, redactSecrets, REPORT_AI_BYTES } from './coach/context';
 import type { Settings } from '../shared/protocol';
-import {projectRunFacts, type RunFacts} from './coach/runFacts';
+import {projectCoachRunFacts, projectRunFacts, type RunFacts} from './coach/runFacts';
 import type { ChatEntry, CoachDecision, Document, Proposal, Report, Run } from '../shared/protocol';
 import { apiError, CommandLedger, TransportError, validateRequest, type CommandLedgerOptions, type ClientMessage } from './transport';
-import { validateReconcileMutationRequestV2, validateMutationOutcomeV2, validateV2WireShape, validateV2Request } from '../shared/validation-v2';
-import type { ProjectV2, RunRequestV2, SessionBundleV2, UpdateSettingsRequestV2 } from '../shared/runtime-v2';
+import { validateReconcileMutationRequestV2, validateMutationOutcomeV2, validateRunV2, validateV2WireShape, validateV2Request } from '../shared/validation-v2';
+import type { ProjectV2, RunRequestV2, RunV2, SessionBundleV2, UpdateSettingsRequestV2 } from '../shared/runtime-v2';
 import type { LanguageView } from '../shared/language-v2';
 import { validateLanguageClientMessage } from '../shared/validation-v2';
 import type { LanguageDockerDriver } from './language/DockerLanguageDriver';
@@ -188,7 +188,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   const openLedger=new CommandLedger({...options.openLedgerOptions,
     limitMessage:options.openLedgerOptions?.limitMessage ?? 'Osiągnięto budżet otwarć projektów tego serwera. Zachowaj dane i uruchom ponownie lokalny serwer.'});
   let durable:DurableProjectStore|null=null, locale:Locale='pl', projectError:string|null=null;
-  let chat:ChatEntry[] = [], proposals:Proposal[] = [], report:Report|null = null, lastRun:Run|null = null;
+  let chat:ChatEntry[] = [], proposals:Proposal[] = [], report:Report|null = null, lastCoachRun:RunV2|undefined;
   const facts:unknown[] = [];
   let seq = 0, closing = false, transitioning = false, persistingFinish = false;
   let controlPreparing = false; // Existing CONTROL_PREPARE is not represented by Session.writeOwner yet.
@@ -219,9 +219,17 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       observeProject(type, (payload as { path?: string }).path ?? null);
     }
     if (type === 'RUN_STATE') {
-      recordSprintRun(payload as Run);
-      lastRun = clone(payload as Run);
-      if (lastRun.finishedAt) facts.push({ type: 'RUN', run: clone(lastRun) });
+      const run = payload as Run;
+      recordSprintRun(run);
+      if (run.finishedAt) {
+        facts.push({ type: 'RUN', run: clone(run) });
+        if (durable && validateRunV2(run)) {
+          const summary = projectCoachRunFacts(run, text => redactSecrets(text, sensitiveValues));
+          const outputTail = summary.outputTail ?? '';
+          lastCoachRun = { ...run, outputTail, outputTruncated: run.outputTruncated || outputTail !== run.outputTail,
+            processProblem: summary.processProblem ?? null, serviceReadiness: null };
+        }
+      }
     }
     if (type === 'SESSION_REPORT') report = clone(payload as Report);
     recordPublishedConversation(message);
@@ -631,11 +639,13 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           if(!persistingFinish)publish(type,payload);
         },generate:reportGenerator(modelBudget),locale:()=>locale});
       }
+      const saved = options.enableCoach && !options.coachFactory ? desk?.snapshot() : undefined;
       boundCoach=options.enableCoach ? (options.coachFactory?.(boundContext) ??
         new CoachAdapter({
           ...boundContext,
           provider: options.coachProvider ?? defaultCoachProvider(desk ? key => desk.nativeSession(key) : undefined, modelBudget),
-          restoredMessages: desk?.snapshot().chat,
+          restoredMessages: saved?.chat,
+          restoredRun: restoredMeasurement ? saved?.session?.lastCoachRun : undefined,
           locale: () => locale,
           contextExtras: desk ? () => ({
             durableProject: desk.coachContext(),
@@ -841,7 +851,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   function persistProject():void {
     clearTimeout(projectSaveTimer);projectSaveTimer=undefined;
     if(!durable)return;
-    try {durable.capture(chat,startup?.core ? session.getSession() : null,pendingProjectObservations,binding?.measurementId);pendingProjectObservations.length=0;projectError=null;}
+    try {durable.capture(chat,startup?.core ? session.getSession() : null,pendingProjectObservations,binding?.measurementId,lastCoachRun);pendingProjectObservations.length=0;projectError=null;}
     catch(error){projectError='PROJECT_SAVE_FAILED: '+((error as {code?:string}).code??'STORAGE_UNAVAILABLE');throw error;}
   }
   function saveProjectVisible():void {try {persistProject();} catch {if(startup?.core)emit('ERROR',{code:'PROJECT_SAVE_FAILED',message:locale==='en'?'Project autosave failed. Keep the application open and preserve your work.':'Nie udało się zapisać projektu. Nie zamykaj aplikacji; zachowaj pracę.',retryable:true,requestId:null,currentVersion:null});}}
@@ -885,7 +895,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     if(prior)await prior.dispose();else old.close();
     startup=empty;binding=undefined;coach=undefined;execution=undefined;reports=undefined;runtimeExecution=undefined;
     ledger.retire();proposalOutcomes.retire();({ledger,proposalOutcomes}=makeLedgers());
-    chat=[];proposals=[];report=null;lastRun=null;facts.length=0;controlPreparing=false;clearProjectHandoff();closePeers();
+    chat=[];proposals=[];report=null;lastCoachRun=undefined;facts.length=0;controlPreparing=false;clearProjectHandoff();closePeers();
   }
   const learningPack=()=>readLearningPack(options.learningPackPath);
   function sprintView():SprintView {
@@ -1135,7 +1145,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
                 binding!.setMeasurementId(prospective.sessionId);
                 session.adoptProgress(prospective);ledger.retire();proposalOutcomes.retire();
                 ({ledger,proposalOutcomes}=nextLedgers);coach?.resetAttempt?.();
-                lastRun=null;report=null;facts.length=0;proposals=[];closePeers();awaitProjectHello(session, clientId);
+                lastCoachRun=undefined;report=null;facts.length=0;proposals=[];closePeers();awaitProjectHello(session, clientId);
               }
               transitioning=false; return await getProject(false);
             }
@@ -1175,7 +1185,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
             startup=next;({workspace,session,gate}=nextCore);binding=prepared;controlPreparing=false;
             ({ledger,proposalOutcomes}=makeLedgers());adopted=true;
             previousLedger.retire();previousProposals.retire();
-            chat=nextChat;proposals=[];report=null;lastRun=null;facts.length=0;
+            chat=nextChat;proposals=[];report=null;lastCoachRun=undefined;facts.length=0;
             if(desk){durable=desk;locale=desk.view().locale;}
             // ONE global sequence, including project changes; never reuse old sequence numbers.
             try {if(previous)await previous.dispose();else previousStartup.close();} catch { /* adopted authority is not rolled back */ }

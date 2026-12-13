@@ -291,7 +291,7 @@ function runProjection(run: CoachContext['lastRun'], workspaceVersion: number, i
   return {
     input: {
       lastRun: shouldSend ? (includeDiagnostics ? projectCoachRunFacts(run, redactSecrets) : projectRunFacts(run)) : undefined,
-      lastRunMatchesWorkspace: run.finishedAt !== null && !run.workspaceChangedDuringRun &&
+      lastRunMatchesWorkspace: run.finishedAt !== null && !run.previousSession && !run.workspaceChangedDuringRun &&
         run.workspaceVersionAtStart === workspaceVersion,
     },
     state: {
