@@ -337,19 +337,30 @@ Po `npm ci` są dwa poziomy testów. Polecenia wypisują czas wykonania.
 | Polecenie | Zakres | Cel na WSL |
 |---|---|---|
 | `npm run test:smoke` | Monaco w Chromium, zapis i potwierdzenie, czat, podpowiedzi, uruchomienie trenera i budżet kontekstu | do 60 s |
-| `npm test` | Wszystkie bieżące pliki `*.test.ts` i `*.test.mjs`, łącznie ze smoke | do 5 min |
+| `npm test` | Smoke oraz codzienna regresja pracy ucznia. Obejmuje projekty, trenera, sesje, Run, raporty i reakcje na błędy. | do 5 min |
 
 Smoke wymaga Chromium z Playwright (`npx playwright install chromium`).
 Odpowiedzi trenera są kontrolowane i nie zużywają tokenów usługi.
 Na WSL operator uruchamia standard przez `~/.local/bin/paircoach-test-full "$PWD"`,
 który przygotowuje prywatny katalog tymczasowy i buduje interfejs.
-Test migracji wymaga ścieżki `PAIRCOACH_IDENTITY_BASELINE` do wersji
-`e9828e34a06222300a5c38ff751e6321bc9e2823` z zainstalowanymi zależnościami.
 Standard sprawdza Run, Stop i raporty z kontrolowanym transportem Dockera.
 Rzeczywiste uruchomienie kodu i testów wymaga sprawdzenia w otwartym projekcie.
-Lista plików jest dostępna przez `npm run test:smoke -- --list` i `npm test -- --list`.
-Sam wybór plików nie uruchamia testów. Przekroczenie celu czasowego
-nie wyłącza testów ani asercji.
+`npm run test:smoke -- --list` i `npm test -- --list` pokazują pliki wybrane
+(`active`) i pozostające poza danym przebiegiem (`notRun`). Sam wybór plików
+nie uruchamia testów. Przekroczenie celu czasowego nie wyłącza asercji.
+
+Testy szczegółowe dobieraj do zmienianego modułu. Osobny test migracji
+(`node --import tsx --test tests/workspace-identity-reboot/identity.test.ts`)
+wymaga ścieżki `PAIRCOACH_IDENTITY_BASELINE` do wersji
+`e9828e34a06222300a5c38ff751e6321bc9e2823` z zainstalowanymi zależnościami.
+Po zmianie pakowania uruchom `node --test tests/runtime-packaging/source-closure.test.mjs`,
+a po zmianie odtwarzania po awarii
+`node --import tsx --test tests/snapshots/snapshot-crash.test.ts`.
+Dobór codziennych testów opisuje `scripts/runtime-test-policy.mjs`.
+Zachowanie interfejsu i trenera obejmujemy domyślnie. W katalogach
+specjalistycznych do standardu trafiają przypadki z listy `productChecks`.
+Quality Guard ma własną listę w `scripts/coverage-policy.mjs` i korzysta
+z całego wykazu plików. Wynik standardu nie przesądza o wyniku audytu.
 
 ```sh
 npm run typecheck
@@ -399,7 +410,7 @@ is retained. Exercises under `examples/`/`java-puzzlers/` (except that utility),
 historical QA/research in `docs/`/`investigations/`, test sources/support and
 `.d.ts` declarations are not platform runtime. No source is excluded for low
 coverage or high complexity. New unclassified source files fail inventory.
-The standard runner uses no retirement or title filters. Retired LSP cases remain in Git history.
+Both suites select files without title filters. Retired LSP cases remain in Git history.
 
 `.quality-policy.json` uses the same production roots. The Quality Guard Node
 adapter runs `npm run coverage` once for both JavaScript and TypeScript in this

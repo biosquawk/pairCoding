@@ -1,7 +1,7 @@
 /** Explicit bounded measurement, NOT the full npm test campaign. */
 import fs from 'node:fs';
 import path from 'node:path';
-import { selectTests } from './runtime-test.mjs';
+import { testInventory, testLanes } from './runtime-test.mjs';
 
 export const sourceRoots = ['src', 'scripts', 'vite.config.ts', 'java-puzzlers/prepare-tasks.mjs'];
 export const boundedFiles = [
@@ -178,15 +178,13 @@ export const boundedFiles = [
   'tests/settings-v2/persistence.test.ts',
 ];
 export function boundedSelection(root) {
-  const canonical = selectTests(root);
+  const files = testInventory(root);
   for (const file of boundedFiles) {
-    if (!canonical.active.includes(file)) throw Error('Bounded coverage test is not ACTIVE: ' + file);
+    if (!files.includes(file)) throw Error('Missing coverage test: ' + file);
   }
   const selected = new Set(boundedFiles);
-  return { ...canonical, active: [...boundedFiles],
-    tsx: canonical.tsx.filter(f => selected.has(f)),
-    nativeMjs: canonical.nativeMjs.filter(f => selected.has(f)),
-    notRun: canonical.active.filter(f => !selected.has(f)),
+  return { ...testLanes(files.filter(f => selected.has(f))),
+    notRun: files.filter(f => !selected.has(f)),
     status: 'BOUNDED_SUBSET_NOT_FULL_SUITE' };
 }
 const extension = /\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$/;

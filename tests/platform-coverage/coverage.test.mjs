@@ -11,16 +11,29 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const json = name => JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
 const write = (dir, name, body) => { const file = path.join(dir, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); };
 
-test('coverage selects active standard tests without title filters', () => {
+test('coverage preserves the full inventory partition independently of the daily selection', () => {
   const canonical = selectTests(root), selection = boundedSelection(root);
   assert.equal(json('package.json').scripts.test, 'node scripts/runtime-test.mjs');
   assert.equal(new Set(boundedFiles).size, boundedFiles.length);
   assert.ok(selection.notRun.length > 0);
-  assert.deepEqual(new Set([...selection.active, ...selection.notRun]), new Set(canonical.active));
-  for (const group of testArguments(selection)) {
+  assert.deepEqual(new Set([...selection.active, ...selection.notRun]), new Set([...canonical.active,...canonical.notRun]));
+  assert.ok(selection.active.includes('tests/runtime-prepare-cli/public.test.mjs'));
+  assert.ok(canonical.notRun.includes('tests/runtime-prepare-cli/public.test.mjs'));
+  for (const group of testArguments(selection, 2)) {
+    assert.ok(group.args.some(arg => /^--test-concurrency=[12]$/.test(arg)));
     if (group.lane === 'tsx') assert.deepEqual(group.args.slice(0, 2), ['--import', 'tsx']);
     else assert.ok(!group.args.includes('tsx'));
     assert.ok(!group.args.includes('--test-skip-pattern'));
+  }
+});
+test('long Windows command lines split without losing or repeating any test file', () => {
+  const tsx = Array.from({length: 300}, (_, i) => `tests/with spaces/${'x'.repeat(90)}/case ${i}.test.ts`);
+  const groups = testArguments({ tsx, nativeMjs: [] });
+  assert.ok(groups.length > 1);
+  assert.deepEqual(groups.flatMap(g => g.args.filter(arg => arg.endsWith('.ts'))), tsx);
+  for (const group of groups) {
+    assert.ok(group.args.includes('--import'));
+    assert.ok(group.args.map(arg => JSON.stringify(arg)).join(' ').length < 23000);
   }
 });
 test('QG and c8 cover identical production roots including tooling, no complexity exclusions', () => {

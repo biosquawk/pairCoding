@@ -330,7 +330,8 @@ export async function runCoverageGroups(root, groups, parentFixtureDirectory) {
 async function tests() {
   const selection = boundedSelection(root);
   report(selection);
-  await runCoverageGroups(root, testArguments(selection), process.env.PAIRCOACH_COVERAGE_FIXTURES);
+  // Unlike npm test, coverage executes the TS and native lanes simultaneously.
+  await runCoverageGroups(root, testArguments(selection, 2), process.env.PAIRCOACH_COVERAGE_FIXTURES);
 }
 function clearCoverageReports(directory) {
   fs.mkdirSync(directory, { recursive: true });

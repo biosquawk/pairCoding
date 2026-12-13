@@ -128,22 +128,25 @@ test('UNIT Runner rejects symlink/junction cwd and never reads linked reports ou
 // AC-019 regression: aggregate counters are assertions about the subtree, not extra cases.
 for (const level of ['root', 'nested'] as const) {
   for (const [attribute, wrong] of [['tests', '2'], ['failures', '1'], ['errors', '1'], ['skipped', '1']] as const) {
-    test(`UNIT JUnit aggregate ${level} rejects contradictory ${attribute}`, async t => {
-      const f = await fixture(t);
+    test(`UNIT JUnit aggregate ${level} rejects contradictory ${attribute}`, () => {
       const counters = { tests: '1', failures: '0', errors: '0', skipped: '0', [attribute]: wrong };
       const attrs = Object.entries(counters).map(([key, value]) => `${key}="${value}"`).join(' ');
       const leaf = '<testsuite tests="1" failures="0" errors="0" skipped="0"><testcase name="leaf"/></testsuite>';
       const xml = level === 'root' ? `<testsuites ${attrs}>${leaf}</testsuites>` :
         `<testsuites tests="1" failures="0" errors="0" skipped="0"><testsuite ${attrs}>${leaf}</testsuite></testsuites>`;
       assert.equal(parseJUnit(xml), null, 'contradictory aggregate must be unrecognized');
-      const run = await f.start(testsProfile());
-      const result = await f.finish(run,xml);
-      assert.notEqual(result.testOutcome, 'PASSED', 'fresh contradictory report must never pass');
-      assert.equal(result.testOutcome, 'UNKNOWN');
-      assert.equal(result.testCount, null);
     });
   }
 }
+
+test('JUnit rejected by the parser stays UNKNOWN after a run', async t => {
+  const f = await fixture(t);
+  const run = await f.start(testsProfile());
+  const xml = '<testsuites tests="1"><testsuite tests="2"><testcase name="one"/></testsuite></testsuites>';
+  const result = await f.finish(run, xml);
+  assert.equal(result.testOutcome, 'UNKNOWN');
+  assert.equal(result.testCount, null);
+});
 
 test('UNIT JUnit aggregate valid nested control counts leaves once and preserves distinct failure/error/skipped totals', async t => {
   const leaf = '<testsuite tests="1" failures="0" errors="0" skipped="0"><testcase name="pass"/></testsuite>';

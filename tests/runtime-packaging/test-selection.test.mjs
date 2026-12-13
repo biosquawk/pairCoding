@@ -34,7 +34,7 @@ test('runner keeps the execution lifecycle deadline isolated and reports every f
   t.after(() => fs.rmSync(root, {recursive:true, force:true}));
   write(root, 'tests/root.test.ts', '// selection only');
   write(root, 'tests/root.test.mjs', '// selection only');
-  const lifecycle = 'tests/backend-cutover/execution-composition.test.ts';
+  const lifecycle = 'tests/backend-cutover/http-run-report.test.ts';
   write(root, lifecycle, '// selection only');
   const groups = [];
   let outcome;

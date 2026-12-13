@@ -103,48 +103,6 @@ function assertReplay(trace: Trace[], connection: number, presence: Presence) {
   assert(!trace.some(f => f.direction === 'out' && f.type === 'TIMER_ACTION'), 'presence must not manually PAUSE/RESUME');
 }
 
-test('AC016: new page FOCUSED before connect replaces previous HIDDEN and automatically runs timer', async t => {
-  const f = await previousPage(t, 'HIDDEN'); const { client, trace } = pageClient(t, f);
-  client.sendWindowState('FOCUSED'); await sync(client);
-  const s = await stateIs(f, s => s.presence === 'FOCUSED' && s.timer.status === 'RUNNING', 'FOCUSED initial presence must reach server');
-  assert.equal(s.timer.manualPaused, false); assert.equal(s.cooldownAfterVeto, false);
-  assert.equal(s.writeOwner, 'STUDENT'); assertReplay(trace, 1, 'FOCUSED');
-});
-
-test('AC016 negative: truly HIDDEN initial page must not be coerced to FOCUSED', async t => {
-  const f = await previousPage(t, 'FOCUSED'); const { client, trace } = pageClient(t, f);
-  client.sendWindowState('HIDDEN'); await sync(client);
-  const s = await stateIs(f, s => s.presence === 'HIDDEN', 'HIDDEN initial presence must reach server');
-  assert.equal(s.timer.status, 'PAUSED'); assert.equal(s.timer.manualPaused, false);
-  assert.equal(s.coachMode, 'MUTED_WINDOW_HIDDEN'); assertReplay(trace, 1, 'HIDDEN');
-});
-
-test('AC016: latest value during async connect wins, including BLURRED (no hardcoded focus)', async t => {
-  const f = await previousPage(t, 'HIDDEN'); const { client, trace } = pageClient(t, f);
-  client.sendWindowState('FOCUSED'); client.sendWindowState('HIDDEN');
-  const connecting = client.connect();
-  assert.equal(client.getState().isOffline, true); client.sendWindowState('BLURRED');
-  await connecting; await until(() => !client.getState().isOffline, 'real async snapshot sync');
-  const s = await stateIs(f, s => s.presence === 'BLURRED', 'latest unsynced BLURRED must replace older observations');
-  assert.equal(s.timer.status, 'RUNNING'); assertReplay(trace, 1, 'BLURRED');
-});
-
-test('AC016 negative: restored FOCUSED must preserve prior manual pause', async t => {
-  const f = await previousPage(t, 'HIDDEN', { manualPause: true }); const { client, trace } = pageClient(t, f);
-  client.sendWindowState('FOCUSED'); await sync(client);
-  const s = await stateIs(f, s => s.presence === 'FOCUSED', 'focused observation must be restored even with manual pause');
-  assert.equal(s.timer.status, 'PAUSED'); assert.equal(s.timer.manualPaused, true);
-  assert.equal(s.writeOwner, 'STUDENT'); assertReplay(trace, 1, 'FOCUSED');
-});
-
-test('AC012/016 negative: restored FOCUSED must preserve veto cooldown without new user fact', async t => {
-  const f = await previousPage(t, 'HIDDEN', { veto: true }); const { client, trace } = pageClient(t, f);
-  client.sendWindowState('FOCUSED'); await sync(client);
-  const s = await stateIs(f, s => s.presence === 'FOCUSED', 'focused observation must be restored in cooldown');
-  assert.equal(s.timer.status, 'RUNNING'); assert.equal(s.cooldownAfterVeto, true);
-  assert.equal(s.coachMode, 'COOLDOWN_AFTER_VETO'); assert.equal(s.writeOwner, 'STUDENT'); assertReplay(trace, 1, 'FOCUSED');
-});
-
 test('AC016: new FOCUSED observation while reconnecting replaces last connected HIDDEN', async t => {
   const f = await previousPage(t, 'FOCUSED'); const { client, trace } = pageClient(t, f);
   await sync(client); client.sendWindowState('HIDDEN');

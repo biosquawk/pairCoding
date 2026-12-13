@@ -4,7 +4,7 @@ import path from 'node:path';
 import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { isolatedFiles, smokeFiles } from './runtime-test-policy.mjs';
+import { isolatedFiles, isStandard, smokeFiles } from './runtime-test-policy.mjs';
 
 function discover(directory, relative, files) {
   for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -15,13 +15,22 @@ function discover(directory, relative, files) {
   }
 }
 
-export function selectTests(root = process.cwd(), smoke = false) {
+export function testInventory(root = process.cwd()) {
   const files = [];
   discover(path.join(root, 'tests'), 'tests', files);
-  const active = smoke ? [...smokeFiles] : files.sort();
+  return files.sort();
+}
+
+export function selectTests(root = process.cwd(), smoke = false) {
+  const files = testInventory(root);
+  const active = smoke ? [...smokeFiles] : files.filter(isStandard);
   if (smoke) {
     for (const file of active) if (!files.includes(file)) throw Error('Missing smoke test: ' + file);
   }
+  return { ...testLanes(active, smoke), notRun: files.filter(file => !active.includes(file)) };
+}
+
+export function testLanes(active, smoke = false) {
   // The selector exercises the TypeScript consumer. Native CLI tests must not inherit tsx.
   const needsTsx = file => file.endsWith('.ts') || file === 'tests/runtime-prepare-cli/prepared-selector.test.mjs';
   const tsx = active.filter(needsTsx);
@@ -31,8 +40,8 @@ export function selectTests(root = process.cwd(), smoke = false) {
   return { active, tsx, nativeMjs, status: 'SELECTION_ONLY_NOT_TEST_RESULTS' };
 }
 
-function batches(lane, files) {
-  const parallel = Math.min(availableParallelism(), lane === 'tsx' ? 4 : 2);
+function batches(lane, files, workers) {
+  const parallel = Math.min(availableParallelism(), workers);
   const flags = [...(lane === 'tsx' ? ['--import', 'tsx'] : []), '--test', '--test-concurrency=' + parallel];
   const groups = [];
   let batch = [], length = 0;
@@ -54,15 +63,15 @@ function batches(lane, files) {
   return groups;
 }
 
-export function testArguments(selection) {
-  return [...batches('tsx', selection.tsx), ...batches('nativeMjs', selection.nativeMjs)];
+export function testArguments(selection, tsWorkers = 5) {
+  return [...batches('tsx', selection.tsx, tsWorkers), ...batches('nativeMjs', selection.nativeMjs, 2)];
 }
 
 export function runTests(root = process.cwd(), smoke = false) {
   const selection = selectTests(root, smoke);
   const suite = smoke ? 'smoke' : 'standard';
   const start = performance.now();
-  console.log(suite + ': ' + selection.active.length + ' files');
+  console.log(suite + ': ' + selection.active.length + ' files, ' + selection.notRun.length + ' outside this run (see --list)');
   let failed = false;
   for (const group of testArguments(selection)) {
     const result = spawnSync(process.execPath, group.args, { cwd: root, stdio: 'inherit', shell: false });

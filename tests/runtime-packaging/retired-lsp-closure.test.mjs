@@ -9,12 +9,12 @@ const require = createRequire(import.meta.url);
 const ts = require('typescript/unstable/ast');
 const { API } = require('typescript/unstable/sync');
 const { createVirtualFileSystem } = require('typescript/unstable/fs');
-import { selectTests } from '../../scripts/runtime-test.mjs';
+import { testInventory } from '../../scripts/runtime-test.mjs';
 import { allowedSource, requiredFiles } from '../../scripts/verify-source-revision.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 test('active tests and runtime MJS graph have no absent explicit relative module', () => {
-  const pending = [...selectTests(root).active,
+  const pending = [...testInventory(root),
     ...fs.readdirSync(path.join(root, 'scripts')).filter(n => n.endsWith('.mjs')).map(n => 'scripts/' + n)];
   const files = new Set(pending);
   // Runtime imports can lead to support fixtures; retain all MJS source files in virtual input.

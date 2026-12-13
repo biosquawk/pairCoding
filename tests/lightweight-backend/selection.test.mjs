@@ -4,11 +4,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {selectTests,testArguments} from '../../scripts/runtime-test.mjs';
+import {selectTests,testArguments,testInventory,testLanes} from '../../scripts/runtime-test.mjs';
 
-test('standard discovery runs each current test exactly once, with both module formats',()=>{
+test('standard runs every selected product file once and reports all unscheduled files',()=>{
   const selection=selectTests();
-  for(const file of ['tests/runtime-contract/language.test.ts','tests/backend-cutover/language-startup-selector.test.ts','tests/editor-language/bridge.test.ts','tests/frontend-cutover/live.test.ts'])assert.ok(selection.active.includes(file),file);
+  for(const file of ['tests/coach/adapter.test.ts','tests/editor-language/bridge.test.ts','tests/frontend-cutover/live.test.ts','tests/coach/token-usage.test.ts','tests/client/proposal-sync-reconciliation.test.ts','tests/snapshots/snapshot.test.ts'])assert.ok(selection.active.includes(file),file);
+  assert.deepEqual([...selection.active,...selection.notRun].sort(),testInventory());
+  assert.ok(selection.notRun.includes('tests/runtime-prepare-cli/public.test.mjs'));
+  const scheduled=testArguments(selection).flatMap(g=>g.args.filter(arg=>arg.startsWith('tests/')));
+  assert.deepEqual(scheduled.sort(),[...selection.active].sort());
+});
+
+test('native CLI, TypeScript and isolated process tests use the correct flags',()=>{
+  const selection=testLanes(testInventory());
   assert.ok(selection.nativeMjs.includes('tests/runtime-prepare-cli/public.test.mjs'));
   assert.ok(selection.tsx.includes('tests/runtime-prepare-cli/prepared-selector.test.mjs'));
   const groups=testArguments(selection),mixed=groups.find(g=>g.args.includes('tests/runtime-prepare-cli/public.test.mjs'));
