@@ -103,6 +103,10 @@ test('configured tier IDs override family defaults and reject invalid IDs', t=>{
   assert.equal(routeCodex(conf,undefined,'luna').model,'gpt-6-luna');
   assert.equal(routeCodex(conf,undefined,'terra').model,'gpt-5.6-terra');
   assert.equal(routeCodex(conf,undefined,'sol').model,'gpt-5.6-sol');
-  writeFileSync(file,JSON.stringify({codex:{...codex,models:{luna:'--invalid'}}}));
-  assert.throws(()=>loadCodexConfig(file,{}),/MODELS_INVALID/);
+  for (const models of [null, [], { luna: '--invalid' }, { terra: 42 }, { unknown: 'gpt-6-luna' }]) {
+    writeFileSync(file, JSON.stringify({ codex: { ...codex, models } }));
+    assert.throws(() => loadCodexConfig(file, {}), /MODELS_INVALID/);
+  }
+  writeFileSync(file, JSON.stringify({ codex: { ...codex, tier: 'unknown' } }));
+  assert.throws(() => loadCodexConfig(file, {}), /TIER_INVALID/);
 });
