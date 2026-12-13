@@ -191,7 +191,7 @@ test('a saved exercise resumes without resending project memory, numbered source
     emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({
       decision:{kind:'REPLY',text:'Exercise response.'},memoryNote:''
     })}});
-    recordUsage(id,{input_tokens:100,output_tokens:5});
+    recordUsage(id,{input_tokens:100,cached_input_tokens:50,output_tokens:5});
   `);
   let project = DurableProjectStore.create(f.base, 'Exercise memory');
   f.closeBeforeCleanup(async () => project.close());
@@ -211,6 +211,7 @@ test('a saved exercise resumes without resending project memory, numbered source
   assert.deepEqual(JSON.parse(initial.input).snapshots, [{ label: backup.label, pathCount: 1, paths: backup.paths }]);
   assert.match(project.snapshot().exerciseThread?.checkpoint.numberedSourceFingerprint ?? '', /^[a-f0-9]{64}$/);
   assert.match(project.snapshot().exerciseThread?.checkpoint.snapshotFingerprint ?? '', /^[a-f0-9]{64}$/);
+  assert.match(project.snapshot().exerciseThread?.checkpoint.inventoryFingerprint ?? '', /^[a-f0-9]{64}$/);
   const file = project.projectFile;
   project.close();
   project = DurableProjectStore.open(file);
@@ -220,11 +221,23 @@ test('a saved exercise resumes without resending project memory, numbered source
   assert.equal(Object.hasOwn(JSON.parse(resumed.input), 'durableProject'), false);
   assert.equal(Object.hasOwn(JSON.parse(resumed.input), 'activeFileLines'), false);
   assert.equal(Object.hasOwn(JSON.parse(resumed.input), 'snapshots'), false);
+  assert.equal(Object.hasOwn(JSON.parse(resumed.input), 'workspaceFiles'), false);
   assert.equal(JSON.parse(resumed.input).activeFileLinesUnchanged, true);
   assert.match(resumed.instructions, /activeFileLinesUnchanged.*last numbered view/);
   project.remember('A new note requires sending the changed project memory.');
   await ask();
   assert.deepEqual(JSON.parse((await f.read()).input).durableProject.notes, project.coachContext().notes);
+
+  project.update(state => {
+    const checkpoint = state.exerciseThread?.checkpoint;
+    assert.ok(checkpoint);
+    delete checkpoint.inventoryFingerprint;
+  });
+  await ask();
+  const migrated = await f.read();
+  assert.ok(migrated.argv.includes('resume'));
+  assert.deepEqual(JSON.parse(migrated.input).workspaceFiles, context.documents.map(document => document.path));
+  assert.ok(project.snapshot().exerciseThread?.checkpoint.inventoryFingerprint);
 
   project.update(state => {
     const checkpoint = state.exerciseThread?.checkpoint;

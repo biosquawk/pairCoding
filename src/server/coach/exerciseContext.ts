@@ -20,6 +20,7 @@ export interface ExerciseContext {
   projectFingerprint?: string;
   sprintFingerprint?: string;
   snapshotFingerprint?: string;
+  inventoryFingerprint?: string;
   numberedSourceFingerprint?: string;
   contextScopeFingerprint?: string;
 }
@@ -36,6 +37,7 @@ export interface ExerciseCheckpoint {
   projectFingerprint?: string;
   sprintFingerprint?: string;
   snapshotFingerprint?: string;
+  inventoryFingerprint?: string;
   numberedSourceFingerprint?: string;
   contextScopeFingerprint?: string;
   freshTurnsRemaining?: number;
@@ -57,6 +59,7 @@ export function validExerciseCheckpoint(value: unknown): value is ExerciseCheckp
     (c.lastUsedAtMs === undefined || validNumber(c.lastUsedAtMs)) &&
     (c.freshTurnsRemaining === undefined || validNumber(c.freshTurnsRemaining) && c.freshTurnsRemaining <= freshTurnsAfterCacheMiss) &&
     validFingerprint(c.projectFingerprint) && validFingerprint(c.sprintFingerprint) && validFingerprint(c.snapshotFingerprint) &&
+    validFingerprint(c.inventoryFingerprint) &&
     validFingerprint(c.numberedSourceFingerprint) && validFingerprint(c.contextScopeFingerprint);
 }
 
@@ -318,8 +321,14 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const memory = projectMemory(context.durableProject, previous);
   const sprint = changedSnapshot(context.sprint && projectSprintContext(context.sprint), previous?.sprintFingerprint);
   const snapshots = snapshotChoices(context, previous?.snapshotFingerprint);
+  const inventory = workspaceInventory(observed.keys(), context.omittedPaths);
+  const inventoryFingerprint = createHash('sha256')
+    .update(JSON.stringify([inventory.workspaceFileCount, [...inventory.workspaceFiles].sort()])).digest('hex');
+  const inventoryChanged = inventoryFingerprint !== previous?.inventoryFingerprint;
   const turn = {
     locale: context.locale ?? 'pl', request, activeFilePath: active?.path,
+    workspaceFiles: inventoryChanged ? inventory.workspaceFiles : undefined,
+    workspaceFileCount: inventoryChanged ? inventory.workspaceFileCount : undefined,
     durableProject: memory.snapshot,
     activeFileLines: numbered?.lines,
     activeFileLinesUnchanged: numbered?.unchanged,
@@ -335,7 +344,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   };
   const runId = includeRun ? run?.runId ?? null : previous?.runId ?? null;
   const state = { observed, runId, projectFingerprint: memory.fingerprint, sprintFingerprint: sprint.fingerprint,
-    snapshotFingerprint: snapshots.fingerprint,
+    snapshotFingerprint: snapshots.fingerprint, inventoryFingerprint,
     numberedSourceFingerprint: numbered?.fingerprint, contextScopeFingerprint: context.contextScopeFingerprint };
   if (previous) {
     addChangedObservedDocuments(targets, observed, previous);
@@ -346,7 +355,6 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   return {
     input: {
       taskMode: context.taskMode,
-      ...workspaceInventory(observed.keys(), context.omittedPaths),
       documents: [...targets.values()].filter(document => document.path !== representedPath),
       recentChat: recentChat.map(recentChatExcerpt),
       ...turn,

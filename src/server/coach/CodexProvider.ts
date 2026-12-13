@@ -185,7 +185,7 @@ export class CodexCoachProvider implements CoachProvider {
     return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens,
       lastUsedAtMs: saved.lastUsedAtMs, freshTurnsRemaining: saved.freshTurnsRemaining,
       context: { runId: saved.runId, projectFingerprint: saved.projectFingerprint, sprintFingerprint: saved.sprintFingerprint,
-        snapshotFingerprint: saved.snapshotFingerprint,
+        snapshotFingerprint: saved.snapshotFingerprint, inventoryFingerprint: saved.inventoryFingerprint,
         numberedSourceFingerprint: saved.numberedSourceFingerprint, contextScopeFingerprint: saved.contextScopeFingerprint,
         sent: new Map(saved.sent.map(document => [document.path, document])),
         observed: new Map(saved.observed.map(document => [document.path, document])) } };
@@ -212,6 +212,7 @@ export class CodexCoachProvider implements CoachProvider {
       ...(state.projectFingerprint !== undefined && { projectFingerprint: state.projectFingerprint }),
       ...(state.sprintFingerprint !== undefined && { sprintFingerprint: state.sprintFingerprint }),
       ...(state.snapshotFingerprint !== undefined && { snapshotFingerprint: state.snapshotFingerprint }),
+      ...(state.inventoryFingerprint !== undefined && { inventoryFingerprint: state.inventoryFingerprint }),
       ...(state.numberedSourceFingerprint !== undefined && { numberedSourceFingerprint: state.numberedSourceFingerprint }),
       ...(state.contextScopeFingerprint !== undefined && { contextScopeFingerprint: state.contextScopeFingerprint }),
       ...(thread.freshTurnsRemaining && { freshTurnsRemaining: thread.freshTurnsRemaining }),
@@ -238,7 +239,7 @@ export class CodexCoachProvider implements CoachProvider {
     const instruction = COACH_SYSTEM_PROMPT + COMPACT_EVIDENCE_INSTRUCTION + COMPACT_RUN_INSTRUCTION +
       APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + OUTPUT_INSTRUCTION +
       (context.sprint || thread.context?.sprintFingerprint ? SPRINT_COACH_RULES : '') +
-      '\nWorkspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
+      '\nWhen present, workspaceFiles replaces the earlier inventory. workspaceFileCount gives the total when the list is partial. Workspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
     const applicationTurnRules = coachLocaleInstruction(context.locale) + (editor ? '' : COMPACT_CHAT_INSTRUCTION) + coachTurnRules(turnContext, 'lines') +
       (context.allowedProposalKinds?.length ? COMPACT_SNAPSHOT_INSTRUCTION : '');
     this.exerciseBusy = true;

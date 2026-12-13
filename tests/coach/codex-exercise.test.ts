@@ -544,6 +544,21 @@ test('a fresh editor turn keeps a small useful file inventory even when saved pa
   assert.equal(omittedPaths.length, 997);
 });
 
+test('resumed turns refresh stale file names without resending the unchanged inventory', () => {
+  const first = exerciseTurn(context);
+  const reordered = exerciseTurn({ ...context, documents: [...context.documents].reverse() }, first.state);
+  assert.equal(reordered.input.workspaceFiles, undefined);
+
+  const renamed = { ...context, documents: context.documents.map(document => document.path === 'tests/test_main.py'
+    ? { ...document, path: 'tests/test_array.py' } : document) };
+  const second = exerciseTurn(renamed, reordered.state);
+  assert.deepEqual(second.input.workspaceFiles, ['challenge.md', 'main.py', 'tests/test_array.py']);
+  assert.ok(!second.state.sent.has('tests/test_array.py'), 'the unnamed test needs no source content');
+
+  const emptied = exerciseTurn({ ...renamed, documents: [] }, second.state);
+  assert.deepEqual(emptied.input.workspaceFiles, []);
+});
+
 test('resumed turns send project memory only when the projected snapshot changes', () => {
   const project = { projectId:'fixture', rules:['Keep examples short'], notes:['Arrays'], transitions:[], observations:[] };
   const fresh = exerciseTurn({ ...context, durableProject: project });
