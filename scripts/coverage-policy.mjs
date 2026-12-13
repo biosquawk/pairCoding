@@ -104,6 +104,7 @@ export const boundedFiles = [
   'tests/integration/ledger-budget-p1.test.ts',
   'tests/integration/ledger-http-p1.test.ts',
   'tests/journal-lease-native/lease.test.ts',
+  'tests/journal-lease-native/win32-contract.test.ts',
   'tests/language-adapters/livebackend-neutral-local-request.test.ts',
   'tests/language-adapters/response-projection.test.ts',
   'tests/language-adapters/transport-streams.test.ts',
