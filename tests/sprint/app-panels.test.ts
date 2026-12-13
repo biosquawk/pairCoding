@@ -102,6 +102,10 @@ test('App keeps one current sprint and Next action across repeated task/environm
       }),
       exampleCalls:()=>exampleCalls,
       clearChat:()=>act(async()=>{state={...state,chatEntries:[]};notify();}),
+      post: (sender,message)=>act(async()=>{
+        state={...state,chatEntries:[...state.chatEntries,{id:message,sender,message,timestamp:2}]};
+        notify();
+      }),
       addCoachReply:()=>act(async()=>{
         state={...state,chatEntries:[...state.chatEntries,
           {id:'new-coach-reply',sender:'COACH',message:'Read this after the earlier answer', timestamp:1}]};
@@ -231,6 +235,21 @@ test('App keeps one current sprint and Next action across repeated task/environm
   await page.evaluate(()=>(window as any).__appPanels.click('button[aria-controls="pc-chat-history"]'));
   await expect.poll(()=>history.evaluate(node=>node.scrollHeight-node.clientHeight-node.scrollTop)).toBeLessThan(2);
   await expect(unread).toBeHidden();
+  // The composer actions can reappear while the student message is scrolling into view.
+  // A scroll event on the way down must not be mistaken for reading older messages.
+  await history.evaluate(node=>{node.scrollTop=20; node.dispatchEvent(new Event('scroll'));});
+  await page.evaluate(async()=>{
+    const app=(window as any).__appPanels;
+    await app.post('STUDENT','What is the next step?');
+    const list=document.getElementById('pc-chat-history')!;
+    // Sample an intermediate animation frame, before the reply arrives.
+    list.scrollTop=120;
+    list.dispatchEvent(new Event('scroll'));
+    await app.post('COACH','Compare the two lists.');
+  });
+  await expect(history.getByText('Compare the two lists.')).toBeInViewport();
+  await expect(unread).toBeHidden();
+  await expect.poll(()=>history.evaluate(node=>node.scrollHeight-node.clientHeight-node.scrollTop)).toBeLessThan(2);
   await page.evaluate(()=>(window as any).__appPanels.click('#sidebar-tab-task'));
   const returnedTask=await geometry();
   console.log(JSON.stringify({stage:'chat-autoscroll-return-task',beforeChat,afterScroll,returnedTask}));

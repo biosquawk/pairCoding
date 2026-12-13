@@ -144,6 +144,7 @@ function ChatHistory({ chatEntries, activeProposal, onProposalResponse }:
     Pick<SessionPanelProps, 'chatEntries' | 'activeProposal' | 'onProposalResponse'>) {
   const bottom = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const lastScrollTop = useRef(0);
   const [unread, setUnread] = useState(false);
   const latest = chatEntries.at(-1);
   const locale = getUiLocale();
@@ -161,7 +162,11 @@ function ChatHistory({ chatEntries, activeProposal, onProposalResponse }:
 
   const trackReadingPosition = (event: React.UIEvent<HTMLDivElement>) => {
     const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-    following.current = scrollHeight - scrollTop - clientHeight <= 32;
+    // A downward frame of smooth scrolling can still be far from the bottom.
+    // Only scrolling back up indicates that the reader left the latest answer.
+    if (scrollHeight - scrollTop - clientHeight <= 32) following.current = true;
+    else if (scrollTop < lastScrollTop.current) following.current = false;
+    lastScrollTop.current = scrollTop;
     if (following.current && unread) setUnread(false);
   };
 

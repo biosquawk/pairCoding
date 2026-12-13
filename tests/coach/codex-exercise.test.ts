@@ -580,6 +580,23 @@ test('a fresh thread keeps the latest student learning goal through chat, hints 
   }
 });
 
+test('a follow-up after rotation keeps the student example, goal and last exchange in four slots', () => {
+  const messages = ['Chcę w tym zadaniu nauczyć się analizy przesunięć w ArrayList.', 'Porównaj początek i koniec.',
+    'Co zwróci processArray([-9,-7,-5,2])?', '[-9,-5]', 'A zero zamiast 2?', '[-9,-7,-5]', 'A 4 zamiast zera?']
+    .map((text, i) => ({ messageId: 'm'+i, author: i%2 ? 'COACH' as const : 'STUDENT' as const,
+      createdAt: new Date(i).toISOString(), text }));
+  for (const editor of [false, true]) {
+    const input = exerciseTurn({ ...context, messages: editor ? messages.slice(0, -1) : messages,
+      allowedEvidenceIds: messages.map(m=>m.messageId),
+      editorRequest: editor ? {intent:'HINT', path:'main.py', line:1, documentVersion:1, text:messages[6].text} : undefined,
+      trigger: editor ? {reason:'EDITOR_REQUEST',messageId:null} : {reason:'CHAT',messageId:'m6'} }).input;
+    assert.ok('recentChat' in input && input.recentChat);
+    assert.deepEqual(input.recentChat.map(m=>m.text), [0,2,4,5].map(i=>messages[i].text));
+    assert.deepEqual(input.evidence?.filter(e=>e.source==='recentChat').map(e=>e.index), [0,2,4,5]);
+    assert.equal(input.request?.text, messages[6].text);
+  }
+});
+
 test('a fresh Codex thread clips inherited chat without clipping the current request', () => {
   const past = 'a' + '🧪'.repeat(2400) + ' archived tail';
   const request = 'Current request: ' + 'q'.repeat(1400);

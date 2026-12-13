@@ -104,6 +104,18 @@ function excerpt(document: Document, limit: number): Document {
   };
 }
 
+function freshConversation(entries: CoachContext['messages']) {
+  const recent = recentCoachMessages(entries, 4);
+  const displaced = entries.at(-4);
+  // When a learning goal takes one of the four slots, prefer the student's
+  // example to its orphaned answer. Keep the latest exchange intact.
+  if (displaced?.author === 'STUDENT' && recent[0] !== displaced &&
+      recent[1].author === 'COACH' && recent[2].author === 'STUDENT' && recent[3].author === 'COACH') {
+    recent[1] = displaced;
+  }
+  return recent;
+}
+
 function recentChatExcerpt({ author, text }: CoachContext['messages'][number]) {
   let bytes = 0;
   let end = 0;
@@ -390,7 +402,7 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     (context.trigger?.reason === 'CHAT' ? context.messages.at(-1) : undefined);
   const request = context.editorRequest ?? (message ? { text: message.text } : undefined);
   const requestText = request?.text ?? '';
-  const recentChat = previous ? [] : recentCoachMessages(context.messages.filter(entry => entry.messageId !== message?.messageId), 4);
+  const recentChat = previous ? [] : freshConversation(context.messages.filter(entry => entry.messageId !== message?.messageId));
   const { projection: lastRun, needsTest } = exerciseRunFacts(context, requestText, previous);
   const targets = selectDocuments(context, observed, active, needsTest, requestText);
   const numbered = activeSourceView(context, active, previous);
