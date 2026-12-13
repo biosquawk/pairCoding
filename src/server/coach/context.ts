@@ -148,6 +148,11 @@ function projectView(view: VersionedEditorView | null, workspace: ContextWorkspa
   } catch { return null; }
 }
 
+function taskDocumentExcerpt({ path, version, content }: CoachContext['documents'][number]) {
+  const prefix = Buffer.from(content).subarray(0, TASK_EXCERPT_BYTES);
+  return { path, version, readOnly: true, content: new TextDecoder().decode(prefix, { stream: true }) };
+}
+
 export function buildContext(workspace: ContextWorkspace, session: Session, messages: ChatEntry[], lastRun: CoachRunFacts | null,
   previousInterventions: CoachContext['previousInterventions'], sensitiveValues: readonly string[] = [],
   view: VersionedEditorView | null = null, request?: EditorRequest): CoachContext {
@@ -172,11 +177,7 @@ export function buildContext(workspace: ContextWorkspace, session: Session, mess
       // Omit entire documents, never silently truncate code mid-file.
       if (bytes + size > CONTEXT_DOCUMENT_BYTES) {
         omittedPaths.push(entry.path);
-        if (entry.path === settings.taskFilePath) {
-          const prefix = Buffer.from(content).subarray(0, TASK_EXCERPT_BYTES);
-          taskExcerpt = { path: entry.path, version: doc.version, readOnly: true,
-            content: new TextDecoder().decode(prefix, { stream: true }) };
-        }
+        if (entry.path === settings.taskFilePath) taskExcerpt = taskDocumentExcerpt({ path: entry.path, version: doc.version, content });
         continue;
       }
       bytes += size;
@@ -226,6 +227,22 @@ export class CoachContextTooLarge extends Error {
   }
 }
 
+function removableDocumentIndex(documents: CoachContext['documents'], activePath: string | null, taskPath: string | null): number {
+  let taskIndex = -1;
+  for (let index = documents.length - 1; index >= 0; index--) {
+    const { path } = documents[index];
+    if (path === activePath) continue;
+    if (path === taskPath) taskIndex = index;
+    else return index;
+  }
+  return taskIndex;
+}
+
+function halveContextText(content: string): string {
+  const points = Array.from(content);
+  return points.slice(0, Math.floor(points.length / 2)).join('');
+}
+
 /** Leave the current request and the active document intact, including edit coordinates. */
 export function serializeCoachContext(context: Readonly<CoachContext>, applicationTurnRules?: string): string {
   const messageId = context.trigger?.messageId;
@@ -238,6 +255,7 @@ export function serializeCoachContext(context: Readonly<CoachContext>, applicati
     locale: context.locale, taskMode: context.taskMode, taskFilePath: context.taskFilePath,
     reviewNotesPath: context.reviewNotesPath, capabilities: context.capabilities,
     documents: [...context.documents], omittedPaths: [...context.omittedPaths],
+    taskExcerpt: context.taskExcerpt && taskDocumentExcerpt(context.taskExcerpt),
     durableProject: project && {
       projectId: project.projectId, rules: project.rules.slice(-20),
       notes: editor ? [] : project.notes.slice(-4),
@@ -263,24 +281,26 @@ export function serializeCoachContext(context: Readonly<CoachContext>, applicati
     projected.allowedEvidenceIds = context.allowedEvidenceIds?.filter(id => !omittedMessages.has(id));
     return JSON.stringify(projected);
   };
+  const activePath = editor?.path ?? context.activeFilePath;
   let encoded = encode();
   while (Buffer.byteLength(encoded, 'utf8') > MAX_COACH_JSON_BYTES) {
     const optional = lowerPriority.find(items => items?.length);
     const otherMessage = messages.findIndex(message => message !== question);
-    const activePath = context.editorRequest?.path ?? context.activeFilePath;
-    let otherFile = projected.documents.length - 1;
-    if (otherFile >= 0 && projected.documents[otherFile].path === activePath) otherFile--;
+    const otherFile = removableDocumentIndex(projected.documents, activePath, context.taskFilePath);
+    const history = projected.fileHistory;
+    const preview = history?.preview;
     if (optional) optional.splice(0, Math.ceil(optional.length / 2));
     else if (otherMessage >= 0) messages.splice(otherMessage, 1);
-    else if (otherFile >= 0) projected.omittedPaths.push(projected.documents.splice(otherFile, 1)[0].path);
-    else {
-      const history = projected.fileHistory;
-      if (!history?.preview?.content) throw new CoachContextTooLarge();
-      const points = Array.from(history.preview.content);
-      projected.fileHistory = { ...history, preview: {
-        ...history.preview, content: points.slice(0, Math.floor(points.length / 2)).join(''), truncated: true,
-      } };
-    }
+    else if (otherFile >= 0) {
+      const [removed] = projected.documents.splice(otherFile, 1);
+      projected.omittedPaths.push(removed.path);
+      if (removed.path === context.taskFilePath) projected.taskExcerpt = taskDocumentExcerpt(removed);
+    } else if (history && preview?.content) {
+      projected.fileHistory = { ...history, preview: { ...preview, content: halveContextText(preview.content), truncated: true } };
+    } else if (projected.taskExcerpt?.content) {
+      const content = halveContextText(projected.taskExcerpt.content);
+      projected.taskExcerpt = content ? { ...projected.taskExcerpt, content } : undefined;
+    } else throw new CoachContextTooLarge();
     encoded = encode();
   }
   return encoded;

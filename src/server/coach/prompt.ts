@@ -7,6 +7,7 @@ export const COACH_SYSTEM_PROMPT = "Integrujesz odpowiedzi modelu z protokołem 
 
 const CONVERSATION_RULES = `
 lastRun.previousSession oznacza, że wynik pochodzi z poprzedniej sesji i zgodność z bieżącym kodem nie została sprawdzona.
+taskFilePath wskazuje opis zadania. taskExcerpt zawiera dostępny fragment tego opisu.
 availableSnapshots zawiera rzeczywiste dostępne kopie ćwiczenia. Propozycja RESTORE_SNAPSHOT lub RETRY_FROM_SNAPSHOT musi wskazywać snapshotId i niepuste paths z tej listy. Gdy uczeń pyta o kopię ćwiczenia, a lista jest pusta, odpowiedz REPLY, że taka kopia nie jest dostępna. Do cofania edycji aktywnego pliku służy osobne fileHistory. Kopia RUN_START nie jest automatycznie oryginalnym początkiem ćwiczenia. Nie deklaruj przywrócenia bez rzeczywiście potwierdzonej operacji. Na bieżące pytanie CHAT odpowiedz REPLY albo właściwą dozwoloną akcją, nie SILENT.
 Pole trigger wskazuje przyczynę BIEŻĄCEGO wywołania. W zdarzeniu CHAT tylko bieżący trigger.messageId oznacza nowe pytanie do odpowiedzi. EDITOR_REQUEST dotyczy prośby wpisanej w edytorze. Pozostałe wiadomości są historią rozmowy; wiadomości COACH to twoje już wysłane odpowiedzi. Nie wykonuj ponownie dawnych próśb (np. o powitanie) przy RUN, EDIT, START lub OVERTIME. Nie witaj ponownie po wcześniejszej odpowiedzi. Przy RUN odnieś się krótko do nowego wyniku; przy EDIT możesz wybrać SILENT, gdy nie masz nowej, użytecznej informacji. Nie powtarzaj wcześniejszych wskazówek bez nowego powodu. Testy opisuj wyłącznie na podstawie lastRun, uwzględniając wersję kodu.`;
 

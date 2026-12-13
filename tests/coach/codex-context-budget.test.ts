@@ -41,6 +41,38 @@ test('an oversized history preview is shortened without changing the editable fi
   assert.match(sent.fileHistory.preview.content, /^(?:😀)+$/u);
 });
 
+test('the payload budget removes unrelated files before the exercise instructions', () => {
+  const largeActive = { ...active, content: '\n'.repeat(34_000) };
+  const task = { path: 'assignment.md', version: 1, content: 'Explain array bounds.\n' + '🧪'.repeat(1450) };
+  const side = { path: 'notes.md', version: 1, content: 'x'.repeat(20_000) };
+  const sent = JSON.parse(serializeCoachContext({
+    ...base, taskFilePath: task.path, documents: [largeActive, side, task],
+  }));
+  assert.deepEqual(sent.documents.map((document: {path:string}) => document.path), [largeActive.path, task.path]);
+  assert.ok(sent.documents[0].content === largeActive.content && sent.documents[1].content === task.content);
+  assert.deepEqual(sent.omittedPaths, [side.path]);
+});
+
+test('bounded assignment excerpts survive when full active code and instructions cannot both fit', () => {
+  const largeActive = { ...active, content: '\n'.repeat(38_500) };
+  const task = { path: 'assignment.md', version: 1, content: 'Explain array bounds.\n' + '🧪'.repeat(1800) };
+  const cases: Pick<CoachContext, 'documents'|'omittedPaths'|'taskExcerpt'>[] = [
+    { documents: [largeActive,task], omittedPaths: [] },
+    { documents: [largeActive], omittedPaths: [task.path], taskExcerpt: task },
+  ];
+  for (const files of cases) {
+    const encoded = serializeCoachContext({ ...base, ...files, taskFilePath: task.path });
+    assert.ok(Buffer.byteLength(encoded) <= MAX_COACH_JSON_BYTES);
+    const sent = JSON.parse(encoded);
+    assert.deepEqual(sent.documents.map((document: {path:string}) => document.path), [largeActive.path]);
+    assert.ok(sent.documents[0].content === largeActive.content);
+    assert.deepEqual(sent.omittedPaths, [task.path]);
+    assert.equal(sent.taskExcerpt?.path, task.path);
+    assert.match(sent.taskExcerpt?.content ?? '', /^Explain array bounds\.\n🧪+$/u);
+    assert.ok(task.content.startsWith(sent.taskExcerpt.content));
+  }
+});
+
 test('telemetry keeps accepting calls and counts only dispatched calls and actual model usage', () => {
   const budget = new ModelBudget();
   budget.start().abort();
