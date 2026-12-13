@@ -9,25 +9,53 @@ export const DEFAULT_PACK_PATH=fileURLToPath(new URL('../../../learning-packs/re
 const fail=(message:string):never=>{throw new TransportError(409,'LEARNING_PACK_INVALID',message);};
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(v);
 const safe=(v:unknown):v is string=>typeof v==='string'&&v.length<1024&&v.split('/').every(id);
+function packDocument(root:string,file:string) {
+  try {
+    const bytes=readRecord(path.join(root,file),262144)!;
+    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  } catch {
+    return fail('Cannot read ' + file + ' as a learning pack document.');
+  }
+}
+
+function validTopics(topics: LearningPack['topics']) {
+  return Array.isArray(topics) && topics.length > 0 && topics.length <= 20 &&
+    topics.every(topic => id(topic?.id) && typeof topic.title === 'string') &&
+    new Set(topics.map(topic=>topic.id)).size === topics.length;
+}
+
+function validSource(source: KnowledgeFragment): boolean {
+  if (!id(source?.id) || !['AUTHOR_TRAINING','USER_MATERIAL','REFERENCE'].includes(source.sourceKind)) return false;
+  if (typeof source.sourceTitle !== 'string' || source.sourceTitle.length > 200 ||
+      typeof source.section !== 'string' || source.section.length > 120 ||
+      typeof source.text !== 'string' || source.text.length > 4000) return false;
+  const quote = source.quote;
+  return quote === undefined || (typeof quote === 'string' && quote.length <= 240 && source.text.includes(quote));
+}
+
+function validTask(task: LearningTask, topics: Set<string>, sources: Set<string>) {
+  if (!id(task?.id) || !topics.has(task.topicId) || !safe(task.exercisePath) || task.exercisePath !== 'tasks/'+task.id) return false;
+  if (typeof task.title !== 'string' || task.title.length > 160 || !['IMPLEMENTATION','BUGFIX'].includes(task.kind) ||
+      typeof task.ready !== 'boolean') return false;
+  if (!Number.isInteger(task.difficulty) || task.difficulty < 1 || task.difficulty > 5 ||
+      !Number.isInteger(task.estimatedMinutes) || task.estimatedMinutes < 1 || task.estimatedMinutes > 240) return false;
+  return Array.isArray(task.sourceIds) && task.sourceIds.length > 0 && task.sourceIds.every(s=>sources.has(s));
+}
+
 export function readLearningPack(root=DEFAULT_PACK_PATH):LearningPack {
   canonicalDirectory(root);
-  const read=(file:string)=>JSON.parse(readRecord(path.join(root,file),262144)!.toString('utf8'));
-  const c=read('curriculum.json'),k=read('knowledge-index.json');
-  if(!c||!id(c.id)||!id(c.version)||typeof c.title!=='string'||!Array.isArray(c.topics)||!c.topics.length||
-    c.topics.length>20||c.topics.some((t:any)=>!id(t.id)||typeof t.title!=='string')||
-    !Array.isArray(c.tasks)||c.tasks.length>100||!Array.isArray(k.sources)||k.sources.length>100)fail('Invalid curriculum or index.');
-  const sources=k.sources as KnowledgeFragment[];
-  if(new Set(sources.map(s=>s.id)).size!==sources.length||sources.some(s=>!id(s.id)||
-    !['AUTHOR_TRAINING','USER_MATERIAL','REFERENCE'].includes(s.sourceKind)||typeof s.sourceTitle!=='string'||
-    s.sourceTitle.length>200||typeof s.section!=='string'||s.section.length>120||typeof s.text!=='string'||s.text.length>4000||
-    (s.quote!==undefined&&(typeof s.quote!=='string'||s.quote.length>240||!s.text.includes(s.quote)))))fail('Unknown source or quote not present in fragment.');
-  const tasks=c.tasks as LearningTask[];
-  if(new Set(tasks.map(t=>t.id)).size!==tasks.length||tasks.some(t=>!id(t.id)||!c.topics.some((topic:any)=>topic.id===t.topicId)||
-    !safe(t.exercisePath)||t.exercisePath!=='tasks/'+t.id||typeof t.title!=='string'||t.title.length>160||
-    !Number.isInteger(t.difficulty)||t.difficulty<1||t.difficulty>5||!Number.isInteger(t.estimatedMinutes)||t.estimatedMinutes<1||t.estimatedMinutes>240||
-    !['IMPLEMENTATION','BUGFIX'].includes(t.kind)||typeof t.ready!=='boolean'||!Array.isArray(t.sourceIds)||!t.sourceIds.length||
-    t.sourceIds.some(s=>!sources.some(source=>source.id===s))))fail('Invalid task or unknown source.');
-  for(const t of tasks)canonicalDirectory(path.join(root,t.exercisePath));
+  const c=packDocument(root,'curriculum.json') as LearningPack;
+  const k=packDocument(root,'knowledge-index.json') as Pick<LearningPack,'sources'>;
+  if (!id(c?.id) || !id(c.version) || typeof c.title !== 'string' || !validTopics(c.topics) ||
+      !Array.isArray(c.tasks) || c.tasks.length > 100 || !Array.isArray(k?.sources) || k.sources.length > 100)
+    fail('Invalid curriculum or index.');
+  const sources=k.sources, tasks=c.tasks;
+  const sourceIds=new Set(sources.map(source=>source?.id));
+  if (sourceIds.size !== sources.length || !sources.every(validSource)) fail('Unknown source or quote not present in fragment.');
+  const topics=new Set(c.topics.map(topic=>topic.id));
+  if (new Set(tasks.map(task=>task?.id)).size !== tasks.length || !tasks.every(task=>validTask(task,topics,sourceIds)))
+    fail('Invalid task or unknown source.');
+  for(const task of tasks)canonicalDirectory(path.join(root,task.exercisePath));
   return {id:c.id,version:c.version,title:c.title,topics:c.topics,tasks,sources};
 }
 /** Install source-only exercise trees, once. Never replace a student's existing bytes.

@@ -135,3 +135,32 @@ test('a large source pack keeps entire selected fragments, recommendation and pr
  assert.equal(wire.omitted?.candidates,40-wire.candidates.length);
  assert.equal(sprintReportFacts(many,long).sources.length,40);
 });
+
+test('a different curriculum revision sharing a task ID is not a source for the active attempt',()=>{
+  assert.equal(sprintContext({...pack,version:'different'},s,1),undefined);
+  assert.equal(sprintContext({...pack,id:'unrelated'},s,1),undefined);
+  assert.equal(sprintContext(pack,s,1)?.task.id,sprint.task.id);
+});
+
+test('malformed sprint materials return a controlled diagnosis and cannot shadow tasks',async t=>{
+  const {rootPath}=await workspaceFiles(t,{});
+  function write(curriculum: unknown, index: unknown) {
+    fs.writeFileSync(path.join(rootPath,'curriculum.json'),JSON.stringify(curriculum));
+    fs.writeFileSync(path.join(rootPath,'knowledge-index.json'),JSON.stringify(index));
+  }
+  const base={...pack,tasks:[]}, index={sources:[]};
+  const invalid=[
+    [base, null],
+    [{...base,topics:[null]},index],
+    [{...base,topics:[...base.topics,base.topics[0]]},index],
+    [{...base,tasks:[null]},index],
+    [base,{sources:[null]}],
+  ];
+  for (const [curriculum,knowledge] of invalid) {
+    write(curriculum,knowledge);
+    assert.throws(()=>readLearningPack(rootPath),{code:'LEARNING_PACK_INVALID'});
+  }
+  write(base,index);
+  fs.writeFileSync(path.join(rootPath,'curriculum.json'),'{truncated');
+  assert.throws(()=>readLearningPack(rootPath),{code:'LEARNING_PACK_INVALID'});
+});

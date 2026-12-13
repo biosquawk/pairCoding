@@ -12,12 +12,12 @@ import type {CoachProvider} from '../../src/server/CoachAdapter';
 import {validateV2WireShape} from '../../src/shared/validation-v2';
 const settings={schemaVersion:2,taskFilePath:'challenge.md',taskMode:'IMPLEMENTATION',reviewNotesPath:'review.md',aiConsent:true,contextPatterns:['**/*.js','**/*.md','**/*.java'],runProfiles:[]};
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-async function fixture(t:TestContext,provider?:CoachProvider) {
+async function fixture(t:TestContext,provider?:CoachProvider,learningPackPath?:string) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'durable-http-')),P=path.join(root,'P'),Q=path.join(root,'Q'),A=path.join(root,'A'),B=path.join(root,'B');
  for(const d of [P,Q,A,B])fs.mkdirSync(d,{mode:0o700});
  for(const [d,value] of [[A,'A'],[B,'B']]){fs.mkdirSync(path.join(d,'.paircoach'),{mode:0o700});fs.writeFileSync(path.join(d,'.paircoach','settings.json'),JSON.stringify(settings));fs.writeFileSync(path.join(d,'main.js'),`const identity = '${value}';\n`);fs.writeFileSync(path.join(d,'other.js'),`const other = '${value}';\n`);fs.writeFileSync(path.join(d,'challenge.md'),'# Exercise '+value);}
  let app:ReturnType<typeof createPairCoachServer>,port=0,ws:WebSocket|undefined,metadata:any,sessionId:string|null=null;const clientId='durable-tab',token='durable-local-token';let frames:any[]=[];
- const start=async()=>{app=createPairCoachServer({port:0,token,enableCoach:!!provider,coachProvider:provider,runtimeEnvironment:{PAIRCOACH_WORKSPACE_DIR:A}});port=await app.listen();metadata=(await request('GET','/api/durable-project')).body;sessionId=null;};
+ const start=async()=>{app=createPairCoachServer({port:0,token,learningPackPath,enableCoach:!!provider,coachProvider:provider,runtimeEnvironment:{PAIRCOACH_WORKSPACE_DIR:A}});port=await app.listen();metadata=(await request('GET','/api/durable-project')).body;sessionId=null;};
  const request=async(method:string,url:string,body?:unknown,auth=true)=>{const r=await fetch(`http://127.0.0.1:${port}${url}`,{method,headers:{'Content-Type':'application/json',...(auth?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,body:await r.json() as any};};
  const command=async(action:string,extra:object={},expected=200)=>{const r=await request('POST','/api/durable-project/'+action,{requestId:randomUUID(),clientId,projectId:metadata.durableProject?.id??null,sessionId,...extra});assert.equal(r.status,expected,JSON.stringify(r.body));if(expected===200){metadata=r.body;if(!metadata.durableProject?.exercisePath)sessionId=null;}return r.body;};
  const wait=async(predicate:(m:any)=>boolean)=>{const until=Date.now()+4000;while(!frames.some(predicate)){assert.ok(Date.now()<until,'missing expected WS frame');await delay(5);}return frames.find(predicate);};
@@ -535,4 +535,24 @@ test('open with no file and no active project cannot report success',async t=>{
   const result=await f.command('open',{},409);
   assert.equal(result.code,'INVALID_PROJECT_FILE');
   assert.equal(f.state.durableProject,null);
+});
+
+test('unavailable sprint assets do not silence chat in an ordinary project',async t=>{
+  const pack=fs.mkdtempSync(path.join(os.tmpdir(),'unused-pack-'));
+  t.after(()=>fs.rmSync(pack,{recursive:true,force:true}));
+  let calls=0;
+  const provider:CoachProvider={name:'ordinary',mode:'INJECTED',async decide(context){
+    calls++;
+    assert.equal(context.sprint,undefined);
+    return {kind:'REPLY',text:'Porównaj wartości przed i po zmianie.'};
+  }};
+  const f=await fixture(t,provider,pack);
+  await f.command('create',{directory:f.P,name:'Plain exercise'});
+  await f.exercise(f.A);
+  const id=await f.chat('Jak mogę to przetestować?');
+  const reply=await f.wait(m=>(m.type==='CHAT_REPLY'&&m.payload.replyTo===id)||m.type==='ERROR');
+  assert.equal(reply.payload.text,'Porównaj wartości przed i po zmianie.');
+  assert.equal(calls,1);
+  const sprint=await f.request('GET','/api/durable-project/sprint');
+  assert.notEqual(sprint.status,200,'requesting the broken pack itself must still fail explicitly');
 });

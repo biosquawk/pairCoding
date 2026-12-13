@@ -181,6 +181,11 @@ export class DurableProjectStore {
     exercisePath: this.state.exercisePath, workspace: copy(this.state.workspace), locale: this.state.locale,
     ...(this.manifest.coachModelTier && { coachModelTier: this.manifest.coachModelTier }), ...(this.state.sprint ? {sprint:copy(this.state.sprint)} : {})};}
   snapshot() {this.assertCurrent(); return copy(this.state);}
+  activeSprint() {
+    this.assertCurrent();
+    const sprint = this.state.sprint;
+    return sprint?.status === 'ACTIVE' ? copy(sprint) : undefined;
+  }
   setCoachModelTier(coachModelTier: CoachModelTier): void {
     this.assertCurrent();
     if (coachModelTier === this.manifest.coachModelTier) return;

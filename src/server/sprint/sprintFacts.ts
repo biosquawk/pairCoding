@@ -31,7 +31,7 @@ function selectedSources(available:LearningPack['sources']) {
 }
 
 export function sprintContext(pack:LearningPack,s:SprintState|undefined,version:number) {
-  if(!s||s.status!=='ACTIVE')return undefined;
+  if(!s||s.status!=='ACTIVE'||s.packId!==pack.id||s.packVersion!==pack.version)return undefined;
   const attempt=currentAttempt(s),task=pack.tasks.find(t=>t.id===attempt.taskId);
   if(!task)return undefined;
   const runs=recentRuns(attempt,version);

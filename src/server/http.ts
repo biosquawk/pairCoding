@@ -605,10 +605,15 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       restoredMessages: saved?.chat,
       restoredRun: restoredMeasurement ? saved?.session?.lastCoachRun : undefined,
       locale: () => locale,
-      contextExtras: desk ? () => ({
-        durableProject: desk.coachContext(),
-        sprint: sprintContext(learningPack(), desk.snapshot().sprint, boundContext.workspace.workspaceVersion),
-      }) : undefined,
+      contextExtras: desk ? () => {
+        const durableProject = desk.coachContext();
+        const active = desk.activeSprint();
+        if (!active) return { durableProject };
+        const pack = learningPack();
+        const sprint = sprintOwnsCurrent(active, pack)
+          ? sprintContext(pack, active, boundContext.workspace.workspaceVersion) : undefined;
+        return { durableProject, sprint };
+      } : undefined,
       sensitiveValues, editorRequestDebounceMs: 1200,
     });
   }
@@ -972,8 +977,11 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       startup.core?.workspace.rootPath===learningTaskPath(durable.directory,pack,task) && session.state.sessionId===a.sessionId;
   }
   function recordSprintRun(run:Run):void {
-    const s=durable?.snapshot().sprint;
-    if(!s || s.status!=='ACTIVE'||!sprintOwnsCurrent(s)||run.mode!=='RUN_TESTS'||!run.finishedAt)return;
+    if(run.mode!=='RUN_TESTS'||!run.finishedAt)return;
+    const s=durable?.activeSprint();
+    if(!s)return;
+    const pack=learningPack();
+    if(!sprintOwnsCurrent(s,pack))return;
     const a=currentAttempt(s);
     // Trusted Run timestamps and retained IDs exclude late results from a retired same-root session.
     if(!run.startedAt || Date.parse(run.startedAt)<Date.parse(a.startedAt) ||
@@ -984,7 +992,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       outcome:!run.workspaceChangedDuringRun&&run.testCount!==null&&run.testCount>0&&['PASSED','FAILED'].includes(run.testOutcome)?
         run.testOutcome as 'PASSED'|'FAILED':'UNKNOWN',testCount:run.testCount});
     s.elapsedMs=Math.max(s.elapsedMs,session.getSession().timer.elapsedMs);
-    s.recommendation=selectTask(learningPack(),s,'next',workspace.workspaceVersion);
+    s.recommendation=selectTask(pack,s,'next',workspace.workspaceVersion);
     durable!.update(state=>{state.sprint=s;});
   }
 

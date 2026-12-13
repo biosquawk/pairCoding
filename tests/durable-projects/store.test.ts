@@ -287,3 +287,19 @@ test('editor view DTO accepts bounded known state only for open tabs and rejects
  for(const editorViews of [{'Other.java':view},{'Main.java':{...view,scrollTop:Infinity}},{'Main.java':{...view,position:{lineNumber:-1,column:1}}},{'Main.java':{...view,extra:'unsafe'}},{'Main.java':{...view,selection:{startLineNumber:2,startColumn:1,endLineNumber:1,endColumn:1}}}])
   assert.equal(validProjectWorkspace({openTabs:['Main.java'],activePath:'Main.java',editorViews}),false);
 });
+
+test('workspace metadata cannot become invalid JSON tabs after closing and reopening a project',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'durable-tabs-'));
+  let project=DurableProjectStore.create(root,'Editor');
+  t.after(()=>{project.close();fs.rmSync(root,{recursive:true,force:true});});
+  const saved={openTabs:['Main.java'],activePath:'Main.java'};
+  project.setWorkspace(saved);
+  const sparse=new Array<string>(2);sparse[1]='Main.java';
+  const date={...saved,editorViews:new Date(0)};
+  assert.equal(validProjectWorkspace(date),false);
+  assert.throws(()=>project.setWorkspace({...saved,openTabs:sparse}),{code:'INVALID_PROJECT_WORKSPACE'});
+  const file=project.projectFile;
+  project.close();
+  project=DurableProjectStore.open(file);
+  assert.deepEqual(project.snapshot().workspace,saved);
+});
