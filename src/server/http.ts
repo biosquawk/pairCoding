@@ -195,7 +195,21 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   let coach:CoachService|undefined, execution:ExecutionServices|undefined;
   let reports:ExecutionServices['reports']|undefined;
   let runtimeExecution: ReturnType<typeof createRuntimeExecution> | undefined;
-  const peers = new Map<WebSocket,{id:string;clientId:string|null; authenticated:boolean; refreshing:boolean; readinessDeferred:boolean; alive:boolean; count:number; since:number; queued:number; queue:Promise<void>; handshakeGeneration:string|null;leaseSession:SessionController|null}>();
+  type Peer = {
+    id: string;
+    clientId: string | null;
+    authenticated: boolean;
+    refreshing: boolean;
+    readinessDeferred: boolean;
+    alive: boolean;
+    count: number;
+    since: number;
+    queued: number;
+    queue: Promise<void>;
+    handshakeGeneration: string | null;
+    leaseSession: SessionController | null;
+  };
+  const peers = new Map<WebSocket, Peer>();
   const projectHandoffMs = 3000;
   let projectHandoff: { session: SessionController; timer: NodeJS.Timeout } | undefined;
   const server = http.createServer((req,res) => { void handleHttp(req,res); });
@@ -1425,6 +1439,49 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   function ack(message:ClientMessage,status:'OK'|'DUPLICATE'|'REJECTED',documentVersion:number|null=null,error:unknown=null) {
     emit('ACK',{replyTo:message.messageId,status,documentVersion,workspaceVersion:workspace.workspaceVersion,controlEpoch:session.state.controlEpoch,error:error ? apiError(error,message.messageId):null});
   }
+
+  async function acceptHello(ws: WebSocket, peer: Peer, message: ClientMessage): Promise<void> {
+    if (!sameToken(message.payload.token)) { ws.close(1008, 'Unauthorized'); return; }
+    if (message.sessionId !== session.state.sessionId) fail(409, 'SESSION_CONFLICT', 'Sesja uległa zmianie.');
+    if (!session.claimLease(message.clientId)) {
+      if (projectHandoff?.session === session) ws.close(1013, 'Project handoff pending');
+      else ws.close(1008, 'Lease conflict');
+      return;
+    }
+    if (projectHandoff?.session === session) clearProjectHandoff();
+    try { binding!.clients.bind(message.clientId, message.sessionId); }
+    catch (error) { session.releaseLease(message.clientId); throw error; }
+
+    const helloGeneration = randomUUID(), helloBinding = startup;
+    peer.clientId = message.clientId;
+    peer.handshakeGeneration = helloGeneration;
+    peer.leaseSession = session;
+    // Revoke the prior peer before publishing any snapshot or controls.
+    for (const [old, previous] of peers) {
+      if (old === ws || previous.clientId !== message.clientId) continue;
+      previous.authenticated = false;
+      previous.handshakeGeneration = null;
+      old.close(1012, 'Replaced by reconnect');
+    }
+    coach?.abort();
+    session.releaseCoach();
+    controlPreparing = false;
+    session.clearEditorView();
+
+    // Join the root FIFO before reading a snapshot. Recheck the authority
+    // after each asynchronous operation so a closed peer cannot publish it.
+    const helloCurrent = () => peers.get(ws) === peer && ws.readyState === WebSocket.OPEN &&
+      peer.handshakeGeneration === helloGeneration && startup === helloBinding && !closing;
+    await helloBinding.core!.workspace._withQueuedRead(() => undefined);
+    if (!helloCurrent()) return;
+    binding?.connectLocal(helloGeneration);
+    const bundle = await getBundle();
+    if (!helloCurrent()) return;
+    peer.authenticated = true;
+    emit('SESSION_SNAPSHOT', bundle);
+    if (bundle.project.capabilities.execution.runtime.problem?.code === 'RUNTIME_READINESS_PENDING') refreshReadiness(ws);
+  }
+
   async function receive(ws:WebSocket,raw:string) {
     const peer=peers.get(ws);if(!peer) return;
     let message:ClientMessage|undefined;
@@ -1435,30 +1492,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if(!validateRuntimeClientMessage(parsed)) fail(400,'VALIDATION_ERROR','Wiadomość niezgodna z protokołem.');message=clone(parsed);
       await ready(); currentCore();
       if(message.type==='HELLO') {
-        if(!sameToken(message.payload.token)) { ws.close(1008,'Unauthorized');return; }
-        if(message.sessionId!==session.state.sessionId) fail(409,'SESSION_CONFLICT','Sesja uległa zmianie.');
-        if(!session.claimLease(message.clientId)) {
-          if (projectHandoff?.session === session) ws.close(1013, 'Project handoff pending');
-          else ws.close(1008, 'Lease conflict');
-          return;
-        }
-        if (projectHandoff?.session === session) clearProjectHandoff();
-        try {binding!.clients.bind(message.clientId,message.sessionId);} catch(error) {session.releaseLease(message.clientId);throw error;}
-        const helloGeneration=randomUUID(), helloBinding=startup;
-        peer.clientId=message.clientId;peer.handshakeGeneration=helloGeneration;peer.leaseSession=session;
-        // Revoke a prior same-client peer BEFORE any new snapshot/control publication.
-        for(const [old,p] of peers) if(old!==ws && p.clientId===message.clientId) {p.authenticated=false;p.handshakeGeneration=null;old.close(1012,'Replaced by reconnect');}
-        // A reconnect invalidates any old in-flight coach intervention, never replays steps.
-        coach?.abort();session.releaseCoach();controlPreparing=false;session.clearEditorView();peer.clientId=message.clientId;
-        // Revoke immediately, then await the SAME real root FIFO before reading a snapshot.
-        // Reading inside another held capture is correctly WORKSPACE_BUSY, not a cached bootstrap.
-        await helloBinding.core!.workspace._withQueuedRead(()=>undefined);
-        if(peer.handshakeGeneration!==helloGeneration || startup!==helloBinding || closing)return;
-        binding?.connectLocal(helloGeneration);
-        const bundle=await getBundle();
-        if(!peers.has(ws) || ws.readyState!==WebSocket.OPEN || peer.handshakeGeneration!==helloGeneration || startup!==helloBinding || closing) return;
-        peer.authenticated=true;emit('SESSION_SNAPSHOT',bundle);
-        if(bundle.project.capabilities.execution.runtime.problem?.code==='RUNTIME_READINESS_PENDING')refreshReadiness(ws);
+        await acceptHello(ws, peer, message);
         return;
       }
       if(!peer.authenticated || message.clientId!==peer.clientId) {ws.close(1008,'HELLO required');return;}
