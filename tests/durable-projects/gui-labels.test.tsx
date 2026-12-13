@@ -41,6 +41,7 @@ test('picker exposes localized actionable transition failure within the dialog',
   setUiLocale('en');
   const html=renderToStaticMarkup(<FolderPicker mode="project" list={async()=>({path:'/fixture',parent:null,directories:[]})} open={async()=>false} blocked={null} actionError="CLOSE_PROJECT_FIRST: diagnostic" onClose={()=>{}}/>);
   assert.match(html,/Choose project file/);assert.match(html,/role="alert"/);assert.match(html,/Close the current project/);
+  assert.doesNotMatch(html,/No project files|No \.paircoding\.json|No subfolders/);
   setUiLocale('pl');
 });
 

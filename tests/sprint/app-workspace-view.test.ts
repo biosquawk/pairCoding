@@ -97,7 +97,9 @@ test('App restores ordinary and sprint views and does not persist stale metadata
     const realDateNow=Date.now;
     globalThis.workspaceClient={transportMode:'LIVE_BACKEND',getState:()=>state,onStateChanged:cb=>{listeners.add(cb);return()=>listeners.delete(cb);},
       openDurableProject:async path=>{if(path.endsWith('/unavailable.paircoding.json'))return false;confirm(ordinary);return true;},
+      createDurableProject:async (path,name)=>{globalThis.creationAttempts.push([path,name]);return false;},
       listFolders:async path=>{
+        if(path==='/fixture/exercise')return {path,parent:'/fixture',directories:[],projectFiles:[]};
         if(path==='/delayed-missing')await new Promise(resolve=>{releaseFolderRead=resolve;});
         if(path==='/missing' || path==='/delayed-missing')throw Error('Missing fixture folder.');
         if(path==='/fixture' && folderUnavailable)throw Error('This folder is no longer available.');
@@ -205,6 +207,18 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await run('workspaceFixture.finishFolderRead()');
   await openProject.click();
   await expect(pathInput).toHaveValue('/fixture');
+  await pathInput.fill('/fixture/exercise');
+  await pathInput.press('Enter');
+  const guidance = picker.getByText(/\.paircoding\.json.*(?:Open folder|Otwórz folder)/);
+  await expect(guidance).toBeVisible({timeout:2000});
+  await expect(projectFile).toHaveCount(0);
+  await pathInput.fill('/missing');
+  await expect(guidance).toHaveCount(0);
+  await pathInput.press('Enter');
+  await expect(picker.getByRole('alert')).toContainText('Missing fixture folder.');
+  await expect(guidance).toHaveCount(0);
+  await picker.getByRole('button',{name:/^(Up one level|One level up|Poziom wyżej)$/}).click();
+  await expect(pathInput).toHaveValue('/fixture');
   await pathInput.fill('/missing');
   await expect(projectFile).toBeDisabled();
   await pathInput.press('Enter');
@@ -235,6 +249,20 @@ test('App restores ordinary and sprint views and does not persist stale metadata
   await expect(picker).toHaveCount(0);
   await expect(openProject).toBeFocused();
   assert.equal(await run('workspaceFixture.vetoCalls()'),0,'Escape in two different dialogs is not a double Escape');
+  await run('globalThis.creationAttempts=[]');
+  await page.getByRole('button',{name:/^(Create project|Utwórz projekt)$/}).click();
+  await expect(pathInput).toHaveValue('/fixture');
+  const projectName=picker.getByRole('textbox',{name:/Project name|Nazwa projektu/});
+  const create=picker.getByRole('button',{name:/^(Create project|Utwórz projekt)$/});
+  await projectName.fill('   ');
+  await expect(create).toBeDisabled();
+  await projectName.fill('Arrays');
+  await create.click();
+  await expect(picker.getByRole('alert')).toBeVisible();
+  assert.deepEqual(await run('globalThis.creationAttempts'),[['/fixture','Arrays']]);
+  await picker.getByRole('button',{name:/^(Cancel|Anuluj)$/}).click();
+  await expect(picker).toHaveCount(0);
+  await openProject.focus();
   await run(`workspaceFixture.setKeyTime(${firstEscape + 300})`);
   await page.keyboard.press('Escape');
   assert.equal(await run('workspaceFixture.vetoCalls()'),0,'closing the picker does not start a veto outside it');

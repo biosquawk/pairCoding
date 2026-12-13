@@ -383,7 +383,7 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "Przygotowanie / uzgadnianie…": "Preparing / reconciling…",
   "Offline (Szary)": "Offline (Gray)",
   "Online": "Online",
-  "Brak plików projektu w tym folderze.": "No project files in this folder.",
+  "Brak pliku .paircoding.json w tym folderze. Sprawdź folder nadrzędny. Jeśli masz tylko kod, otwórz lub utwórz projekt, a następnie wybierz „Otwórz folder…”.": "No .paircoding.json file in this folder. Check the parent folder. If you only have source code, open or create a project, then choose “Open folder…”.",
   "Wybierz istniejący plik .paircoding.json dostępny dla backendu.": "Select an existing .paircoding.json file accessible to the backend.",
   "Utwórz projekt w wybranym folderze. Ćwiczenie wybierzesz osobno.": "Create a project in the selected directory. Choose an exercise separately.",
   "Nie zmieniono bieżącego projektu. Sprawdź komunikat błędu.": "Current project unchanged. Check the error message.",
