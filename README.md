@@ -130,7 +130,10 @@ w komentarzu w edytorze. Gdy zaczynasz komentarz od `AI:` i jeszcze piszesz,
 trener czeka 3,5 s od ostatniej zmiany prośby bez końcowej interpunkcji.
 Znak zapytania skraca ten czas do 1,2 s. Usunięcie pytania przed wysłaniem
 anuluje oczekiwanie. Automatyczny zapis odzyskanego draftu po odświeżeniu
-lub ponownym połączeniu nie wysyła prośby do trenera. Zwykła edycja, Run/Test
+lub ponownym połączeniu nie wysyła prośby do trenera. Przy wklejaniu
+kodu pytania w literałach tekstowych pozostają danymi. Gdy wklejasz
+kilka linii kodu razem z pytaniem, oznacz prośbę komentarzem
+`// AI: ...` lub `# AI: ...`. Zwykła edycja, Run/Test
 i zegar działają lokalnie. IDE wysyła ograniczony kontekst projektu. Przy
 wznowieniu Codex wykorzystuje historię wątku, a PairCoach przekazuje zmiany
 kontekstu. Zmiana modelu lub 10 minut od ostatniego zmierzonego wywołania

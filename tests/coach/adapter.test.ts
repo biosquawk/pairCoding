@@ -83,6 +83,29 @@ for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' never turns a dele
   assert.equal(f.session.state.aiStatus, 'READY');
 });
 
+for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' pasted program examples do not spend a turn or override the explicit question', async t => {
+  const calls:string[] = [];
+  const f = fixture(t, {name:'paste',mode,async decide(ctx) {
+    calls.push(ctx.editorRequest!.text);
+    return {kind:'REPLY',text:'Check the sign.'};
+  }});
+  f.session.noteCommittedEditorPath('main.py');
+  t.mock.timers.enable({apis:['setTimeout']});
+  let before = f.workspace.getDocument('main.py').content;
+  const paste=(block:string)=>{
+    const text=before+block;
+    f.adapter.savedEdit(f.studentWrite(text),before,'PASTE');
+    before=text;
+    t.mock.timers.tick(5000);
+  };
+  paste('label = "How does this work?"\n');
+  paste('def prompt():\n    # TODO: add a comment above this method\n    return "Could you explain why it fails?"\n');
+  assert.deepEqual(calls, []);
+  paste('# AI: Why is this index negative?\nprint("How does this change the sign?")\n');
+  await Promise.resolve();
+  assert.deepEqual(calls,['AI: Why is this index negative?']);
+});
+
 test('brief thinking pauses in an AI comment send only the final question, even before ordinary saves', async t => {
   const calls: string[] = [];
   const f = fixture(t, {name:'draft question',mode:'CODEX',async decide(ctx) {

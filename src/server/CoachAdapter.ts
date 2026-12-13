@@ -174,7 +174,7 @@ export class CoachAdapter {
     const { workspace, session } = this.options;
     if (this.closed || this.options.canAnalyze?.() === false || !workspace.settings.aiConsent ||
         !session.canDiscuss(true, false, true)) return;
-    const request = this.updateEditorRequestFromSave(document, previousContent);
+    const request = this.updateEditorRequestFromSave(document, previousContent, editKind === 'PASTE');
     if (request === 'CONTEXT_LIMIT') return;
     if (session.state.cooldownAfterVeto || !this.editorRequest && (session.state.aiStatus === 'FAILED' || this.activeRequest?.editorRequest)) return;
     if (!this.explicitOnly) this.preparePassiveEdit();
@@ -192,7 +192,7 @@ export class CoachAdapter {
       this.pending = this.activeRequest;
   }
 
-  private updateEditorRequestFromSave(document: Readonly<Document>, previousContent: string):
+  private updateEditorRequestFromSave(document: Readonly<Document>, previousContent: string, pasted: boolean):
     'SCHEDULE' | 'KEEP_DEADLINE' | 'CONTEXT_LIMIT' {
     const { workspace, session } = this.options;
     const { path, version, content } = document;
@@ -205,7 +205,7 @@ export class CoachAdapter {
     const active = this.activeRequest?.editorRequest;
     const python = /\.py$/i.test(path);
     const previous = pending?.path === path ? pending.text : undefined;
-    const request = committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, python);
+    const request = committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, python, pasted);
     if (active?.path === path && !editorRequestMatches(safe, active.text, python).length &&
         (request || active.intent !== 'EDIT')) {
       if (!request && ordinarySave === 'KEEP_DEADLINE') this.cancelAnalysis({ keepEditorDebounce: true });

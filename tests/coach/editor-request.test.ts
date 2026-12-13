@@ -72,6 +72,16 @@ test('ordinary code and prose are not requests; delimiter handling and bounded i
   assert.equal(request('', 'label = "Proszę o wskazówkę', undefined, true), 'Proszę o wskazówkę');
 });
 
+test('a pasted literal is data, a pasted question in a comment is still a request', () => {
+  const paste = (source:string) => request('',source,undefined,false,true);
+  assert.equal(paste('String example = "How does this work?";'),undefined);
+  assert.equal(paste('String example = "AI: How does this work?";'),undefined);
+  assert.equal(paste('class C {\n // TODO: add a comment before this branch.\n int x;\n}'),undefined);
+  assert.equal(paste('// How does this work?\n'),'How does this work?');
+  assert.equal(paste('// AI: Why does this fail?\nString example="What should I do next?";'),'AI: Why does this fail?');
+  assert.equal(request('x = 0\n','x = 0\n# How does this work?\n',undefined,true,true),'How does this work?');
+});
+
 test('only a quoted value is treated as literal after a bare comment command', () => {
   for (const request of [
     'Dodaj komentarz: wyjaśnij działanie tej metody.',

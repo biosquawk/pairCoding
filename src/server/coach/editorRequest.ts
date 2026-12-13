@@ -79,7 +79,9 @@ function requestSpan(token: string): { text: string; kind: 'LINE' | 'BLOCK' | 'L
   return { text: token.slice(1, closed ? -1 : undefined), kind: 'LITERAL', closed };
 }
 
-function candidates(source: string, python: boolean): SourceRequest[] {
+type RequestScope = 'TYPING' | 'COMMENT' | 'MARKED_COMMENT';
+
+function candidates(source: string, python: boolean, scope: RequestScope = 'TYPING'): SourceRequest[] {
   const result: SourceRequest[] = [];
   let tokenLine = 1;
   let previousOffset = 0;
@@ -89,9 +91,11 @@ function candidates(source: string, python: boolean): SourceRequest[] {
     if (token.startsWith('"""') || python && token.startsWith("'''")) continue;
     if (token.startsWith('`') && token.includes('\n')) continue;
     const span = requestSpan(token);
+    if (scope !== 'TYPING' && span.kind === 'LITERAL') continue;
     const lines = span.text.split('\n');
     for (const [offset, line] of lines.entries()) {
       const text = requestLineText(line);
+      if (scope === 'MARKED_COMMENT' && !/^ai\s*:/iu.test(text)) continue;
       const request = classifyRequest(text, span.kind !== 'LITERAL', span.closed);
       if (!request) continue;
       const anchor = request.intent === 'COMMENT' && span.kind === 'BLOCK' ? lines.length - 1 : offset;
@@ -118,6 +122,12 @@ function repeatedRequest(before: string, after: string, old: Map<string, number>
   });
   if (!repeated.length) return;
 
+  const {first,afterEnd} = changedLines(before,after);
+  const changed = repeated.filter(request => request.line > first && request.line <= afterEnd);
+  if (changed.length === 1) return changed[0];
+}
+
+function changedLines(before: string, after: string) {
   const beforeLines = before.split('\n'), afterLines = after.split('\n');
   let first = 0, beforeEnd = beforeLines.length, afterEnd = afterLines.length;
   while (first < beforeEnd && first < afterEnd && beforeLines[first] === afterLines[first]) first++;
@@ -125,18 +135,28 @@ function repeatedRequest(before: string, after: string, old: Map<string, number>
     beforeEnd--;
     afterEnd--;
   }
-  const changed = repeated.filter(request => request.line > first && request.line <= afterEnd);
-  if (changed.length === 1) return changed[0];
+  return {first, afterEnd, afterLines};
+}
+
+// Pasted code may contain example questions and instructions from a previous exercise.
+function pasteScope(before: string, after: string, python: boolean): RequestScope {
+  const {first, afterEnd, afterLines} = changedLines(before, after);
+  const lines = afterLines.slice(first,afterEnd).filter(line => line.trim());
+  const comment = python ? /^\s*#/ : /^\s*(?:\/\/|\/\*|\*)/;
+  return lines.length > 1 && lines.some(line => !comment.test(line)) ? 'MARKED_COMMENT' : 'COMMENT';
 }
 
 export function committedEditorRequest(before: string, after: string, previous: string | undefined,
-  python: boolean): SourceRequest | undefined {
-  const current = candidates(after, python);
-  if (!current.length) return;
-  const old = requestCounts(candidates(before, python));
-  const added = current.filter(request => !old.has(normalizedComment(request.text))).at(-1);
-  return added ?? repeatedRequest(before, after, old, current) ??
-    (previous ? editorRequestMatches(after, previous, python).at(-1) : undefined);
+  python: boolean, pasted = false): SourceRequest | undefined {
+  const scope = pasted ? pasteScope(before,after,python) : 'TYPING';
+  const current = candidates(after, python, scope);
+  if (current.length) {
+    const old = requestCounts(candidates(before, python, scope));
+    const added = current.filter(request => !old.has(normalizedComment(request.text))).at(-1);
+    const request = added ?? repeatedRequest(before, after, old, current);
+    if (request) return request;
+  }
+  return previous ? editorRequestMatches(after, previous, python).at(-1) : undefined;
 }
 
 export function editorRequestMatches(source: string, text: string, python: boolean): SourceRequest[] {
