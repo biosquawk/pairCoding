@@ -244,7 +244,7 @@ export class WorkspaceService extends EventEmitter {
       throw new AppError(403, 'UNSAFE_PATH', 'Path escapes or aliases the workspace.');
   }
 
-  private disk(relative: string): DiskFile | null {
+  private disk(relative: string, format: 'text' | 'raw' = 'text'): DiskFile | null {
     const absolute = this._safePath(relative, true);
     let stat: fs.BigIntStats;
     try { stat = fs.lstatSync(absolute, { bigint: true }); }
@@ -273,6 +273,7 @@ export class WorkspaceService extends EventEmitter {
     } finally { fs.closeSync(fd); }
     const rawHash = hash(raw);
     const fingerprint = stamp + ':' + rawHash;
+    if (format === 'raw') return { stamp: fingerprint, raw, rawHash, document: null, error: null };
     const utf8Bom = raw.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
     let content: string;
     try {
@@ -1008,13 +1009,13 @@ export class WorkspaceService extends EventEmitter {
     yield* this.snapshotStore.pathSteps(selected);
     const files: RestoreBefore[] = [];
     for (const [index, relative] of selected.entries()) {
-      const absolute = this._safePath(relative, true);
-      const disk = this.disk(relative);
+      const disk = this.disk(relative, 'raw');
       let file: RestoreBefore;
       if (!disk) file = { path: relative, rawBase64: null, mode: null, identity: null, mtimeNs: null };
       else {
         if (!disk.raw) throw disk.error ?? new AppError(403, 'UNSAFE_PATH', 'Snapshot requires a regular, bounded, unlinked file.');
-        const stat = fs.lstatSync(absolute, { bigint: true });
+        // disk() already validated the relative path before the pinned read.
+        const stat = fs.lstatSync(path.join(this.rootPath, relative), { bigint: true });
         const prefix = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.mode].join(':') + ':';
         if (!disk.stamp.startsWith(prefix)) throw new AppError(409, 'DISK_CONFLICT', 'File changed during snapshot capture.');
         file = { path: relative, rawBase64: disk.raw.toString('base64'), mode: Number(stat.mode & 0o777n), identity: identity(stat), mtimeNs: String(stat.mtimeNs) };
@@ -1028,9 +1029,9 @@ export class WorkspaceService extends EventEmitter {
       let changed = version !== self.workspaceVersion;
       const collected = (yield* self.collectSteps()).files;
       if (collected.length !== baseline.size || collected.some(p => !baseline.has(p))) changed = true;
-      for (const [p, stamp] of baseline) { if (self.disk(p)?.stamp !== stamp) changed = true; yield; }
+      for (const [p, stamp] of baseline) { if (self.disk(p, 'raw')?.stamp !== stamp) changed = true; yield; }
       // Missing explicit paths (tombstones) must still be missing after every other capture.
-      for (const f of files) { if (f.rawBase64 === null && self.disk(f.path) !== null) changed = true; yield; }
+      for (const f of files) { if (f.rawBase64 === null && self.disk(f.path, 'raw') !== null) changed = true; yield; }
       if (changed) {
         yield* self.scanSteps();
         throw new AppError(409, 'DISK_CONFLICT', 'Workspace changed during capture; no snapshot was published with an old version.');
