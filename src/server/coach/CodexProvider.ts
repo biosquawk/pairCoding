@@ -95,8 +95,8 @@ type ExerciseThread = {
 };
 const exerciseInputBudget = 28_000;
 const exerciseResumeIdleMs = 10 * 60_000;
-const resettableResumeFailures = new Set<CoachFailureCode>([
-  'COACH_CODEX_TOOL_EVENT', 'COACH_CODEX_UNEXPECTED_EVENT', 'COACH_CODEX_INCOMPLETE',
+const uncertainResumeFailures = new Set<CoachFailureCode>([
+  'COACH_CODEX_TOOL_EVENT', 'COACH_CODEX_UNEXPECTED_EVENT', 'COACH_CODEX_INVALID_RESPONSE', 'COACH_CODEX_INCOMPLETE',
 ]);
 
 function canResume(thread: ExerciseThread): boolean {
@@ -237,9 +237,9 @@ export class CodexCoachProvider implements CoachProvider {
     const route = routeCodex(this.configuration, context);
     const native = this.nativeSessions?.(this.exerciseScope);
     const previous = this.previousExerciseThread(route.model, context.contextScopeFingerprint, native);
-    let thread = previous && canResume(previous)
+    const thread = previous && canResume(previous)
       ? previous : { model: route.model, turns: 0, inputTokens: 0, freshTurnsRemaining: Math.max(0, (previous?.freshTurnsRemaining ?? 0) - 1) };
-    let generation = this.exerciseGeneration;
+    const generation = this.exerciseGeneration;
     const editor = !!context.editorRequest;
     const contract = codexDecisionContract(context);
     const turnContext = context.fileHistory && !contract.usesFileHistory ? { ...context, fileHistory: undefined } : context;
@@ -276,23 +276,15 @@ export class CodexCoachProvider implements CoachProvider {
           }, route);
         } catch (error) {
           if (!(error instanceof CodexFailure) || generation !== this.exerciseGeneration) throw error;
-          if (error.requestStarted) {
-            // A failed or aborted turn can still append expensive native history.
-            if (thread.id) this.resetExerciseThread();
-            throw error;
-          }
-          if (signal.aborted) throw error;
-          if (!retriedAuth && error.retryAuth) {
+          if (!error.requestStarted && !signal.aborted && !retriedAuth && error.retryAuth) {
             retriedAuth = true;
             continue;
           }
-          const code = error.diagnostic.code;
-          if (!thread.id || !resettableResumeFailures.has(code)) throw error;
-          this.resetExerciseThread();
-          // A silent process failure cannot establish whether the provider used tokens.
-          if (code === 'COACH_CODEX_INCOMPLETE') throw error;
-          generation = this.exerciseGeneration;
-          thread = { model: route.model, turns: 0, inputTokens: 0 };
+          // A broken stream can follow a billable request and append native history.
+          // Start fresh at the next explicit request.
+          if (thread.id && (error.requestStarted || uncertainResumeFailures.has(error.diagnostic.code)))
+            this.resetExerciseThread();
+          throw error;
         }
       }
     } finally { this.exerciseBusy = false; }
@@ -408,7 +400,9 @@ export class CodexCoachProvider implements CoachProvider {
                 memoryNote = typeof wrapper.memoryNote === 'string' ? wrapper.memoryNote : '';
               } catch { answerInvalid = true; } // Still read the independent usage receipt.
               return;
-            default: stop('COACH_CODEX_TOOL_EVENT');
+            default:
+              if (typeof item?.type === 'string') dispatched();
+              stop('COACH_CODEX_TOOL_EVENT');
           }
         };
         const line=(raw:string)=>{

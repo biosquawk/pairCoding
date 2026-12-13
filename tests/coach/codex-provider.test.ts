@@ -45,23 +45,41 @@ test('Codex reconnect notice lets an editor presence question finish, but an exh
   await assert.rejects(failed.provider.decide(request, signal), {message:'COACH_CODEX_INCOMPLETE'});
 });
 
-test('Codex accepts error notices and planning items, and discards a poisoned resumed thread once', async t => {
+test('Codex accepts informational errors and planning items', async t => {
   const normal = success.replace("emit({type:'turn.started'});", `emit({type:'turn.started'});
     emit({type:'item.started',item:{type:'error',message:'An informational notice'}});
     emit({type:'item.updated',item:{type:'todo_list',items:[]}});
     emit({type:'item.completed',item:{type:'error',message:'Another informational notice'}});`);
-  const f = await fake(t, `
-    fs.appendFileSync(record+'.attempts',argv.includes('resume')?'resume\\n':'fresh\\n');
-    if(argv.includes('resume')){
-      emit({type:'thread.started',thread_id:'synthetic'});
-      emit({type:'item.started',item:{type:'command_execution'}});
-    }else{${normal}}
-  `);
-  const signal = new AbortController().signal;
-  await f.provider.decide(context, signal);
-  assert.equal((await f.provider.decide(context, signal) as {kind:string}).kind, 'REPLY');
-  assert.equal(await fs.readFile(f.record+'.attempts','utf8'), 'fresh\nresume\nfresh\n');
+  const f = await fake(t, normal);
+  assert.deepEqual(await f.provider.decide(context, new AbortController().signal),
+    { kind: 'REPLY', text: 'preview_sum odejmuje zamiast dodawać.' });
 });
+
+for (const { event, diagnostic, started } of [
+  { event: { type: 'item.started', item: { type: 'command_execution' } }, diagnostic: 'COACH_CODEX_TOOL_EVENT', started: true },
+  { event: { type: 'future.event' }, diagnostic: 'COACH_CODEX_UNEXPECTED_EVENT', started: false },
+]) {
+  test(`a resumed ${diagnostic} without turn.started never sends the same request again`, async t => {
+    const f = await fake(t, `
+      fs.appendFileSync(record+'.attempts',argv.includes('resume')?'resume\\n':'fresh\\n');
+      if(argv.includes('resume')){
+        emit({type:'thread.started',thread_id:'synthetic'});
+        emit(${JSON.stringify(event)});
+      }else{${success}}
+    `);
+    const budget = new ModelBudget();
+    const provider = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000, undefined, undefined, undefined, budget);
+    const signal = new AbortController().signal;
+    await provider.decide(context, signal);
+    await assert.rejects(provider.decide(context, signal), { message: diagnostic, requestStarted: started });
+    assert.equal(await fs.readFile(f.record+'.attempts', 'utf8'), 'fresh\nresume\n');
+    assert.equal(budget.snapshot().calls, started ? 2 : 1);
+    assert.equal(budget.snapshot().unmeasuredAborts, started ? 1 : 0);
+
+    await provider.decide(context, signal);
+    assert.equal(await fs.readFile(f.record+'.attempts', 'utf8'), 'fresh\nresume\nfresh\n');
+  });
+}
 
 test('a resumed turn that has already started is accounted for and is not automatically sent again', async t => {
   const f = await fake(t, `
