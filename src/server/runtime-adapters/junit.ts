@@ -73,11 +73,13 @@ function visit(value: unknown, dialect: Dialect, depth: number): Counts {
  */
 export function parseJUnit(xml: string, dialect: Dialect = 'strict'): JUnitCounts | null {
   if (Buffer.byteLength(xml) > REPORT_LIMIT || /<!\s*(DOCTYPE|ENTITY)/i.test(xml) || XMLValidator.validate(xml) !== true) return null;
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_',
+  const parser = new XMLParser({ ignoreDeclaration: true, ignorePiTags: true, ignoreAttributes: false, attributeNamePrefix: '@_',
     parseAttributeValue: false, processEntities: false, isArray: name => name === 'testsuite' || name === 'testcase' });
   try {
     const parsed = parser.parse(xml);
-    if ((parsed.testsuite !== undefined) === (parsed.testsuites !== undefined)) return null;
+    // The XML validator accepts sibling root suites. A report is one document.
+    if (Object.keys(parsed).length !== 1) return null;
+    if (parsed.testsuites === undefined && parsed.testsuite?.length !== 1) return null;
     const root = parsed.testsuites ?? { testsuite: parsed.testsuite };
     const totals = visit(root, dialect, 0);
     return { count: totals.tests, failures: totals.failures, errors: totals.errors, skipped: totals.skipped };

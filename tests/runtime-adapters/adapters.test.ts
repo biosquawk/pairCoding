@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createTaskRuntimeAdapterRegistry, JavaMavenAdapter, TaskRuntimeAdapterRegistry, NodeAdapter, parseJUnit, interpretOutcome, readArtifact, dependencyHash } from '../../src/server/runtime-adapters/index';
 import type { RuntimeProfile, RunProfileV2, AdapterFamily } from '../../src/shared/runtime-v2';
 import type { PlanContext, ExecutionPlan, CollectedArtifacts, ExecutionExit } from '../../src/server/execution/ports';
-import { parseJUnit as legacyParse } from '../../src/server/Runner';
+import { parseJUnit as legacyParse } from '../runner-facade/junit-c9f30b4';
 import { verifyBuildCopy, buildChildEnvironment } from '../../scripts/runtime-task.mjs';
 import { verifySelectedJdk } from '../../scripts/runtime-task.mjs';
 import { inspectEffectivePom } from '../../scripts/runtime-pom.mjs';
@@ -249,4 +249,15 @@ test('a Node JUnit report must use the exact specification of the completed run'
     (p:ExecutionPlan) => Object.assign(p.command,{executable:'/usr/bin/node'}),
     (p:ExecutionPlan) => Object.assign(p.command,{args:[p.command.args[0],encodeSpec({...decode(p),runId:'other'})]}),
   ]) assert.equal((await outcome(xml,0,undefined,change)).testOutcome,'UNKNOWN');
+});
+
+test('one report accepts an XML declaration but rejects concatenated roots in either dialect', async () => {
+  const report = '<?xml version="1.0"?>' + xmls[0];
+  assert.equal((await outcome(report)).testOutcome, 'PASSED');
+  for (const extra of [xmls[0], xmls[4], '<testcase><failure/></testcase>', '<testsuites/>']) {
+    const xml = report + extra;
+    assert.equal(parseJUnit(xml), null);
+    assert.equal(parseJUnit(xml, 'node'), null);
+    assert.equal((await outcome(xml)).testOutcome, 'UNKNOWN');
+  }
 });

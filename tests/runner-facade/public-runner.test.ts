@@ -99,3 +99,12 @@ test('public Runner lost start never falls back; foreign orphan cannot authorize
   await assert.rejects(f.runner.start(f.admission),{code:'RUN_IN_PROGRESS'});
   assert.equal(f.calls.filter(c=>c==='start').length,1);
 });
+
+test('the public JUnit parser never reports a malformed failure as a passing case', () => {
+  for (const xml of [
+    '<testsuite tests="1"><testcase/><failure/></testsuite>',
+    '<testsuite tests="1"><testcase><testcase><error/></testcase></testcase></testsuite>',
+    '<testsuite tests="1"><testcase/></testsuite><testsuite tests="0"/>',
+    '<testsuite tests="1"><testcase/></testsuite><testcase><failure/></testcase>',
+  ]) assert.equal(Public.parseJUnit(xml), null, xml);
+});
