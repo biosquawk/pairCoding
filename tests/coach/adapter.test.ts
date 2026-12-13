@@ -93,6 +93,36 @@ test('ordinary saves move a pending editor comment without extending its debounc
   assert.equal(calls.length, 1);
 });
 
+test('saving another tab keeps a pending editor question and its original deadline', async t => {
+  const calls: Readonly<CoachContext>[] = [];
+  const f = fixture(t, { name: 'other tab fixture', mode: 'CODEX', async decide(context) {
+    calls.push(context);
+    return { kind: 'REPLY', text: 'The question from the first file still gets an answer.' };
+  } });
+  f.session.noteCommittedEditorPath('main.py');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const initial = f.workspace.getDocument('main.py').content;
+  const question = initial + '# AI: Why does this value fail the test?\n';
+  f.adapter.savedEdit(f.studentWrite(question), initial);
+  t.mock.timers.tick(250);
+  assert.equal(calls.length, 0);
+
+  const other = f.workspace.getDocument('tests.py');
+  const saved = f.gate.write({ clientId: 'test-client', sessionId: f.session.state.sessionId, actor: 'STUDENT',
+    controlEpoch: f.session.state.controlEpoch, path: other.path, baseVersion: other.version, content: 'value = 2\n' });
+  f.session.noteCommittedEditorPath(saved.path);
+  f.adapter.savedEdit(saved, other.content);
+  t.mock.timers.tick(100);
+  assert.equal(calls.length, 1, 'saving another tab does not cancel or postpone the question');
+  assert.equal(calls[0].editorRequest?.path, 'main.py');
+  assert.equal(calls[0].documents.find(document => document.path === 'tests.py')?.content, 'value = 2\n');
+  await Promise.resolve();
+  assert.equal(f.events.filter(event => event.type === 'COACH_HINT_BUBBLE').length, 0);
+  assert.equal(f.events.filter(event => event.type === 'CHAT_REPLY' && event.payload.source === 'EDITOR_REQUEST').length, 1);
+  t.mock.timers.tick(500);
+  assert.equal(calls.length, 1);
+});
+
 test('a new editor question in an oversized file gets a local explanation once', async t => {
   let calls = 0;
   const f = fixture(t, { name: 'oversized editor question', mode: 'CODEX', async decide() {

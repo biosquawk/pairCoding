@@ -188,19 +188,21 @@ export class CoachAdapter {
     'SCHEDULE' | 'KEEP_DEADLINE' | 'CONTEXT_LIMIT' {
     const { workspace, session } = this.options;
     const { path, version, content } = document;
+    const pending = this.editorRequest;
+    const ordinarySave = pending && pending.path !== path ? 'KEEP_DEADLINE' : 'SCHEDULE';
     if (!/\.(java|py|js|jsx|ts|tsx)$/i.test(path) || !isContextPathAllowed(path) ||
-        !workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) return 'SCHEDULE';
+        !workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) return ordinarySave;
 
     const safe = redactSecrets(content, this.sensitive);
     const active = this.activeRequest?.editorRequest;
     const python = /\.py$/i.test(path);
-    const previous = this.editorRequest?.path === path ? this.editorRequest.text : undefined;
+    const previous = pending?.path === path ? pending.text : undefined;
     const request = committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, python);
     if (active?.path === path && !editorRequestMatches(safe, active.text, python).length &&
         (request || active.intent !== 'EDIT')) this.abort();
     if (!request) {
       if (previous !== undefined) this.editorRequest = undefined;
-      return 'SCHEDULE';
+      return ordinarySave;
     }
 
     const editorRequest = { ...request, path, documentVersion: version };
@@ -1160,7 +1162,7 @@ export class CoachAdapter {
     // available to rebind it to the new version or drop it if removed.
     if (event.actor === 'STUDENT' && this.readyWaiter?.editMode) return;
     if (event.actor === 'STUDENT' && !this.owned && !this.readyWaiter &&
-        (this.activeRequest?.editorRequest || this.editorRequest?.path === event.path)) return;
+        (this.activeRequest?.editorRequest || this.editorRequest)) return;
     if (this.explicitOnly) {
       if (event.actor === 'STUDENT' && (this.chatAnalysis || this.pending?.reason === 'CHAT')) {
         this.clearDeferredEditorRequest();
