@@ -107,6 +107,7 @@ export const boundedFiles = [
   'tests/language-adapters/snapshot-copy.test.ts',
   'tests/language-adapters/artifact-journal.test.ts',
   'tests/language-adapters/configuration.test.ts',
+  'tests/language-adapters/registry.test.ts',
   'tests/executor-unstarted-recovery/absent-admission.test.ts',
   'tests/executor-unstarted-recovery/absent-intent.test.ts',
   'tests/frontend-cutover/live.test.ts',

@@ -317,18 +317,22 @@ export class LanguageFeatureRegistry implements LanguageFeaturesPort {
         this.epoch++; this.completion.active?.launch.session.cancelCompletions();
         for (const l of [this.completion, this.diagnostics]) if (l.active && !l.active.invalid) l.active.epoch = this.epoch;
       }
-      if (this.options.factory.acknowledge) {
-        const snapshot = this.captured();
-        for (const l of [this.completion, this.diagnostics]) {
-          const s = l.active;
-          if (!s || s.invalid || s.retiring) continue;
-          this.options.factory.acknowledge(this.scope!, snapshot, s.launch, proof, this.options.ackLedger);
-          if (l.phase === 'completion') s.snapshot = snapshot; // immutable diagnostic slot/evidence NEVER rebound
-        }
-      }
+      this.acknowledgeActiveSlots(proof);
       this.alias = proof; this.aliasSnapshot = e.snapshot;
       this.publishEvidence(e);
     } catch { void this.mutate().catch(() => {}); }
+  }
+  private acknowledgeActiveSlots(proof: VerifiedLanguageAck): void {
+    const { factory, ackLedger } = this.options;
+    if (!factory.acknowledge) return;
+    const snapshot = this.captured();
+    for (const lane of [this.completion, this.diagnostics]) {
+      const slot = lane.active;
+      if (!slot || slot.invalid || slot.retiring) continue;
+      factory.acknowledge(this.scope!, snapshot, slot.launch, proof, ackLedger);
+      // Only mutable completion follows the save. Diagnostic evidence keeps the original revision.
+      if (lane.phase === 'completion') slot.snapshot = snapshot;
+    }
   }
   private checkGeneration(g: ImmutableDiagnosticGeneration | null, s: Slot): void {
     if (!g || g.policy !== 'IMMUTABLE_WHOLE_PROJECT' || g.maxAnalysisMs !== LANGUAGE_LIMITS.diagnosticAnalysisMs ||
@@ -365,35 +369,88 @@ export class LanguageFeatureRegistry implements LanguageFeaturesPort {
       return applied;
     } finally { accepting = false; }
   }
+  private async syncCompletionDocuments(l: Lane, slot: Slot, old: RegistrySnapshot, next: RegistrySnapshot): Promise<void> {
+    const byPath = (snapshot: RegistrySnapshot) => new Map(snapshot.documents.map(doc => [doc.stamp.path, doc]));
+    const before = byPath(old), after = byPath(next);
+    const session = slot.launch.session;
+    for (const doc of old.documents) {
+      if (!this.valid(l, slot)) return;
+      const replacement = after.get(doc.stamp.path);
+      if (replacement?.stamp.modelLifetime !== doc.stamp.modelLifetime) await session.close(doc.stamp);
+    }
+    for (const doc of next.documents) {
+      if (!this.valid(l, slot)) return;
+      const prior = before.get(doc.stamp.path);
+      if (prior?.stamp.modelLifetime !== doc.stamp.modelLifetime) await session.open(doc);
+      else if (!same(prior, doc)) await session.change(doc);
+    }
+  }
+
+  private async refreshSlot(l: Lane, slot: Slot, next: Pending): Promise<void> {
+    l.pending = null;
+    if (!this.current(next.snapshot)) return;
+    try {
+      const previous = slot.snapshot;
+      let refreshed = false;
+      const applied = await this.captureOperation(l, next, slot, () => {
+        refreshed = this.options.factory.refreshCompletion(this.scope!, next.snapshot, slot.launch);
+        if (refreshed) {
+          slot.snapshot = next.snapshot;
+          slot.epoch = this.epoch;
+        } else {
+          slot.invalid = true;
+          l.pending ??= next;
+        }
+      });
+      if (applied && refreshed) await this.syncCompletionDocuments(l, slot, previous, next.snapshot);
+    } catch (error) {
+      slot.invalid = true;
+      slot.launch.session.invalidate(String(error));
+      this.failed(String(error));
+    }
+  }
+
+  private armDiagnostics(l: Lane, slot: Slot, requested: Pending['requested']): void {
+    slot.analysisTimer = this.clock.set(LANGUAGE_LIMITS.diagnosticAnalysisMs, () => {
+      if (l.active !== slot || slot.retiring) return;
+      slot.invalid = true;
+      slot.cancellation.abort();
+      slot.launch.session.invalidate('Immutable diagnostic analysis deadline');
+      this.clear();
+      this.failed('Immutable diagnostic analysis deadline');
+      void this.stop(l);
+    });
+    this.checkGeneration(slot.launch.generation, slot);
+    if (requested && !same(requested, slot.launch.generation))
+      throw new Error('Requested generation differs from actual owned launch');
+  }
+
+  private async startSlot(l: Lane, slot: Slot, snapshot: RegistrySnapshot): Promise<void> {
+    slot.started = (async () => {
+      await slot.launch.session.start();
+      for (const doc of snapshot.documents) {
+        if (!this.valid(l, slot)) return;
+        await slot.launch.session.open(doc);
+      }
+    })();
+    await Promise.race([slot.started, new Promise<void>(resolve => {
+      if (slot.cancellation.signal.aborted) resolve();
+      else slot.cancellation.signal.addEventListener('abort', () => resolve(), { once: true });
+    })]);
+    slot.opened = !slot.cancellation.signal.aborted;
+    if (!this.valid(l, slot)) slot.invalid = true;
+  }
+
   private async run(l: Lane): Promise<void> {
     if (!this.enabled(l.phase)) return;
     if (l.phase === 'completion' && l.active && !l.active.invalid && l.pending && l.ready) {
-      const s = l.active, next = l.pending; l.pending = null;
-      if (this.current(next.snapshot)) {
-        try {
-          const previous = s.snapshot;
-          let refreshed = false;
-          const applied = await this.captureOperation(l, next, s, () => {
-            refreshed = this.options.factory.refreshCompletion(this.scope!, next.snapshot, s.launch);
-            if (refreshed) { s.snapshot = next.snapshot; s.epoch = this.epoch; }
-            else { s.invalid = true; if (!l.pending) l.pending = next; }
-          });
-          if (applied && refreshed) {
-            for (const old of previous.documents) {
-              if (!this.valid(l, s)) break;
-              const replacement = next.snapshot.documents.find(d => d.stamp.path === old.stamp.path);
-              if (!replacement || replacement.stamp.modelLifetime !== old.stamp.modelLifetime) await s.launch.session.close(old.stamp);
-            }
-            for (const doc of next.snapshot.documents) {
-              if (!this.valid(l, s)) break;
-              const old = previous.documents.find(d => d.stamp.path === doc.stamp.path && d.stamp.modelLifetime === doc.stamp.modelLifetime);
-              if (!old) await s.launch.session.open(doc); else if (!same(old, doc)) await s.launch.session.change(doc);
-            }
-          }
-        } catch (e) { s.invalid = true; s.launch.session.invalidate(String(e)); this.failed(String(e)); }
-      }
+      await this.refreshSlot(l, l.active, l.pending);
     }
     if (l.active?.invalid && !await this.stop(l)) return;
+    return this.startPending(l);
+  }
+
+  private async startPending(l: Lane): Promise<void> {
     while (!l.active && l.pending && l.ready && !this.disposed) {
       const next = l.pending; l.pending = null;
       if (!this.current(next.snapshot)) continue;
@@ -406,21 +463,8 @@ export class LanguageFeatureRegistry implements LanguageFeaturesPort {
         });
         if (!applied) continue;
         if (!this.valid(l, slot)) throw new Error('Capture superseded before provider start');
-        if (l.phase === 'diagnostics') {
-          slot.analysisTimer = this.clock.set(LANGUAGE_LIMITS.diagnosticAnalysisMs, () => {
-            if (l.active !== slot || slot.retiring) return;
-            slot.invalid = true; slot.cancellation.abort(); slot.launch.session.invalidate('Immutable diagnostic analysis deadline'); this.clear(); this.failed('Immutable diagnostic analysis deadline'); void this.stop(l);
-          });
-          this.checkGeneration(slot.launch.generation, slot); if (next.requested && !same(next.requested, slot.launch.generation)) throw new Error('Requested generation differs from actual owned launch'); }
-        slot.started = (async () => {
-          await slot.launch.session.start();
-          for (const d of next.snapshot.documents) { if (!this.valid(l, slot)) return; await slot.launch.session.open(d); }
-        })();
-        await Promise.race([slot.started, new Promise<void>(resolve => {
-          if (slot.cancellation.signal.aborted) resolve();
-          else slot.cancellation.signal.addEventListener('abort', () => resolve(), { once: true });
-        })]); slot.opened = !slot.cancellation.signal.aborted;
-        if (!this.valid(l, slot)) slot.invalid = true;
+        if (l.phase === 'diagnostics') this.armDiagnostics(l, slot, next.requested);
+        await this.startSlot(l, slot, next.snapshot);
       } catch (e) {
         if (!slot.launch) throw e; // Factory contract: no admitted process before ownership transfer.
         slot.invalid = true; slot.launch.session.invalidate(String(e)); this.clear(); this.failed(String(e));
