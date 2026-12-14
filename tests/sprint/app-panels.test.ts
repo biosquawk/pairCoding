@@ -72,6 +72,8 @@ test('App keeps one current sprint and Next action across repeated task/environm
       saveProjectWorkspace:async()=>true,sendWindowState:()=>{},getEditorLanguageBinding:()=>null,getReportHistoryScope:()=>null};
     const root=createRoot(document.getElementById('root'));
     globalThis.__appPanels={
+      coachFailure:failed=>{state={...state,aiStatus:failed?'FAILED':'READY',aiStatusReason:failed?'ANALYSIS_TIMEOUT':undefined,
+        coachFailure:failed?{code:'COACH_CODEX_TIMEOUT'}:undefined};notify();},
       failedRun:()=>{state={...state,activeRun:{status:'FAILED',runId:'failed',testOutcome:'FAILED',logs:[]}};notify();},
       render:()=>act(async()=>root.render(React.createElement(App))),
       click:selector=>act(async()=>{
@@ -316,6 +318,8 @@ test('App keeps one current sprint and Next action across repeated task/environm
   await expect(consent).toHaveCount(0);
   await page.evaluate(()=>(window as any).__appPanels.connection(false,true));
   await expect(consent).toBeEnabled();
+  await expect(dialog.getByRole('button',{name:'Ustawienia wykonania V2'})).toBeVisible();
+  await expect(dialog.getByText('Jawny tryb developerskiej symulacji.')).toHaveCount(0);
   await expect(consent).toBeChecked();
   const cancelSettings = dialog.getByRole('button',{name:'Anuluj',exact:true});
   const closeSettings = dialog.getByRole('button',{name:'Zamknij ustawienia',exact:true});
@@ -350,6 +354,11 @@ test('App keeps one current sprint and Next action across repeated task/environm
   assert.equal(saved.workspaceVersion,before.workspaceVersion+1);
   assert.equal(saved.activePath,before.activePath,'settings preserve the active file');
   assert.deepEqual(saved.files,before.files,'settings preserve file inventory');
+  const alert=page.getByRole('alert').filter({hasText:'COACH_CODEX_TIMEOUT'});
+  await page.evaluate(()=>(window as any).__appPanels.coachFailure(true));
+  await expect(alert).toBeVisible();
+  await page.evaluate(()=>(window as any).__appPanels.coachFailure(false));
+  await expect(alert).toHaveCount(0);
   await expect(page.locator('#sidebar-tab-files')).toHaveAttribute('aria-selected','true');
   await expect(page.getByRole('tab',{name:'Czat',exact:true})).toHaveCount(1);
   await page.evaluate(()=>(window as any).__appPanels.unread());
@@ -487,6 +496,7 @@ test('App keeps one current sprint and Next action across repeated task/environm
   await consent.check();
   await saveSettings.click();
   await expect(dialog.getByText('Serwer nie potwierdził ustawień.',{exact:false})).toBeVisible();
+  await expect(dialog.getByRole('alert').filter({hasText:'SETTINGS_UNCONFIRMED'})).toBeVisible();
   await expect(consent).toBeChecked();
   await expect(dialog).toHaveAttribute('aria-busy','false');
   await cancelSettings.click();

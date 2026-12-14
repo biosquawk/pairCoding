@@ -43,6 +43,11 @@ async function fixture(t:TestContext,defaultReports=false,localPack=false) {
  const created=await req('POST','/api/durable-project/create',{requestId:randomUUID(),clientId,projectId:null,sessionId:null,directory:P,name:'Sprint'});assert.equal(created.status,200,JSON.stringify(created.body));await refresh();
  t.after(async()=>{ws?.terminate();await app.close();fs.rmSync(root,{recursive:true,force:true});});
  return {root,P,pack,reportCalls,req,refresh,command,connect,wait,body,get app(){return app;},get ctx(){return ctx;},get view(){return view;},get metadata(){return metadata;},get frames(){return frames;},
+ async setConsent(aiConsent:boolean){
+  const settings={...(await req('GET','/api/project')).body.settings,aiConsent};
+  const saved=await req('PUT','/api/project/settings',{requestId:randomUUID(),clientId,sessionId:app.session.state.sessionId,expectedWorkspaceVersion:app.workspace.workspaceVersion,settings});
+  assert.equal(saved.status,200,JSON.stringify(saved.body));assert.equal(app.workspace.settings.aiConsent,aiConsent);
+ },
  async edit(content:string){
   const p='src/main/java/demo/ApiApplication.java',doc=(await req('GET','/api/file?path='+p)).body,messageId=randomUUID();
   ws!.send(JSON.stringify({protocolVersion:'3.0',messageId,sessionId:app.session.state.sessionId,clientId,type:'CODE_CHANGED',
@@ -55,7 +60,8 @@ async function fixture(t:TestContext,defaultReports=false,localPack=false) {
 }
 test('TEST201 GET→POST→update(3), ACK bytes, no double next, stale action, durable restart, timer and no consent inheritance',async t=>{
  const f=await fixture(t);await f.command('start',{topics:['http'],level:1,budgetMinutes:60});await f.connect();
- assert.equal(currentAttempt(f.view.sprint!).taskId,'get-item');assert.equal(f.app.workspace.settings.aiConsent,false);
+ assert.equal(currentAttempt(f.view.sprint!).taskId,'get-item');assert.equal(f.app.workspace.settings.aiConsent,true);
+ await f.setConsent(false);
  const version=f.app.workspace.workspaceVersion;
  const tier=await f.req('POST','/api/durable-project/coach-model-tier',{requestId:randomUUID(),clientId:'sprint-tab',
   projectId:f.metadata.durableProject.id,sessionId:f.app.session.state.sessionId,tier:'luna'});
@@ -67,6 +73,7 @@ test('TEST201 GET→POST→update(3), ACK bytes, no double next, stale action, d
  await f.edit('package demo; // preserved student solution\n');const old=f.body('harder'),before=f.app.session.getSession().timer.elapsedMs;
  const moved=await f.req('POST','/api/durable-project/sprint',old);assert.equal(moved.status,200,JSON.stringify(moved.body));await f.refresh();await f.connect();
  assert.equal(currentAttempt(f.view.sprint!).taskId,'create-item');assert.equal(f.view.sprint!.attempts[0].outcome,'DECLARED_SKIP');
+ assert.equal(f.app.workspace.settings.aiConsent,true);
  assert.equal(f.app.session.state.coachModelTier,'luna');
  const count=f.view.sprint!.attempts.length;
  const retry=await f.req('POST','/api/durable-project/sprint',old);assert.equal(retry.status,200);await f.refresh();assert.equal(f.view.sprint!.attempts.length,count);
@@ -162,6 +169,7 @@ test('TEST201 forged results/task IDs are rejected, old projects and unavailable
 test('TEST201 finish freezes history of earlier exercises; local report works without AI',async t=>{
  const f=await fixture(t,true);await f.command('start',{topics:['http'],level:1,budgetMinutes:60});await f.connect();
  await f.command('harder');await f.connect();
+ await f.setConsent(false);
  const final=await f.req('POST','/api/session/finish',{requestId:randomUUID(),clientId:'sprint-tab',sessionId:f.app.session.state.sessionId,expectedWorkspaceVersion:f.app.workspace.workspaceVersion,reason:'COMPLETED'});
  assert.equal(final.status,202,JSON.stringify(final.body));
  let report:any;const until=Date.now()+4000;
@@ -175,9 +183,7 @@ test('TEST201 finish freezes history of earlier exercises; local report works wi
 test('TEST201 report provider projection receives frozen previous attempts and material, not a live workspace history',async t=>{
  const f=await fixture(t,true);await f.command('start',{topics:['http'],level:1,budgetMinutes:60});await f.connect();
  await f.command('harder');await f.connect();
- const settings=JSON.parse(fs.readFileSync(path.join(f.app.workspace.rootPath,'.paircoach/settings.json'),'utf8'));settings.aiConsent=true;
- const saved=await f.req('PUT','/api/project/settings',{requestId:randomUUID(),clientId:'sprint-tab',sessionId:f.app.session.state.sessionId,expectedWorkspaceVersion:f.app.workspace.workspaceVersion,settings});
- assert.equal(saved.status,200,JSON.stringify(saved.body));
+ assert.equal(f.app.workspace.settings.aiConsent,true);
  const final=await f.req('POST','/api/session/finish',{requestId:randomUUID(),clientId:'sprint-tab',sessionId:f.app.session.state.sessionId,expectedWorkspaceVersion:f.app.workspace.workspaceVersion,reason:'COMPLETED'});
  assert.equal(final.status,202,JSON.stringify(final.body));
  const end=Date.now()+4000;while(!f.reportCalls.length){assert.ok(Date.now()<end);await new Promise(r=>setTimeout(r,5));}

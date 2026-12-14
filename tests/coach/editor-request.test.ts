@@ -6,6 +6,9 @@ import {applyTextEdit} from '../../src/server/coach/edits';
 const request = (...args: Parameters<typeof committedEditorRequest>) => committedEditorRequest(...args)?.text;
 
 const variants = [
+  ['//co robi thread???', 'co robi thread???'],
+  ['// Czym jest Thread.currentThread()?', 'Czym jest Thread.currentThread()?'],
+  ['// What does join do?', 'What does join do?'],
   ['String t = "Czy możesz wytłumaczyć warunek wejścia?";', 'Czy możesz wytłumaczyć warunek wejścia?'],
   ['// Jak obsłużyć pusty zbiór?', 'Jak obsłużyć pusty zbiór?'],
   ['// Co mam zrobić, aby odtworzyć kolejność wierzchołków?', 'Co mam zrobić, aby odtworzyć kolejność wierzchołków?'],
@@ -70,7 +73,8 @@ test('ordinary code and prose are not requests; delimiter handling and bounded i
   const ordinary = [
     'String label = "Could be null.";', 'int x = test ? 1 : 0;', '// TODO?', '// Odłóż na później',
     'String escaped = "Normal value \\" quoted."; // TODO?', '// TODO? '+ 'x'.repeat(610)+' explain this',
-    'String code = "// not a real comment";',
+    'String code = "// not a real comment";', 'String example = "co robi thread???";',
+    '// co robi thread', '// notatka: co robi thread???',
     '// TODO: dopisać objaśnienie przy deklaracji.', '// Podpowiedź obok deklaracji.',
     '// Notatka: co zrobić dalej po resecie jest w opisie.', '// TODO: ustalić, co sprawdzić dalej?',
     '// Notatka: wiem, co mam zrobić, aby odtworzyć kolejność wierzchołków.',

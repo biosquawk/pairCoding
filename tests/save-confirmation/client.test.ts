@@ -3,8 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RuntimeClientV2, type RuntimeAuthorityV2 } from '../../src/services/RuntimeClientV2';
 import { project, run } from '../client-v2/fixtures';
-function fixture() {
+function fixture(files?: ReturnType<typeof project>['files']) {
   const before=project(),settings={...structuredClone(before.settings),aiConsent:true};
+  if(files)before.files=files;
   const response={...structuredClone(before),settings,workspaceVersion:before.workspaceVersion+1};
   let a:RuntimeAuthorityV2={projectId:before.projectId,sessionId:before.sessionId,clientId:'tab',connectionGeneration:'conn',workspaceVersion:before.workspaceVersion,
     configurationGeneration:'cfg1',controlEpoch:4,connected:true,canExecute:true,canSaveSettings:true};
@@ -16,6 +17,20 @@ function fixture() {
   return {client,before,settings,response,resolve,reject,confirmed,get signal(){return signal;},get calls(){return calls;},get a(){return a;},set a(v:RuntimeAuthorityV2){a=v;},
     save:()=>client.saveSettings(settings,before.workspaceVersion)};
 }
+test('external sync before consent SAVE can reorder files, never change versions or duplicate paths',async()=>{
+  for(const change of ['order','version','duplicate'] as const) {
+    const f=fixture([{path:'z.java',kind:'FILE',version:1},{path:'a.java',kind:'FILE',version:2}]);
+    const saving=f.save();
+    f.a.workspaceVersion++;
+    const files=f.response.files.reverse();
+    if(change==='version')files[0].version=3;
+    if(change==='duplicate')files[1]=files[0];
+    f.resolve(f.response);
+    assert.equal((await saving).ok,change==='order',change);
+    assert.equal(f.calls,1);
+    f.client.dispose();
+  }
+});
 test('original exact HTTP is required even after a matching postcommit project; measured readiness is not rolled back',async()=>{
   const f=fixture(),pending=f.save();f.a.workspaceVersion++;
   const measured=structuredClone(f.response);measured.capabilities.execution.runtime.label='newly measured';

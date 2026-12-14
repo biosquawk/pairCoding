@@ -3,7 +3,7 @@ import type { SettingsV2Store, SettingsReadResult } from '../settings-v2';
 import type { WorkspaceService } from '../WorkspaceService';
 import type { RuntimeConfiguration, RuntimeReadinessDependencies } from '../runtime-config';
 import { aggregateRuntimeReadiness, describeRunSelector, runtimeProblem, runtimeTaskFields } from '../runtime-config';
-import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ExecutionView, type ProjectV2, type RunKind, type RuntimeProblem, type SettingsV2 } from '../../shared/runtime-v2';
+import { DEFAULT_EXERCISE_AI_CONSENT, DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ExecutionView, type ProjectV2, type RunKind, type RuntimeProblem, type SettingsV2 } from '../../shared/runtime-v2';
 import type { LanguageView } from '../../shared/language-v2';
 import { validateLanguageView, validateSettingsV2, validateV2WireShape } from '../../shared/validation-v2';
 import { AppError } from '../errors';
@@ -24,7 +24,7 @@ export function readRuntimeProjectSettings(core: Core): RuntimeProjectSettings {
   // Apply the default only when this exercise has no settings. Legacy or invalid
   // settings still use their own valid metadata and keep AI off when consent is unreadable.
   const form: SettingsV2 = { schemaVersion: 2, taskFilePath: null, taskMode: 'IMPLEMENTATION', reviewNotesPath: 'review.md',
-    runProfiles: [], aiConsent: !source.exists, contextPatterns: source.exists ? [] : [...DEFAULT_EXERCISE_CONTEXT_PATTERNS] };
+    runProfiles: [], aiConsent: !source.exists && DEFAULT_EXERCISE_AI_CONSENT, contextPatterns: source.exists ? [] : [...DEFAULT_EXERCISE_CONTEXT_PATTERNS] };
   if (source.exists) {
     const bytes = readRecord(core.settingsStore.settingsPath, 4 * 1024 * 1024)!;
     if (sha256(bytes) !== source.sourceSha256) return changed();

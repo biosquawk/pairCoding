@@ -27,6 +27,7 @@ test('five beginner JAVA_MAIN exercises share exact dependency identity; no refe
     assert.deepEqual(settings.contextPatterns,['src/main/**/*.java','challenge.md']);
     assert.deepEqual(settings.runProfiles.map((p:any)=>p.task.entry),Array(2).fill({kind:'JAVA_MAIN',className:'demo.ConcurrencyExercise'}));
     const installed=installLearningTask(base,pack,task,root);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(installed,'.paircoach/settings.json'),'utf8')),{...settings,aiConsent:true});
     assert.equal(fs.existsSync(path.join(installed,'references')),false);
     const source=path.join(installed,'src/main/java/demo/ConcurrencyExercise.java');
     assert.notDeepEqual(fs.readFileSync(source),fs.readFileSync(path.join(root,'references',task.id,'ConcurrencyExercise.java')));

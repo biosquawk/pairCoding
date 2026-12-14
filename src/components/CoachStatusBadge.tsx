@@ -1,4 +1,5 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
+import type {ClientState} from '../services/liveTypes';
 import { createPortal } from 'react-dom';
 import { t } from '../i18n';
 import type { AiStatusReason, Session } from '../shared/protocol';
@@ -75,6 +76,33 @@ export function coachStatusDetails(context: CoachStatusContext, ai: AiStatus, mo
     ? 'AI analizuje bieżące zgłoszenie. Możesz dalej pisać i przełączyć fokus. Automatyczny zapis wymaga zgodnej wersji pliku i aktywnego edytora.'
     : 'Silnik AI może przyjąć zgłoszenie. Zadaj pytanie w czacie, aby sprawdzić odpowiedź dostawcy.';
   return { engine: t(engine), coach: t(activeCoachStatus(context, mode, timer)), off: false };
+}
+
+/** Always visible above the editor, including when Chat and Task are closed. */
+export function CoachNotice({state}: {state: ClientState}) {
+  const waiting = state.isOffline ? 'SESSION' : state.aiStatus === 'THINKING' ? 'COACH' : null;
+  const [expired, setExpired] = useState<typeof waiting>(null);
+  useEffect(() => {
+    setExpired(null);
+    if (!waiting) return;
+    // The server normally returns a specific diagnostic within 30 s. Cover a
+    // stalled connection too, without resending the question or charging twice.
+    const timer = setTimeout(() => setExpired(waiting), waiting === 'SESSION' ? 12000 : 35000);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  const english = state.locale === 'en';
+  let detail: string | undefined;
+  if (waiting && expired === waiting) {
+    detail = waiting === 'SESSION'
+      ? 'SESSION_SYNC_TIMEOUT · ' + (english ? 'Session offline. Reconnect to check your saved work.' : 'Brak połączenia z sesją. Połącz ponownie i sprawdź zapis.')
+      : 'COACH_RESPONSE_TIMEOUT · ' + (english ? 'No result after 35 s. Check the connection. No automatic retry.' : 'Brak wyniku po 35 s. Sprawdź połączenie. Nie ponowiono pytania.');
+  } else if (!waiting && state.aiStatus === 'FAILED') {
+    detail = (state.coachFailure ? '' : 'COACH_FAILED · ') + coachFailureDetails(state.aiStatusReason,state.coachFailure,state.locale);
+  } else if (!waiting && state.connectionError?.startsWith('COACH_')) {
+    detail = state.connectionError;
+  }
+  if (!detail) return null;
+  return <div role="alert" className="shrink-0 border-b border-rose-700 bg-rose-950 px-3 py-2 text-xs text-rose-200 break-words">{detail}</div>;
 }
 
 export function CoachStatusBadge({ className, description, children }: {

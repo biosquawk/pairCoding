@@ -147,7 +147,9 @@ odpowiedź, jej pomiar może zwiększyć sumę bez nowego wywołania.
 Kredyty są szacunkiem aplikacji opartym na zapisanych stawkach modelu.
 
 Trener sieciowy uruchamia się po pytaniu na czacie lub po zapisaniu prośby
-w komentarzu w edytorze. Gdy zaczynasz komentarz od `AI:` i jeszcze piszesz,
+w komentarzu w edytorze PairCoach. Działa też bezpośrednie pytanie,
+np. `//co robi thread???`. Aby jednoznacznie zwrócić się do trenera, wpisz
+`// AI: Wyjaśnij różnicę między run() i start()`. Gdy zaczynasz komentarz od `AI:` i jeszcze piszesz,
 trener czeka 3,5 s od ostatniej zmiany prośby bez końcowej interpunkcji.
 Samą literę lub początek pytania po `AI:`, np. `j`, `jak` albo `czy możesz`,
 możesz zostawić na dłużej. Trener poczeka na dalszy ciąg. Krótkie prośby
@@ -237,9 +239,8 @@ zależności, w tym dla każdego wariantu pliku `pom.xml`.
    nie zastępuje domyślnego portu8080 ani istniejącej instancji18120.
 2. Przed startem aplikacji ustaw `"character": "banc-mentor"` w
    `paircoach.config.json`; profil zawiera własny skill `lesson-feedback`.
-   Pozostała konfiguracja trenera nie zmienia się. AI wymaga dotychczasowej
-   konfiguracji dostawcy i jawnej zgody w ustawieniach ćwiczenia; ręczna nauka
-   działa również bez tej zgody.
+   Ustawienia dostawcy pozostają wspólne. Nowe lekcje mają domyślnie
+   włączoną asystę. Możesz ją wyłączyć w **Ustawieniach AI** danej lekcji.
 3. **Utwórz projekt** w nowym, własnym folderze → **Zadanie** → **Sprint nauki**.
    Wybierz poziom startowy, minuty i co najmniej jeden temat, następnie
    **Rozpocznij sprint**. Sprint sam instaluje wybrane ćwiczenie w tym projekcie.
@@ -306,7 +307,25 @@ pełnego `npm test` ani natywnego Windows nie zweryfikowano w tym odbiorze.
 
 ## Trener AI i folder zadania
 
-Po skonfigurowaniu dostawcy AI asysta jest domyślnie włączona w nowych ćwiczeniach. W **Ustawieniach AI** możesz wyłączyć wysyłanie wiadomości i dozwolonego kontekstu ćwiczenia do dostawcy.
+Po skonfigurowaniu dostawcy AI asysta jest domyślnie włączona w nowych folderach
+i lekcjach ze wszystkich pakietów, także tych ze starszym `aiConsent: false`
+w szablonie. Przy pierwszej instalacji obowiązuje wspólna wartość
+`DEFAULT_EXERCISE_AI_CONSENT`. Przy powrocie obowiązuje zapisany wybór
+z `.paircoach/settings.json`. W **Ustawieniach AI** możesz wyłączyć wysyłanie
+wiadomości i dozwolonego kontekstu ćwiczenia do dostawcy. Zmiana lekcji,
+zapis zgody i odświeżenie nie wysyłają starych pytań do modelu.
+
+`READY` oznacza gotowość na nowe pytanie. Podczas analizy widać `THINKING`.
+Gdy trener milczy, sprawdź komunikat nad edytorem lub w formularzu ustawień.
+
+| Kod | Co się stało i co zrobić |
+|---|---|
+| `SETTINGS_UNCONFIRMED` | Nie udało się potwierdzić zapisu. Przy utracie odpowiedzi IDE raz sprawdza wynik tej samej operacji. Jeśli nadal jest nieznany, wybierz **Sprawdź wynik operacji**. |
+| `COACH_CHAT_TIMEOUT` | Przez 10 s po wysłaniu pytania czat pozostał w `READY`. Sprawdź połączenie. IDE nie wysyła duplikatu. |
+| `COACH_CODEX_TIMEOUT` / `COACH_RESPONSE_TIMEOUT` | Dostawca przekroczył limit czasu albo przez 35 s interfejs nie otrzymał wyniku analizy. Sprawdź stan połączenia i zadaj pytanie ponownie. |
+| `SESSION_SYNC_TIMEOUT` | Sesja nie zsynchronizowała się przez 12 s. Wybierz **Połącz ponownie**. |
+| `COACH_EMPTY_RESPONSE` | Trener zakończył analizę bez odpowiedzi. Zadaj pytanie ponownie. |
+| `COACH_FILE_EXCLUDED` / `COACH_EDITOR_ANCHOR_LOST` | Plik jest poza kontekstem AI lub zmieniła się linia pytania. Zapytaj na czacie. |
 
 Pierwsza potwierdzona edycja kodu albo pytanie na czacie uruchamia sesję.
 Gdy testy bieżącej wersji kodu nie przejdą, IDE może pokazać dymek

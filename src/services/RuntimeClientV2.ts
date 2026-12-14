@@ -41,6 +41,14 @@ const equal = (a: unknown, b: unknown): boolean => {
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && equal((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
 };
+// EXTERNAL_FILE_SYNC can append a changed file while the SAVE response is
+// sorted by the server's locale. Path, kind and version must still match exactly.
+function sameInventory(before: ProjectV2['files'], after: ProjectV2['files']): boolean {
+  if (before.length !== after.length) return false;
+  const remaining = new Map(before.map(file => [file.path, file]));
+  return remaining.size === before.length &&
+    after.every(file => equal(remaining.get(file.path), file) && remaining.delete(file.path));
+}
 const busyRun = (run: RunV2 | null) => run && ['QUEUED','RUNNING','STOPPING','PROCESS_STOP_UNCONFIRMED'].includes(run.status);
 function validProject(value: unknown): value is ProjectV2 {
   if (!validateV2WireShape('Project', value)) return false;
@@ -178,7 +186,7 @@ export class RuntimeClientV2 {
     return value.projectId === pending.authority.projectId && value.sessionId === pending.authority.sessionId &&
       value.workspaceVersion === pending.request.expectedWorkspaceVersion + 1 && equal(value.settings, pending.request.settings) &&
       value.capabilities.execution.runtime.configurationGeneration === pending.authority.configurationGeneration &&
-      (!before || value.rootPath === before.rootPath && equal(value.files, before.files) &&
+      (!before || value.rootPath === before.rootPath && sameInventory(before.files, value.files) &&
         value.capabilities.execution.runtime.profileId === before.capabilities.execution.runtime.profileId &&
         value.capabilities.language.providerGeneration === before.capabilities.language.providerGeneration);
   }

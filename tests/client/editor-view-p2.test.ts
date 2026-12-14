@@ -82,6 +82,22 @@ test('a save without Monaco coordinates republishes the active path at the ackno
     { path: 'solution.ts', documentVersion: 8, cursor: null, selection: null });
 });
 
+test('a chat request stuck in READY surfaces a timeout without resending and clears on a late answer', async t => {
+  const f = await fixture(); t.after(() => f.client.close());
+  f.receive('SESSION_STATE',{...f.b.session,aiStatus:'READY'});
+  f.observe(4);
+  const sent=f.client.sendChatMessage('Pytanie');
+  await pause();
+  t.mock.timers.enable({apis:['setTimeout']});
+  f.ack(f.sent('VIEW_CHANGED').at(-1));
+  assert.equal(await sent,true);
+  t.mock.timers.tick(10000);
+  assert.match(f.client.getState().connectionError!,/^COACH_CHAT_TIMEOUT:/);
+  assert.equal(f.sent('CHAT_MESSAGE').length,1);
+  f.receive('CHAT_REPLY',{replyTo:f.sent('CHAT_MESSAGE')[0].messageId,text:'Odpowiedź'});
+  assert.equal(f.client.getState().connectionError,null);
+});
+
 test('a direct chat request beyond the schema limit sends no WebSocket frames', async t => {
   const f = await fixture(); t.after(() => f.client.close());
   const before = f.sockets.flatMap(socket => socket.sent).length;

@@ -240,6 +240,25 @@ test('a live token update during Run readback does not keep Run and Save blocked
   f.receive('TOKEN_USAGE_UPDATED',{...usage,revision:3});
   assert.equal(f.live.getState().tokenUsage?.revision,3);
 });
+for(const outcome of ['COMMITTED','UNKNOWN','DEFINITIVELY_ABORTED','SUPERSEDED'])test('AI settings lost PUT response: '+outcome,async t=>{
+  const f=await fixture(t,(path,body)=>{
+    if(path==='/api/project/settings')throw new Error('lost PUT response');
+    assert.equal(path,'/api/runtime/mutation/reconcile');
+    const mutation=body.mutation;
+    const saved={...f.b.project,workspaceVersion:2,settings:mutation.request.settings};
+    if(outcome==='UNKNOWN')return {mutation,state:outcome,result:null,current:null};
+    if(outcome==='DEFINITIVELY_ABORTED')return {mutation,state:outcome,result:null,current:{project:f.b.project,run:null}};
+    const current=outcome==='SUPERSEDED'?{...f.b.project,workspaceVersion:3}:saved;
+    return {mutation,state:'COMMITTED',result:saved,current:{project:current,run:null}};
+  });
+  const updated={...f.live.getState().projectSettings,aiConsent:true};
+  assert.equal(await f.live.updateProjectSettings(updated),outcome==='COMMITTED');
+  assert.equal(f.live.getState().projectSettings.aiConsent,outcome==='COMMITTED');
+  assert.equal(f.live.getState().runtime?.reconciliationRequired,outcome==='UNKNOWN');
+  assert.equal(f.http.filter(r=>r.path==='/api/project/settings').length,1);
+  assert.equal(f.http.filter(r=>r.path==='/api/runtime/mutation/reconcile').length,1);
+  if(outcome!=='COMMITTED')assert.match(f.live.getState().connectionError!,/^SETTINGS_UNCONFIRMED/);
+});
 test('SAVE reconcile retains immutable original settings despite caller edits; applies current not retained admission result',async t=>{
   let original:any;const f=await fixture(t,(path,body)=>{
     if(path==='/api/project/settings'){original=structuredClone(body);throw new Error('lost save');}

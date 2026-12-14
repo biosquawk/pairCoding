@@ -10,6 +10,7 @@ import {useProjectWorkspaceView} from './ui/useProjectWorkspaceView';
 import {reconcileOpenTabs, workspaceViewKey} from './ui/projectWorkspaceView';
 import {SprintPanel} from './components/SprintPanel';
 import {TrainingControls} from './components/TrainingControls';
+import {CoachNotice} from './components/CoachStatusBadge';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { client } from './services/PairCoachClient';
 import type { ClientState } from './services/liveTypes';
@@ -146,10 +147,10 @@ function coachHeaderProps(state: ClientState, isLive: boolean, hasExercise: bool
 type PickerMode = NonNullable<React.ComponentProps<typeof FolderPicker>['mode']>;
 type ProjectAction = (action: () => Promise<boolean>) => Promise<boolean>;
 
-function WorkspaceSettings({state, projectAction, isRuntimeSettingsOpen, closeRuntime, isSettingsModalOpen, closeSettings,
+function WorkspaceSettings({state, projectAction, isRuntimeSettingsOpen, openRuntime, closeRuntime, isSettingsModalOpen, closeSettings,
   folderPickerMode, closePicker, projectBusy, projectActionError, clearError}: {
   state: ClientState; projectAction: ProjectAction;
-  isRuntimeSettingsOpen: boolean; closeRuntime(): void;
+  isRuntimeSettingsOpen: boolean; openRuntime(): void; closeRuntime(): void;
   isSettingsModalOpen: boolean; closeSettings(): void;
   folderPickerMode: PickerMode | null; closePicker(): void;
   projectBusy: boolean; projectActionError: string; clearError(): void;
@@ -176,9 +177,11 @@ function WorkspaceSettings({state, projectAction, isRuntimeSettingsOpen, closeRu
       isOpen={isSettingsModalOpen}
       settings={state.projectSettings}
       settingsVersion={state.workspaceVersion}
+      saveProblem={state.connectionError?.startsWith('SETTINGS_UNCONFIRMED: ') ? state.connectionError.slice('SETTINGS_UNCONFIRMED: '.length) : undefined}
       connected={!state.isOffline}
       canSave={!isLive || canSave}
       rootPath={isLive ? state.scenario.title : undefined}
+      onOpenRuntimeSettings={isLive ? () => { closeSettings(); openRuntime(); } : undefined}
       onOpenProject={isLive ? (root) => projectAction(()=>client.openProject(root)) : undefined}
       snapshots={state.snapshots}
       snapshotsError={state.snapshotsError}
@@ -516,6 +519,7 @@ export default function App() {
         onToggleDevSimulator={() => setIsDevSimulatorOpen(!isDevSimulatorOpen)}
       />
 
+      {isLive && hasExercise && <CoachNotice key={state.durableProject?.exercisePath} state={state} />}
       {(projectActionError||state.projectError) && <div role="alert" className="shrink-0 border-b border-rose-700 bg-rose-950 px-3 py-2 text-xs text-rose-200 break-words">
         {problemText(projectActionError||state.projectError)}
       </div>}
@@ -668,7 +672,7 @@ export default function App() {
       />
 
       <WorkspaceSettings state={state} projectAction={projectAction}
-        isRuntimeSettingsOpen={isRuntimeSettingsOpen} closeRuntime={() => setIsRuntimeSettingsOpen(false)}
+        isRuntimeSettingsOpen={isRuntimeSettingsOpen} openRuntime={() => setIsRuntimeSettingsOpen(true)} closeRuntime={() => setIsRuntimeSettingsOpen(false)}
         isSettingsModalOpen={isSettingsModalOpen} closeSettings={() => setIsSettingsModalOpen(false)}
         folderPickerMode={folderPickerMode} closePicker={() => setFolderPickerMode(null)}
         projectBusy={projectBusy} projectActionError={projectActionError} clearError={() => setProjectActionError('')} />

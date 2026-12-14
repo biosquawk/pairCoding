@@ -5,6 +5,8 @@ import {fileURLToPath} from 'node:url';
 import type {LearningPack,LearningTask,KnowledgeFragment} from '../../shared/sprint';
 import {canonicalDirectory,readRecord,privateDirectory,createRecord} from '../runtime-coordinator/storage';
 import {TransportError} from '../transport';
+import {DEFAULT_EXERCISE_AI_CONSENT} from '../../shared/runtime-v2';
+import {validateSettingsV2} from '../../shared/validation-v2';
 export const DEFAULT_PACK_PATH=fileURLToPath(new URL('../../../learning-packs/rest-spring/',import.meta.url));
 const fail=(message:string):never=>{throw new TransportError(409,'LEARNING_PACK_INVALID',message);};
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(v);
@@ -89,7 +91,12 @@ export function installLearningTask(projectDirectory:string,pack:LearningPack,ta
   const staged=path.join(base,'install-'+randomUUID());
   copy(path.join(root,task.exercisePath),staged,0);
   privateDirectory(path.join(staged,'.paircoach'));
-  createRecord(path.join(staged,'.paircoach','settings.json'),readRecord(path.join(staged,'settings.v2.json'),262144)!);
+  // The pack author supplies the exercise, not the learner's AI preference.
+  // Returning to an installed task takes the early return above and preserves opt-out.
+  const settings = packDocument(staged,'settings.v2.json');
+  if (!validateSettingsV2(settings)) fail('Invalid exercise settings.');
+  createRecord(path.join(staged,'.paircoach','settings.json'),
+    Buffer.from(JSON.stringify({...settings,aiConsent:DEFAULT_EXERCISE_AI_CONSENT}, null, 2) + '\n'));
   if(fs.existsSync(destination))fail('Exercise appeared during installation.');
   fs.renameSync(staged,destination);
   return destination;

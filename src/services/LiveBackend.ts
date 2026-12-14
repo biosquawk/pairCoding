@@ -3,7 +3,7 @@ import { CHAT_MESSAGE_MAX_CHARACTERS, CHAT_TEXT_TOO_LONG, fitsChatText } from '.
 import {isLocale,validProjectWorkspace,type DurableProject,type DurableProjectState,type Locale,type ProjectWorkspace} from '../shared/durable-project';
 import { ServicePreparationV2 } from './ServicePreparationV2';
 import { isCurrentLocalFailure, testFailureHint } from './testFailureHint';
-import { DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ProjectV2, type RunV2, type SettingsV2, type RunRequestV2, type UpdateSettingsRequestV2 } from '../shared/runtime-v2';
+import { DEFAULT_EXERCISE_AI_CONSENT, DEFAULT_EXERCISE_CONTEXT_PATTERNS, type ProjectV2, type RunV2, type SettingsV2, type RunRequestV2, type UpdateSettingsRequestV2 } from '../shared/runtime-v2';
 import type { MutationIdentity } from '../shared/runtime-mutation-v2';
 import type { LanguageAuthorityV2, AutosaveAckEnvelope } from './runtimeWiringV2';
 import { validateDurableProjectState, validateMutationOutcomeV2, validateReconcileMutationRequestV2, validateLanguageView, validateExecutionView, validateRunV2, validateV2WireShape, validateLanguageServerMessage } from '../shared/validation-v2';
@@ -28,7 +28,8 @@ import { emptyLiveState, mapDocument, mapProposal, mapReport, mapRun, mapSetting
 const localizedCoachOutput: ReadonlySet<ServerMessage['type']> = new Set([
   'CHAT_REPLY', 'COACH_HINT_BUBBLE', 'COACH_POINTER', 'ACTION_PROPOSAL', 'COACH_STEP_EDIT', 'CONTROL_PREPARE',
 ]);
-const transientCoachErrors = new Set<string>([...coachFailureCodes, 'COACH_ANALYSIS_TIMEOUT']);
+const transientCoachErrors = new Set<string>([...coachFailureCodes, 'COACH_ANALYSIS_TIMEOUT',
+  'COACH_EMPTY_RESPONSE', 'COACH_FILE_EXCLUDED', 'COACH_EDITOR_ANCHOR_LOST', 'COACH_READY_TIMEOUT', 'COACH_RENDER_TIMEOUT', 'COACH_CHAT_TIMEOUT']);
 const durableProjectOpenTimeoutMs = 20_000;
 // Authenticated reads that return measured execution readiness can spend up to
 // 120s each on execution, Main and Tests, plus the normal HTTP response margin.
@@ -223,6 +224,7 @@ export class LiveBackend {
     wait: Promise<boolean>; done: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> } | null = null;
   private viewThrottle = new EditorViewThrottleP2(() => { this.sendEditorView(); });
   private chatSending = false;
+  private chatStartTimer?: ReturnType<typeof setTimeout>;
 
   // Exact immutable original requests retained BEFORE dispatch for the frozen reconciliation seam.
   // Metadata from RuntimeClient alone cannot reconstruct lost mode/settings. No guessed read is called.
@@ -622,6 +624,7 @@ export class LiveBackend {
   }
   reconnect() { this.retries = 0; this.stopped = false; clearTimeout(this.reconnectTimer); this.resync(); }
   private disconnected(connectionProblem?: string) {
+    clearTimeout(this.chatStartTimer);
     this.maintenanceRevision++;
     this.languageScope=null;this.languagePresentation();
     this.wiring.invalidate('DISCONNECTED');
@@ -664,6 +667,7 @@ export class LiveBackend {
     if (this.ws) this.ws.close(); else this.disconnected();
   }
   close() {
+    clearTimeout(this.chatStartTimer);
     this.maintenanceRevision++;
     this.languageScope=null;this.languagePresentation();
     this.wiring.invalidate('DISCONNECTED');
@@ -734,7 +738,9 @@ export class LiveBackend {
     // cannot acquire a new grant from an unrelated session-state publication.
     if(authorityChanged) this.wiring.authoritativeState(session.controlEpoch);
     this.state.controlEpoch = session.controlEpoch; this.state.workspaceVersion = session.workspaceVersion;
-    if (session.aiStatus === 'READY' && this.state.aiStatus !== 'READY') {
+    if (session.aiStatus === 'THINKING' || session.aiStatus === 'FAILED') clearTimeout(this.chatStartTimer);
+    if (session.aiStatus === 'THINKING' && this.state.aiStatus !== 'THINKING' ||
+        session.aiStatus === 'READY' && this.state.aiStatus === 'FAILED') {
       const code = this.state.connectionError?.split(':', 1)[0] ?? '';
       if (transientCoachErrors.has(code)) this.state.connectionError = null;
     }
@@ -1284,6 +1290,7 @@ export class LiveBackend {
     this.appendCoachEntry({ id: proposal.id, message: proposal.questionText, timestamp: Date.now(), proposal });
   }
   private appendCoachText(id: string, p: Pick<ServerPayloads['CHAT_REPLY'], 'text' | 'createdAt' | 'locale'>) {
+    if (this.state.connectionError?.startsWith('COACH_CHAT_TIMEOUT:')) this.state.connectionError = null;
     this.appendCoachEntry({ id, message: p.text, timestamp: p.createdAt ? Date.parse(p.createdAt) : Date.now(), locale: p.locale });
   }
   private appendCoachEntry(entry: Omit<ChatEntry, 'sender'>) {
@@ -2117,7 +2124,7 @@ export class LiveBackend {
       if(!current())throw Error('Projekt zmienił się podczas zapisu. Nie otwarto innego folderu.');
       const afterSave=this.folderOpenProblem();if(afterSave)throw Error(afterSave);
       // The server owns stored settings and defaults for newly opened exercises.
-      const settings: SettingsV2 = { schemaVersion:2, taskFilePath: 'challenge.md', taskMode: 'IMPLEMENTATION', reviewNotesPath: 'review.md', aiConsent: true, contextPatterns: [...DEFAULT_EXERCISE_CONTEXT_PATTERNS], runProfiles: [] };
+      const settings: SettingsV2 = { schemaVersion:2, taskFilePath: 'challenge.md', taskMode: 'IMPLEMENTATION', reviewNotesPath: 'review.md', aiConsent: DEFAULT_EXERCISE_AI_CONSENT, contextPatterns: [...DEFAULT_EXERCISE_CONTEXT_PATTERNS], runProfiles: [] };
       const project = await this.http<ProjectSnapshot>('/api/project/open', 'POST', { requestId: id(), clientId: this.clientId, rootPath, settings });
       return await this.confirmExerciseOpen(project, durableProjectId);
     } catch (error) { if (!this.stopped) this.fail(error); return false; }
@@ -2351,6 +2358,15 @@ export class LiveBackend {
       if (!current() || this.saves.size || this.state.fileConflict || this.pendingSteps.size) throw new Error('Kontekst uległ zmianie. Pytanie nie zostało wysłane.');
       const messageId = this.send('CHAT_MESSAGE', { text, path, documentVersion: path ? this.documents.get(path)!.version : null,
         selection: path ? this.editorView?.selection ?? null : null });
+      clearTimeout(this.chatStartTimer);
+      this.chatStartTimer = setTimeout(() => {
+        const latest = this.state.chatEntries.at(-1);
+        if (!current() || latest?.id !== messageId || latest.analysisError !== undefined || latest.deliveryError !== undefined ||
+            this.state.aiStatus !== 'READY') return;
+        this.fail(new Error('COACH_CHAT_TIMEOUT: ' + (this.state.locale === 'en'
+          ? 'No coach activity after 10 s. Check the connection. The question was not resent.'
+          : 'Brak reakcji trenera przez 10 s. Sprawdź połączenie. Nie ponowiono pytania.')));
+      }, 10000);
       this.state.chatEntries = [...this.state.chatEntries, { id: messageId, sender: 'STUDENT', message: text, timestamp: Date.now(),locale:this.state.locale }]; this.publish();
       return true;
     } catch (error) { this.fail(error); return false; }
@@ -2423,7 +2439,11 @@ export class LiveBackend {
   async reconcileRuntimeMutation():Promise<boolean> {
     // Select an exact already-retained identity, never rewrite current session authority.
     const [selected]=this.wiring.runtime.retainedMutations();if(!selected)return false;
+    return this.resolveMutation(selected);
+  }
+  private async resolveMutation(selected: Readonly<RuntimeUnconfirmedMutationV2>, confirmSave?: SettingsV2): Promise<boolean> {
     let settledKey:string|undefined;
+    let confirmed = false;
     const ok=await this.wiring.runtime.reconcileRetained(selected,async(metadata,signal)=>{
       const key=JSON.stringify([metadata.projectId,metadata.sessionId,metadata.clientId,metadata.requestId]);
       const retained=this.runtimeMutations.get(key),project=this.project,session=this.session;
@@ -2432,10 +2452,15 @@ export class LiveBackend {
         throw new Error('Brak oryginalnego żądania w bieżącym autoryzowanym zakresie. Blokada zachowana.');
       const mutation=structuredClone(retained), current=this.runtimeReadbackGuard(project,session,signal);
       // This read also returns a freshly measured current project. Never replay the original Run or Save.
-      const value=await this.http<unknown>('/api/runtime/mutation/reconcile','POST',{mutation},true,signal,measuredProjectReadTimeoutMs);
+      const value=await this.http<unknown>('/api/runtime/mutation/reconcile','POST',{mutation},true,signal,confirmSave ? 12000 : measuredProjectReadTimeoutMs);
       if(!current()||!validateMutationOutcomeV2(value)||!sameJSON(value.mutation,mutation)||value.state==='UNKNOWN'||
         value.current.project.projectId!==project.projectId||value.current.project.sessionId!==session.sessionId)
         throw new Error('Odczyt nie rozstrzygnął dokładnego żądania w aktualnej sesji. Blokada zachowana.');
+      if (confirmSave && mutation.kind === 'SAVE' && value.state === 'COMMITTED' && value.mutation.kind === 'SAVE') {
+        confirmed = mutation.request.sessionId === session.sessionId && sameJSON(mutation.request.settings,confirmSave) &&
+          value.current.project.workspaceVersion === mutation.request.expectedWorkspaceVersion + 1 &&
+          sameJSON(value.current.project.settings,confirmSave);
+      }
       // A definitive authenticated outcome carries a separate coherent CURRENT snapshot, not the retained result.
       // Install only synchronously here; RuntimeClient then checks/applies this same authority before clearing its fence.
       this.wiring.sourceChanged();this.projectState(value.current.project);session.workspaceVersion=value.current.project.workspaceVersion;
@@ -2443,7 +2468,7 @@ export class LiveBackend {
       return {project:value.current.project,run:value.current.run};
     });
     if(ok&&settledKey)this.runtimeMutations.delete(settledKey);
-    this.publish();return ok;
+    this.publish();return ok && (!confirmSave || confirmed);
   }
   async prepareRuntimeEnvironment(reconcile=false):Promise<boolean> { return this.servicePreparation.perform(reconcile); }
   async stopExecution() { await this.wiring.runtime.stop(); }
@@ -2669,9 +2694,22 @@ export class LiveBackend {
     const current = () => scope === this.getReportHistoryScope();
     try {
       const wireSettings = this.updatedRuntimeSettings(settings);
-      const result=await this.saveRuntimeSettings(wireSettings,this.state.workspaceVersion);
-      if (!result.ok || !current()) return false;
-      const saved = result.project.settings;
+      const version = this.state.workspaceVersion;
+      const mayConfirm = !this.wiring.runtime.snapshot().reconciliationRequired;
+      const result=await this.saveRuntimeSettings(wireSettings,version);
+      if (!current()) return false;
+      if (!result.ok) {
+        // A dropped PUT response can follow a durable commit. Read that exact
+        // request once, without resending the mutation or trusting an old snapshot.
+        const pending = mayConfirm && this.wiring.runtime.retainedMutations().find(m =>
+          m.kind === 'SAVE' && m.sessionId === this.session?.sessionId && m.expectedWorkspaceVersion === version);
+        if (!pending || !await this.resolveMutation(pending,wireSettings) || !current()) {
+          if (current()) this.fail(new Error('SETTINGS_UNCONFIRMED: ' + result.message));
+          return false;
+        }
+      }
+      const saved = wireSettings;
+      if (this.state.connectionError?.startsWith('SETTINGS_UNCONFIRMED: ')) this.state.connectionError = null;
       const stillSaved = () => current() && sameJSON(this.state.projectSettings.runtimeSettings, saved);
       if (!stillSaved()) return false;
       if (saved.taskFilePath) {

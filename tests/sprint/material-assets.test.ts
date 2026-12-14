@@ -24,9 +24,12 @@ test('all twelve ordinary exercises use the same prepared toolchain; installatio
   const reference=fs.readFileSync(path.join(DEFAULT_PACK_PATH,'references',task.id,'ApiApplication.java'));
   assert.notDeepEqual(reference,fs.readFileSync(path.join(installed,'src/main/java/demo/ApiApplication.java')),task.id);
   assert.equal(fs.existsSync(path.join(installed,'references')),false);
-  assert.deepEqual(fs.readFileSync(path.join(installed,'.paircoach/settings.json')),fs.readFileSync(path.join(source,'settings.v2.json')));
+  const saved=path.join(installed,'.paircoach/settings.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(saved,'utf8')),{...settings,aiConsent:true});
+  fs.writeFileSync(saved,JSON.stringify({...settings,aiConsent:false}));
   const edited=path.join(installed,'src/main/java/demo/ApiApplication.java');fs.writeFileSync(edited,'student draft');
   assert.equal(installLearningTask(base,pack,task,DEFAULT_PACK_PATH,true),installed);
+  assert.equal(JSON.parse(fs.readFileSync(saved,'utf8')).aiConsent,false);
   assert.equal(fs.readFileSync(edited,'utf8'),'student draft');
  }
 });

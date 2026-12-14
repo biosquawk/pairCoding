@@ -15,6 +15,7 @@ interface ProjectSettingsModalProps {
   settings: ProjectSettings;
   snapshots?: SnapshotItem[];
   snapshotsError?: string | null;
+  saveProblem?: string;
   rootPath?: string;
   onOpenProject?: (rootPath: string) => Promise<boolean>;
   onClose: () => void;
@@ -106,7 +107,7 @@ function RecoverySnapshots({snapshots, snapshotsError, onRestoreSnapshot, onClos
 }
 
 export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
-  settingsVersion=0,connected=true,canSave=true,onOpenRuntimeSettings,
+  settingsVersion=0,connected=true,canSave=true,onOpenRuntimeSettings,saveProblem,
   isOpen,
   settings,
   snapshots = [],
@@ -308,12 +309,14 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
             <textarea id="context-patterns" value={patternsJson} onChange={event => setPatternsJson(event.target.value)} spellCheck={false} className="w-full h-24 bg-zinc-900 border border-zinc-700 rounded p-2 font-mono text-xs" />
             <p className="text-zinc-500">{t("Np. [\"**/*.ts\", \"**/*.md\"]. Bez zgody AI nic nie jest wysyłane. Sekrety są wykluczone niezależnie od wzorców.")}</p>
           </details>
-          {settingsError && <p role="alert" className="text-amber-300">{problemText(settingsError)}</p>}
+          {settingsError && <p role="alert" className="text-amber-300"><strong>SETTINGS_UNCONFIRMED</strong> · {problemText(saveProblem || settingsError)}</p>}
 
           <RecoverySnapshots snapshots={snapshots} snapshotsError={snapshotsError}
             onRestoreSnapshot={onRestoreSnapshot} onClose={onClose} />
 
-          {!available && <p role="alert">{t("Zapis niedostępny: offline, brak uprawnienia lub konflikt wersji. Zachowano formularz; skopiuj pola przed odświeżeniem.")}</p>}
+          {!available && !saving && !settingsError && <p role="alert">
+            <strong>{!connected ? 'SESSION_OFFLINE' : openingVersion !== settingsVersion ? 'SETTINGS_VERSION_CHANGED' : 'SETTINGS_BUSY'}</strong> ·{' '}
+            {t("Zapis niedostępny: offline, brak uprawnienia lub konflikt wersji. Zachowano formularz; skopiuj pola przed odświeżeniem.")}</p>}
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-800">
             <button
               type="button"

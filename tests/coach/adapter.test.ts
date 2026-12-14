@@ -494,6 +494,7 @@ test('a silent editor decision shows a visible result without another model call
   f.adapter.savedEdit(f.studentWrite(source), 'a\n');
   await until(() => calls === 1 && f.session.state.aiStatus === 'READY');
   const result = 'Trener nie zwrócił odpowiedzi na prośbę z edytora.';
+  assert.ok(f.events.some(event => event.type === 'ERROR' && event.payload.code === 'COACH_EMPTY_RESPONSE'));
   assert.ok(f.events.some(event => event.type === 'COACH_HINT_BUBBLE' && event.payload.text === result));
   assert.equal(f.events.filter(event => event.type === 'CHAT_REPLY' && event.payload.text === result).length, 1);
   assert.equal(JSON.stringify(f.events).includes('LOCAL-SESSION-TOKEN-FIXTURE'), false);

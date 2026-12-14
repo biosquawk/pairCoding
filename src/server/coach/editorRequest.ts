@@ -27,6 +27,8 @@ export type SourceRequest = { text: string; line: number; intent: 'COMMENT' | 'E
 const javadocAction = /(?:^|[.!?:]\s*)(?:napisz|dopisz|dodaj|wstaw|uzupe[lł]nij|write|add|insert)\s+(?:[\p{L}]+\s+){0,8}javadoc(?![\p{L}\p{N}_])/iu;
 const javadocTarget = /(?:^|[^\p{L}\p{N}_])javadoc(?![\p{L}\p{N}_])/iu;
 const problemQuestion = /^co\s+(?:tu|tutaj)\s+jest\s+(?:[źz]le|nie tak)\s*\?/iu;
+// A direct question in a comment can use ordinary language without an AI: prefix.
+const directQuestion = /^(?:co|czym|czemu|dlaczego|jak|czy|kiedy|gdzie|po co|kt[oó]r[aye]|what|why|how|when|where|which|can|does|is)\s+[^?]*[\p{L}\p{N}][^?]*\?+[!?.]*$/iu;
 
 export function canRequestCoachFromEdit(editKind?: string): boolean {
   return editKind !== 'UNDO' && editKind !== 'REDO' && editKind !== 'RECOVERY';
@@ -62,7 +64,7 @@ const unfinishedCue = /^ai\s*:\s*(?:\p{L}|ja|jak(?:\s+(?:mam|mog[eę]|to))?|co|c
 function isHintRequest(text: string): boolean {
   if (unfinishedCue.test(text)) return false;
   if (presenceQuestion.test(text) || /^ai\s*:\s*\S/iu.test(text)) return true;
-  return problemQuestion.test(text) || nextStep.test(text) || polite.test(text) ||
+  return directQuestion.test(text) || problemQuestion.test(text) || nextStep.test(text) || polite.test(text) ||
     question.test(text) || action.test(text) && topic.test(text);
 }
 

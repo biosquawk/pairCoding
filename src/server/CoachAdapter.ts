@@ -198,8 +198,14 @@ export class CoachAdapter {
     const { path, version, content } = document;
     const pending = this.editorRequest;
     const ordinarySave = pending && pending.path !== path ? 'KEEP_DEADLINE' : 'SCHEDULE';
-    if (!/\.(java|py|js|jsx|ts|tsx)$/i.test(path) || !isContextPathAllowed(path) ||
-        !workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) return ordinarySave;
+    if (!/\.(java|py|js|jsx|ts|tsx)$/i.test(path)) return ordinarySave;
+    if (!isContextPathAllowed(path) || !workspace.settings.contextPatterns.some(pattern => matchesContextPattern(path, pattern))) {
+      if (committedEditorRequest(previousContent,content,undefined,/\.py$/i.test(path),pasted))
+        this.error('COACH_FILE_EXCLUDED', this.options.locale?.() === 'en'
+          ? 'This file is outside the AI context. Ask in chat or check the allowed file patterns.'
+          : 'Plik jest poza kontekstem AI. Zadaj pytanie na czacie lub sprawdź wzorce plików w ustawieniach.');
+      return ordinarySave;
+    }
 
     const safe = redactSecrets(content, this.sensitive);
     const active = this.activeRequest?.editorRequest;
@@ -357,7 +363,12 @@ export class CoachAdapter {
     const request = pending.editorRequest;
     const document = context.documents.find(doc => doc.path === request.path);
     const match = document && this.locateEditorRequest(request, document.content, document.version);
-    if (!document || !match) return false;
+    if (!document || !match) {
+      this.error('COACH_EDITOR_ANCHOR_LOST', context.locale === 'en'
+        ? 'Cannot locate the question in the current file. Ask in chat.'
+        : 'Nie udało się odnaleźć pytania w aktualnej wersji pliku. Zadaj je na czacie.');
+      return false;
+    }
     context.editorRequest = { ...request, line: match.line, documentVersion: document.version };
     context.allowedProposalKinds = [];
     return true;
@@ -578,7 +589,13 @@ export class CoachAdapter {
       this.chatAnalysis = null;
       this.activeRequest = null; // A decision in the effect phase must not be replayed after focus loss.
       this.markProviderSuccess(local, comparison, context);
-      if (context.chatOnly || this.needsChatFallback(pending, decision, () => currentForEffects(context))) this.deliverChatOnly(decision, context, pending);
+      if (explicit && decision.kind === 'SILENT') {
+        const text = locale === 'en' ? 'The coach returned no answer to the editor request.'
+          : 'Trener nie zwrócił odpowiedzi na prośbę z edytora.';
+        if (pending.editorRequest) this.deliverEditorText(text, pending.editorRequest, pending);
+        this.error('COACH_EMPTY_RESPONSE', pending.editorRequest ? text :
+          locale === 'en' ? 'The coach returned no answer. Ask again.' : 'Trener nie zwrócił odpowiedzi. Spróbuj ponownie.', pending.message?.messageId);
+      } else if (context.chatOnly || this.needsChatFallback(pending, decision, () => currentForEffects(context))) this.deliverChatOnly(decision, context, pending);
       else await this.applyDecision(decision, context, pending, generation, controller.signal);
       this.rememberCompletedTurn(context, pending, fingerprint, controller.signal);
     } catch (error) {
@@ -703,9 +720,6 @@ export class CoachAdapter {
 
   private editorReplyText(decision: CoachDecision, context: CoachContext, mayWrite: boolean): string {
     if (context.editorRequest?.intent === 'EDIT' && mayWrite) throw new CoachResponseRejected('EDITOR_SCOPE');
-    if (decision.kind === 'SILENT') return context.locale === 'en'
-      ? 'The coach returned no answer to the editor request.'
-      : 'Trener nie zwrócił odpowiedzi na prośbę z edytora.';
     if ((decision.kind !== 'REPLY' && decision.kind !== 'HINT') || !decision.text.trim())
       throw new CoachResponseRejected('EDITOR_SCOPE');
     if (decision.kind === 'HINT') this.assertHintEvidence(decision, context);
