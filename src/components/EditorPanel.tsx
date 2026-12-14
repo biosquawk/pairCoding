@@ -406,6 +406,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   const viewStatesRef = useRef<Map<string, monacoType.editor.ICodeEditorViewState | null>>(new Map());
 
   const contentContainerRef = useRef<HTMLDivElement>(null);
+  const codeFont = "'JetBrains Mono', 'Fira Code', 'Consolas', monospace";
+  const [codeRight, setCodeRight] = useState<number>();
   const [hintContainer, setHintContainer] = useState({ width: 0, height: 0 });
   const [protectedCode, setProtectedCode] = useState<HintRect | null>(null);
 
@@ -862,6 +864,18 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       const node = editor?.getDomNode();
       const model = editor?.getModel();
       if (!editor || !selection || !node || !model) { setProtectedCode(null); return; }
+      if (activeHintBubble) {
+        let right = 0;
+        for (const visible of editor.getVisibleRanges()) {
+          for (let lineNumber = visible.startLineNumber; lineNumber <= visible.endLineNumber; lineNumber++) {
+            const column = model.getLineLastNonWhitespaceColumn(lineNumber);
+            if (!column) continue;
+            const end = editor.getScrolledVisiblePosition({ lineNumber, column });
+            if (end) right = Math.max(right, end.left);
+          }
+        }
+        setCodeRight(Math.ceil(node.getBoundingClientRect().left - bounds.left + right));
+      }
       // Undo/delete can emit scroll/layout before Monaco reconciles the old
       // selection with the shorter model. Validate only the presentation range;
       // never change the actual selection, document or Undo history here.
@@ -873,10 +887,10 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       setProtectedCode(old => JSON.stringify(old) === JSON.stringify(next) ? old : next);
     };
     const observer = new ResizeObserver(update); observer.observe(container);
-    const disposables = editor ? [editor.onDidChangeCursorSelection(update), editor.onDidScrollChange(update), editor.onDidLayoutChange(update), editor.onDidChangeModel(update), editor.onDidChangeModelContent(update)] : [];
+    const disposables = editor ? [editor.onDidChangeCursorSelection(update), editor.onDidScrollChange(update), editor.onDidLayoutChange(update), editor.onDidChangeConfiguration(update), editor.onDidChangeModel(update), editor.onDidChangeModelContent(update)] : [];
     window.addEventListener('resize', update); update();
     return () => { observer.disconnect(); disposables.forEach(d => d.dispose()); window.removeEventListener('resize', update); };
-  }, [editorGeneration, activePath]);
+  }, [editorGeneration, activePath, activeHintBubble, contentFontSize]);
 
   // Frame styling based on WriteOwner (4px solid)
   const getBorderColor = () => {
@@ -897,7 +911,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       {/* Editor Body */}
       <div ref={contentContainerRef} data-testid="editor-content-container" className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
         {activeHintBubble && activeHintBubble.path === activePath && hintContainer.width > 0 && hintContainer.height > 0 && (
-          <HintBubble key={activeHintBubble.id} hint={activeHintBubble} container={hintContainer} protectedCode={protectedCode} onDismiss={onDismissBubble} onPosition={onBubblePosChange} />
+          <HintBubble key={activeHintBubble.id} hint={activeHintBubble} container={hintContainer} codeRight={codeRight} fontSize={contentFontSize} fontFamily={codeFont} protectedCode={protectedCode} onDismiss={onDismissBubble} onPosition={onBubblePosChange} />
         )}
         {/* Keep one editor instance across loading/resnapshot/project-open transitions. */}
         <div className="flex-1 min-h-0" hidden={!editorRef.current || !activeFile || activeFile.loaded === false}>
@@ -929,7 +943,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
               minimap: { enabled: false },
               bracketPairColorization: { enabled: false },
               fontSize: contentFontSize,
-              fontFamily: "'JetBrains Mono', 'Fira Code', 'Consolas', monospace",
+              fontFamily: codeFont,
               fontLigatures: true,
               lineNumbers: 'on',
               scrollBeyondLastLine: false,

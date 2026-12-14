@@ -28,7 +28,15 @@ const javadocAction = /(?:^|[.!?:]\s*)(?:napisz|dopisz|dodaj|wstaw|uzupe[lł]nij
 const javadocTarget = /(?:^|[^\p{L}\p{N}_])javadoc(?![\p{L}\p{N}_])/iu;
 const problemQuestion = /^co\s+(?:tu|tutaj)\s+jest\s+(?:[źz]le|nie tak)\s*\?/iu;
 // A direct question in a comment can use ordinary language without an AI: prefix.
-const directQuestion = /^(?:co|czym|czemu|dlaczego|jak|czy|kiedy|gdzie|po co|kt[oó]r[aye]|what|why|how|when|where|which|can|does|is)\s+[^?]*[\p{L}\p{N}][^?]*\?+[!?.]*$/iu;
+const directQuestion = /^(?!(?:todo|fixme|note|notatka|uwaga)\b)[\p{L}\p{N}_][^?]*\s+[\p{L}\p{N}_][^?]*\?+[!?.]*$/iu;
+const addAnnotation = /\b(?:napisz|dopisz|dodaj|wstaw|write|add|insert)\s/iu;
+const annotationTarget = /(?:^|\s)(?:komentarze?|comments?)(?!\p{L})/iu;
+const multipleLines = /\b(?:ka[zż]d\p{L}*|wszystki\p{L}*|each|every|all)\s+(?:lini\p{L}*|wiersz\p{L}*|lines?)/iu;
+
+export function requestsAnnotations(request: SourceRequest): boolean {
+  return request.intent === 'EDIT' && !request.fullSolution && addAnnotation.test(request.text) && annotationTarget.test(request.text) &&
+    (multipleLines.test(request.text) || /(?:komentarze|comments)\b/iu.test(request.text));
+}
 
 export function canRequestCoachFromEdit(editKind?: string): boolean {
   return editKind !== 'UNDO' && editKind !== 'REDO' && editKind !== 'RECOVERY';
@@ -52,6 +60,7 @@ function commandIntent(text: string): SourceRequest['intent'] | undefined {
   const target = command ? text.slice(command[0].length) : '';
   const javadoc = javadocTarget.test(target);
   const edit = editTarget.test(target);
+  if (command && addAnnotation.test(command[0]) && annotationTarget.test(target) && (multipleLines.test(target) || !commentAction.test(text))) return 'EDIT';
   if (edit && javadoc) return 'EDIT';
   if (commentAction.test(text)) return 'COMMENT';
   if (edit) return 'EDIT';
@@ -229,11 +238,9 @@ export function repeatsCommentRequest(request: string, reply: string): boolean {
 }
 
 export function commentInsertion(source: string, request: SourceRequest, python: boolean, text: string) {
-  let body = text.trim().replace(/^(?:\/\/|#)\s*/, '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
-    .replace(/\\(?=u+[0-9a-f]{4})/gi, '⧵').trim();
-  body = Array.from(body).slice(0, 220).join('');
+  const body = commentBody(text);
   const line = source.split('\n')[request.line - 1];
-  if (line === undefined || !body) throw new Error('INVALID_EDITOR_COMMENT');
+  if (line === undefined) throw new Error('INVALID_EDITOR_COMMENT');
   const marker = python ? '#' : '//';
   const comment = /^\s*/.exec(line)![0] + marker + ' ' + body;
   const trimmed = line.trimStart();
@@ -249,4 +256,12 @@ export function commentInsertion(source: string, request: SourceRequest, python:
     range: { startLine: request.line, startColumn: column, endLine: request.line, endColumn: column },
     textBlock: before ? comment + '\n' : '\n' + comment,
   };
+}
+
+export function commentBody(text: string): string {
+  let body = text.trim().replace(/^(?:\/\/|#)\s*/, '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\\(?=u+[0-9a-f]{4})/gi, '⧵').trim();
+  body = Array.from(body).slice(0, 220).join('');
+  if (!body) throw new Error('INVALID_EDITOR_COMMENT');
+  return body;
 }

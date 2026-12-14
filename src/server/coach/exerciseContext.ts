@@ -404,7 +404,13 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   if (context.taskExcerpt) observed.set(context.taskExcerpt.path, context.taskExcerpt);
   const message = context.messages.find(entry => entry.messageId === context.trigger?.messageId) ??
     (context.trigger?.reason === 'CHAT' ? context.messages.at(-1) : undefined);
-  const request = context.editorRequest ?? (message ? { text: message.text } : undefined);
+  const editor = context.editorRequest;
+  const line = editor?.intent === 'HINT' ? active?.content.split('\n')[editor.line - 1] : undefined;
+  const delimiter = active?.path.endsWith('.py') ? '#' : '//';
+  const offset = line?.lastIndexOf(delimiter) ?? -1;
+  const code = offset > 0 ? line?.slice(0, offset).trim() : undefined;
+  const request = editor && code && code.length <= 512 ? { ...editor, codeToExplain: code }
+    : editor ?? (message ? { text: message.text } : undefined);
   const requestText = request?.text ?? '';
   const recentChat = previous ? [] : freshConversation(context.messages.filter(entry => entry.messageId !== message?.messageId));
   const { projection: lastRun, needsTest } = exerciseRunFacts(context, requestText, previous);

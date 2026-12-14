@@ -868,3 +868,27 @@ test('exercise authoring keeps conclusions for the learner without adding rules 
     assert.doesNotMatch(coachTurnRules(context,format),/Set an unsolved problem/);
   }
 });
+
+test('annotation of a test can only add comments and remove the standalone request', () => {
+  const path = 'src/test/java/course/ExerciseTest.java';
+  const text = 'dodaj do kazdej lini komentarz w pliku o co chozdi';
+  const original = 'class ExerciseTest {\n  void check() {\n    assertTrue(ok);\n  }\n}\n';
+  const content = original.replace('  void', '  //' + text + '\n  void');
+  const contract = codexDecisionContract({ ...context, activeFilePath: path, documents: [{ path, version: 1, content }],
+    editorRequest: { path, line: 2, documentVersion: 1, text, intent: 'EDIT' } });
+  assert.throws(() => contract.parse({ kind: 'EDIT', steps: [{ startLine: 2, deleteLines: 1, insertText: original }] }));
+  const result = contract.parse({ kind: 'EDIT', comments: [{ line: 4, text: 'Sprawdza wynik.\nassertFalse(ok);' }, { line: 3, text: 'Test' }] });
+  assert.ok(result.kind === 'EDIT');
+  const changed = applyTextEdit(content, result.steps[0]);
+  assert.match(changed, /    \/\/ Sprawdza wynik\./);
+  assert.equal(changed.replace(/^ *\/\/.*\n/gm, ''), original);
+});
+
+test('inline questions point at the code before the comment, including on resume', () => {
+  const text = 'ja kto latwiej zapisac?';
+  const turn: CoachContext = { ...context, documents: [{ path: 'main.py', version: 1, content: 'print(1) # ' + text }],
+    editorRequest: { path: 'main.py', line: 1, documentVersion: 1, text, intent: 'HINT' } };
+  const initial = exerciseTurn(turn);
+  for (const { input } of [initial, exerciseTurn(turn, initial.state)])
+    assert.deepEqual(input.request, { ...turn.editorRequest, codeToExplain: 'print(1)' });
+});

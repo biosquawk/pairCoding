@@ -6,6 +6,9 @@ import { placeHintBubble, type HintRect, type HintSize } from './hintBubbleGeome
 
 interface Props {
   hint: Hint;
+  codeRight?: number;
+  fontSize?: number;
+  fontFamily?: string;
   container: HintSize;
   protectedCode: HintRect | null;
   onDismiss: () => void;
@@ -26,17 +29,27 @@ const arrowOffsets = new Map([
 ]);
 
 /** Used inside the editor flex container: a parked hint reserves space instead of covering code. */
-export function CoachHintBubble({ hint, container, protectedCode, onDismiss, onPosition }: Props) {
+export function CoachHintBubble({ hint, container, codeRight, fontSize, fontFamily, protectedCode, onDismiss, onPosition }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const [preferred, setPreferred] = useState({ x: 20, y: 40 });
+  const [preferred, setPreferred] = useState<{ x: number; y: number } | null>(null);
   const [requested, setRequested] = useState({ width: 360, height: 240 });
   const [measured, setMeasured] = useState({ width: 0, height: 0 });
   const [parked, setParked] = useState(false);
   const gesture = useRef<null | { pointer: number; kind: 'move' | 'resize'; x: number; y: number; right: number; top: number; width: number; height: number }>(null);
-  const width = Math.max(0, Math.min(requested.width, container.width));
+  const free = container.width - (codeRight ?? 0);
+  const automatic = preferred === null && codeRight !== undefined;
+  const width = Math.max(0, Math.min(requested.width, automatic ? free : container.width));
+  const position = preferred ?? { x: automatic ? free - width : 20, y: 40 };
   const maxHeight = Math.max(0, Math.min(requested.height, container.height));
-  const placement = placeHintBubble(container, { width, height: measured.height }, preferred, protectedCode);
-  const docked = parked || (measured.height > 0 && placement.parked);
+  const placement = placeHintBubble(container, { width, height: measured.height }, position, protectedCode);
+  // Docking shrinks the visible editor. Keep the decision stable if the longest line scrolls out.
+  const [narrowWidth, setNarrowWidth] = useState<number>();
+  const tooNarrow = automatic && free < 200;
+  useLayoutEffect(() => {
+    if (tooNarrow) setNarrowWidth(container.width);
+    else if (container.width !== narrowWidth) setNarrowWidth(undefined);
+  }, [tooNarrow, container.width, narrowWidth]);
+  const docked = tooNarrow || narrowWidth === container.width || parked || (measured.height > 0 && placement.parked);
   const parkedMaxHeight = Math.min(container.height, Math.max(32, Math.min(container.height - 20, Math.max(64, container.height * 0.4))));
   const collapsed = docked && container.height < 80;
   useLayoutEffect(() => { if (measured.height > 0 && placement.parked) setParked(true); }, [placement.parked, measured.height]);
@@ -88,7 +101,7 @@ export function CoachHintBubble({ hint, container, protectedCode, onDismiss, onP
       <span title={collapsed ? t("Powiększ edytor, aby przeczytać wskazówkę: {0}",{0: hint.text}) : undefined} className="truncate flex-1 min-w-0">{collapsed ? t("Powiększ edytor") : docked ? t("Poza kodem") : t(appearance.label)} · {hint.line}</span>
       <button type="button" onClick={onDismiss} aria-label={t("Zamknij dymek")} title={t("Zamknij dymek")} className="shrink-0 p-1 hover:bg-black/30"><X size={16} /></button>
     </div>
-    <div hidden={collapsed} tabIndex={0} aria-label={t("Treść wskazówki")} className="overflow-auto min-h-0 p-1 whitespace-pre-wrap break-words select-text" style={{ overflowWrap: 'anywhere' }}>
+    <div hidden={collapsed} tabIndex={0} aria-label={t("Treść wskazówki")} className="overflow-auto min-h-0 p-1 whitespace-pre-wrap break-words select-text" style={{ fontFamily, fontSize, lineHeight: 1.5, overflowWrap: 'anywhere' }}>
       {docked && <p className="mb-1 font-semibold">{t("Brak miejsca nad kodem — wskazówka zadokowana. Kod pozostaje odsłonięty.")}</p>}{hint.text}
     </div>
     {!docked && <button type="button" aria-label={t("Zmień rozmiar wskazówki (strzałki)")} title={t("Przeciągnij lub użyj strzałek, aby zmienić rozmiar")}

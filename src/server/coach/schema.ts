@@ -1,3 +1,4 @@
+import { commentBody, requestsAnnotations, type SourceRequest } from './editorRequest';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { CoachResponseRejected, hasDirectMuteRequest } from './authorization';
 import type { CoachDecision, TextEdit } from '../../shared/protocol';
@@ -52,6 +53,9 @@ const compactHint = object({ kind: { const: 'HINT' }, text: str(1200),
 const compactEdit = object({ kind: { const: 'EDIT' }, steps: array(object({
   startLine: integer(1), deleteLines: integer(0), insertText: str(4096, 0),
 }), 10, 1) });
+const annotations = object({ kind: { const: 'EDIT' }, comments: array(object({
+  line: integer(1), text: str(220),
+}), 100, 1) });
 const compactMute = object({ kind: { const: 'MUTE' }, durationSeconds: nullable(integer(1, 86400)) });
 const compactProposal = (kinds: NonNullable<CoachContext['allowedProposalKinds']>) => object({ kind: { const: 'PROPOSE' }, proposalKind: choices(...kinds),
   text: str(600), snapshotIndex: nullable(integer(0)) });
@@ -117,7 +121,7 @@ function codexDecisionBranches(context: Readonly<CoachContext>, writable: boolea
   if (context.chatOnly || history?.preview) return [COACH_REPLY_SCHEMA];
   if (context.taskEditPath) return writable ? [compactEdit, COACH_REPLY_SCHEMA] : [COACH_REPLY_SCHEMA];
   const intent = context.editorRequest?.intent;
-  if (intent === 'EDIT' && writable) return [compactEdit];
+  if (intent === 'EDIT' && writable) return [requestsAnnotations(context.editorRequest!) ? annotations : compactEdit];
   if (intent === 'COMMENT' && writable) return [COACH_REPLY_SCHEMA];
 
   const branches = [COACH_REPLY_SCHEMA, compactHint];
@@ -128,6 +132,27 @@ function codexDecisionBranches(context: Readonly<CoachContext>, writable: boolea
   if (message && hasDirectMuteRequest(message.text)) branches.push(compactMute);
   if (message) branches.push(...historyBranches(history, message.text));
   return branches;
+}
+
+// The model supplies prose only. Never let a line-by-line explanation rewrite the method.
+function annotate(content: string, request: SourceRequest, python: boolean, comments: { line: number; text: string }[]): TextEdit {
+  const marker = python ? '#' : '//';
+  const lines = content.split('\n');
+  const targets = new Set<number>();
+  for (const { line, text } of comments) {
+    const source = lines[line - 1];
+    if (!source?.trim() || targets.has(line)) throw Error('COACH_INVALID_RANGE');
+    targets.add(line);
+    lines[line - 1] = source.match(/^\s*/)![0] + marker + ' ' + commentBody(text) + '\n' + source;
+  }
+  const cue = lines[request.line - 1]?.trim();
+  if (cue?.startsWith(marker) && cue.slice(marker.length).trim() === request.text.trim()) {
+    lines[request.line - 1] = '';
+    targets.add(request.line);
+  }
+  const startLine = Math.min(...targets), end = Math.max(...targets);
+  const insertText = lines.slice(startLine - 1, end).filter((line, i) => line || startLine + i !== request.line).join('\n');
+  return linePatch(content, { startLine, deleteLines: end - startLine + 1, insertText });
 }
 
 function resolveLineEdits(content: string, patches: LinePatch[]): TextEdit[] {
@@ -181,7 +206,9 @@ export function codexDecisionContract(context: Readonly<CoachContext>) {
     if (!validateCompact(value)) throw Error('COACH_INVALID_COMPACT_DECISION');
     if (value.kind === 'HINT') return resolveHint(context, value.text, value.evidenceIndices, visibleEvidence);
     if (value.kind === 'EDIT' && document) {
-      const steps = resolveLineEdits(document.content, value.steps);
+      const steps = value.comments
+        ? [annotate(document.content, context.editorRequest!, /\.py$/i.test(document.path), value.comments)]
+        : resolveLineEdits(document.content, value.steps);
       return parseCoachDecision({ kind: 'EDIT', steps, purpose: context.locale === 'en' ? 'Requested edit' : 'Żądana edycja',
         path: document.path, documentVersion: document.version, workspaceVersion: context.workspaceVersion });
     }

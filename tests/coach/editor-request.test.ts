@@ -257,3 +257,14 @@ test('an explicit request for the complete solution in a new comment asks for a 
     assert.notEqual(committedEditorRequest('', '// ' + text, undefined, false)?.fullSolution, true);
   }
 });
+
+test('inline questions tolerate typos and file annotations request an actual edit', () => {
+  const code = 'Thread worker = new Thread(() -> seen[0] = Thread.currentThread(), "course-worker");';
+  for (const paste of [false, true]) {
+    const next = code + ' // ja kto latwiej zapisac?';
+    assert.equal(committedEditorRequest(code, next, undefined, false, paste)?.intent, 'HINT');
+    assert.equal(committedEditorRequest(next, next + '\nworker.run();', undefined, false, paste), undefined);
+    for (const text of ['dodaj do kazdej lini komentarz w pliku o co chozdi', 'Dodaj komentarz do każdej linii', 'Add comments to each line'])
+      assert.equal(committedEditorRequest('', '//' + text, undefined, false, paste)?.intent, 'EDIT');
+  }
+});
