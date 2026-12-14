@@ -31,40 +31,70 @@ Nie powielaj manifestu w kartach.
 
 ## IntelliJ IDEA na Windows z projektem Maven w WSL
 
-W IntelliJ IDEA 2025.2.6 uruchomienie JUnit z zielonego trójkąta może
-zatrzymać się jeszcze przed testem, mimo poprawnego importu Mavena i JUnit.
-Jeżeli `idea.log` pokazuje `EelBuildCommandLineBuilder` i komunikat poniżej,
-krok **Build/Make** przed uruchomieniem próbuje przełożyć ścieżkę projektu
-WSL na ścieżkę środowiska kompilacji IntelliJ (EEL/JPS). Konwersja kończy
-się błędem i runner JUnit nie startuje.
+**Stanowisko sprawdzone 14.12.2026** — IntelliJ IDEA **2025.2.6** (IU-252.28539.13),
+Ubuntu/WSL, Maven 3.8.7, SDK projektu `openjdk-27 (WSL)`. Przed podaniem ścieżki
+menu porównaj wersję z `-Didea.version` w poleceniu lub z bieżącym `idea.log`.
+Sprawdź [menu w dokumentacji IDEA 2025.2](https://www.jetbrains.com/help/idea/2025.2/work-with-maven-goals.html)
+albo na ekranie użytkownika. Jeśli wersja się zmieniła, sprawdź jej dokumentację.
+Gdy nie potwierdzisz nazwy kontrolki, powiedz to wprost. Nie zgaduj.
 
-```text
-Failure of obtaining prefix: could not convert LocalEelDescriptor to EelPath.
-The path does not belong to the default NIO FileSystem
+### Pierwsze sprawdzenia agenta
+
+1. Zacznij od ostatniego `Caused by` lub linii asercji oraz całej komendy z konsoli.
+   Ustal, czy błąd wystąpił w Build/Make, Mavenie, wykrywaniu testów czy w samym teście.
+   Podaj od razu jeden krok właściwy dla tego etapu. Gdy użytkownik prosi o instrukcję,
+   ogranicz diagnozę do odczytu.
+2. Ustal faktycznie otwartą lekcję. W działającym PairCoach sprawdź `durableProject.exercisePath`
+   w `GET /api/durable-project` na porcie użytkownika. Ostatni zapis znajdziesz w polu
+   `exercisePath` w `.pairCoding/codex/state.json` projektu. Pracuj w folderze z
+   `pom.xml` oraz `src/`. Szablony w `.pairCoding/learning-pack` i kopia kontenera
+   `/workspace` nie odzwierciedlają konfiguracji IntelliJ.
+3. W folderze lekcji sprawdź zapisane ustawienia i wyniki kompilacji.
+
+```bash
+rg -n 'RunManager|configuration name=|<module name=|customMavenHome|Make|Maven.BeforeRunTask' .idea/workspace.xml
+rg -n 'project-jdk-name|pom.xml' .idea/misc.xml
+command -v mvn && readlink -f "$(command -v mvn)" && mvn -v
+find target/test-classes target/classes -name '*.class' -print
 ```
 
-### Ustawienie dla każdego projektu Maven w WSL
+Porównaj konfigurację wybraną w `RunManager` z nazwą klasy i metody w komendzie.
+Jeśli widzisz w konsoli `JUnitStarter`, ustal, czy JUnit znalazł klasę i wykonał test.
+`ExerciseTest` oraz `ExerciseTest.observesDifferentFinishedThread` mają osobne
+sekcje `<method>`. Sprawdź również czas zakończenia `updateAllMavenProjects`
+w `%LOCALAPPDATA%\JetBrains\IntelliJIdea2025.2\log\idea.log`. Przy zewnętrznym
+zapisie modelu ścieżki `output` i `output-test` są w
+`projects/<projekt>.<identyfikator>/external_build_system/modules/<moduł>.xml`
+pod tym samym katalogiem IDEA.
 
-1. Otwórz ćwiczenie z jego `pom.xml` jako projekt Maven. W **File → Project
-   Structure → Project** wybierz SDK z tej samej dystrybucji WSL.
-   W **Settings → Build, Execution, Deployment → Build Tools → Maven →
-   Importing** ustaw **JDK for importer → Use Project JDK**. Gdy import
-   nie widzi JUnit, użyj **Reload All Maven Projects** w oknie Maven.
-2. W **Settings → Build, Execution, Deployment → Build Tools → Maven →
-   Runner** odznacz **Delegate IDE build/run actions to Maven**, jeśli
-   jest zaznaczone. W poprzednim ćwiczeniu ta opcja zamieniała krok
-   **Build/Make** przy uruchamianiu `main` w Maven `install`, który
-   uruchamiał również testy.
-3. Otwórz **Run → Edit Configurations → Edit configuration templates… →
-   JUnit**. W **Before launch** usuń krok **Build** lub **Make**.
-   Dodaj **+ → Run Maven Goal**, wskaż `pom.xml` tego ćwiczenia i wpisz
-   `test-compile` w polu polecenia. Ten etap kompiluje źródła i testy.
-   Po kompilacji wybraną klasę lub metodę uruchamia runner JUnit w IntelliJ.
-4. Powtórz krok 3 w istniejących konfiguracjach JUnit tego projektu.
-   Szablon jest zapisywany per projekt i działa dla nowych konfiguracji
-   tworzonych z zielonego trójkąta. Wcześniej zapisane konfiguracje
-   zachowują własne kroki. Dla konfiguracji **Application** użyj
-   `compile` w **Before launch**, jeśli potrzebujesz uruchomić samo `main`.
+### Wybór naprawy po objawie
+
+- **`Failure of obtaining prefix` / `LocalEelDescriptor to EelPath`**. Sprawdź
+  `EelBuildCommandLineBuilder` w logu i `Make` w aktywnej konfiguracji.
+  W **Run → Edit Configurations… → JUnit** wybierz tę klasę lub metodę.
+  Usuń **Build/Make** i ewentualne Maven `install` z **Before launch**.
+  Wybierz **Modify options → Before Launch → Add before launch task → Run Maven Goal**.
+  Wskaż `$PROJECT_DIR$/pom.xml`. Wpisz `test-compile` dla JUnit lub `compile`
+  dla Application z `main`. Szablon **Edit configuration templates… → JUnit**
+  obejmuje tylko nowe konfiguracje w tym projekcie.
+- **`cannot open /tmp/…/bin/mvn: No such file`**. W **File → Settings → Build, Execution, Deployment → Build Tools → Maven**
+  ustaw **Maven home path** na `\\wsl.localhost\Ubuntu\usr\share\maven`. Windows przyjął tę
+  ścieżkę UNC. Wartość `/usr/share/maven` działa w terminalu Ubuntu, ale nie zadziałała
+  w tym polu. Sprawdź `customMavenHome` w `.idea/workspace.xml`. Sam poprawny
+  `MavenRuntime` w `.idea/remote-targets.xml` nie wystarczył. W **Importing** sprawdź
+  **JDK for importer → Use Project JDK**, w **Runner** odznacz **Delegate IDE build/run actions to Maven**.
+  Wykonaj **Reload All Maven Projects** i poczekaj na zakończenie importu.
+- **`ClassNotFoundException: course.ExerciseTest`**. Sprawdź, czy kompilacja utworzyła
+  klasy testu i programu. Jeśli istnieją, porównaj `-classpath` z `target/test-classes`
+  i `target/classes`. Gdy obu brak w komendzie, zacznij od ponowienia po zakończeniu
+  importu. W razie potrzeby sprawdź **Use classpath of module** i ścieżki wyjściowe modułu.
+  W lekcji `01-observe-worker-thread` (moduł `concurrency-kata`) pierwsza próba
+  zbiegła się z importem. Kolejna zawierała obie ścieżki i uruchomiła test.
+- **`AssertionFailedError: WORKER_IDENTITY` w `ExerciseTest.java:11`**. JUnit
+  dotarł do oczekiwanej asercji w starterze lekcji 1/100. Zakończ diagnostykę IDE.
+  Rozróżnij udane uruchomienie testu i niezaliczone ćwiczenie.
+
+[Krótka instrukcja dla użytkownika i polecenie sprawdzające w Ubuntu](README.md#junit-w-intellij-na-wsl).
 
 ### Co zmieniono w ćwiczeniu `01-process-array`
 

@@ -26,6 +26,25 @@ Otwórz **http://127.0.0.1:8080/**. `npm start` uruchamia backend REST/WebSocket
 
 Backend nasłuchuje lokalnie. Standardowy start developerski korzysta z lokalnego bootstrapu tokenu; nie ustawiaj `NODE_ENV=production` bez skonfigurowania sposobu przekazania tokenu klientowi.
 
+### Katalog roboczy sesji Codex
+
+Katalogiem roboczym wznowionej sesji Codex jest folder wydania Thalamus Builder
+(sprawdzono 14.12.2026). W Ubuntu przejdziesz do niego poniższym poleceniem.
+
+```bash
+cd ~/dev/thalamus_builder/releases/e801f9eb667296c96a3e3a168c5deaf829a7c654-0ccbbf8dd1bd47bf87bbe00fce2d747e
+```
+
+Kod i historia Git PairCoach na tym stanowisku znajdują się w osobnym katalogu.
+Przed pracą nad aplikacją przejdź do niego i sprawdź bieżącą gałąź.
+
+```bash
+cd ~/dev/thalamus_builder_data/projects/paircoach/Desks/SharedDesk/projectSpace/pairCoding
+git status --short --branch
+```
+
+Po zmianie wydania sprawdź katalog sesji poleceniem `pwd -P`.
+
 ### Start bez argumentów w Ubuntu/WSL — bieżące stanowisko
 
 Skrypt [start.sh](start.sh) uruchamia backend i zbudowany interfejs z obecnym
@@ -432,8 +451,9 @@ Na pierwszej lekcji wielowątkowości sprawdziliśmy tę konfigurację w Intelli
    → Project** wybierz SDK z Ubuntu/WSL.
 2. **Ustaw Maven z Ubuntu.** W **File → Settings → Build, Execution, Deployment
    → Build Tools → Maven** w polu **Maven home path** wybierz
-   `\\wsl.localhost\Ubuntu\usr\share\maven`. To katalog instalacji, który w Ubuntu
-   polecenie `mvn -v` pokazuje jako `Maven home: /usr/share/maven`.
+   `\\wsl.localhost\Ubuntu\usr\share\maven`. **Wklej pełną ścieżkę UNC.**
+   Polecenie `mvn -v` w Ubuntu wyświetla `Maven home: /usr/share/maven`.
+   Wklejenie tej krótszej ścieżki do pola w Windows na tym stanowisku nie zadziałało.
    W **Importing** ustaw **JDK for importer → Use Project JDK**. W **Runner**
    odznacz **Delegate IDE build/run actions to Maven**. Zatwierdź ustawienia,
    w oknie **Maven** wybierz **Reload All Maven Projects** i poczekaj na koniec importu.
