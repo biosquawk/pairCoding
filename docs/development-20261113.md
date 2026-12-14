@@ -110,6 +110,10 @@ bez restartu sesji i bez modyfikacji rozwiązania użytkownika.
 
 ## 10. IntelliJ + Maven w WSL — sprawdzona naprawa, 14.11.2026
 
+Jeśli uruchamiasz **test z zielonego trójkąta**, zacznij od
+[instrukcji JUnit w README](../README.md#junit-w-intellij-na-wsl).
+Dla JUnit ustaw w tym obejściu cel `test-compile`. Część C opisuje uruchamianie `main`.
+
 Przypadek: IntelliJ IDEA 2025.2.6 uruchomione w Windows, projekt w Ubuntu/WSL:
 `\\wsl.localhost\Ubuntu\home\darulec\dev\codex_prjects\pairCoding-publication-20261112\java-puzzlers\01-oddity`.
 Projekt używa JDK 27 w WSL, a Maven kompiluje z `release 11`.
@@ -180,7 +184,8 @@ Właściciel słusznie zgłosił ten niepożądany efekt.
 2. **Run → Edit Configurations → Application → Puzzler**:
    klasa główna `demo.Puzzler`, moduł `strategy-kata`, JDK projektu z WSL.
 3. W **Before launch** usunąć **Build/Make** i ewentualne zadanie Maven `install`.
-4. Dodać **+ → Run Maven Goal**, wskazać `pom.xml` tego ćwiczenia,
+4. Wybrać **Modify options → Before Launch → Add before launch task → Run Maven Goal**,
+   wskazać `pom.xml` tego ćwiczenia,
    w polu polecenia wpisać wyłącznie **`compile`**.
 5. Zatwierdzić i uruchomić Play przy main.
 

@@ -4,6 +4,8 @@
 
 Lokalny trener programowania: edytor Monaco, czat z AI, uruchamianie programu i testów, snapshoty oraz raport końcowy. Interfejs i backend znajdują się w tym repozytorium.
 
+**Java w WSL** · [Jak uruchomić test w IntelliJ i rozpoznać błędy JUnit](#junit-w-intellij-na-wsl)
+
 ## Charakter nauczyciela: AGENTS.md i skille
 
 Edytuj [characters/default/AGENTS.md](characters/default/AGENTS.md) oraz [characters/default/skills](characters/default/skills/). To globalny profil nauczyciela, wspólny dla Javy, Pythona i innych zadań. W [paircoach.config.json](paircoach.config.json) ustaw `"character": "default"` albo `"character": "halloween-theme"`; w tym samym pliku wybierasz model i poziom rozumowania. Przy starcie trenera wybrany pakiet jest kopiowany do prywatnej instancji Codexa jako `AGENTS.md` i `.agents/skills`. Edytuj przed uruchomieniem; po zmianie zrestartuj aplikację, bez przebudowy.
@@ -187,6 +189,9 @@ przejściem. Powrót do lekcji otwiera Twoje pliki. **Dalej** w kursie
 uporządkowanym szuka kolejnej nieodwiedzonej lekcji od wybranej pozycji,
 a po dojściu do końca wraca do wcześniejszych luk. Samo otwarcie lekcji
 nie zalicza zadania.
+
+Jeśli rozwiązujesz tę samą lekcję w IntelliJ, zobacz
+[konfigurację JUnit dla projektu w WSL](#junit-w-intellij-na-wsl).
 
 Autor może umieścić pakiet z `curriculum.json`, `knowledge-index.json`
 i katalogiem `tasks/` w `.pairCoding/learning-pack/` danego projektu.
@@ -406,7 +411,71 @@ Dostępność `gpt-6.1-sol` zależy od konta; konfiguracja i `login status` nie 
 
 ## Równoległa praca w IntelliJ
 
-Problemy z uprawnieniami cache Maven w WSL, czerwonymi importami JUnit lub uruchomieniem main w IDEA 2025.2.6: [sprawdzona instrukcja naprawy](docs/development-20261113.md#10-intellij--maven-w-wsl--sprawdzona-naprawa-14112026).
+### JUnit w IntelliJ na WSL
+
+**Zielony trójkąt nie uruchamia testu?** Odszukaj komunikat w tabeli.
+Na pierwszej lekcji wielowątkowości sprawdziliśmy tę konfigurację w IntelliJ IDEA
+2025.2.6 na Windows z projektem w Ubuntu/WSL (14.12.2026).
+
+| Komunikat w konsoli | Co zrobić |
+|---|---|
+| `Failure of obtaining prefix`, `LocalEelDescriptor to EelPath` lub `default NIO FileSystem` | W konfiguracji JUnit zastąp krok **Build/Make** przez Maven `test-compile` według kroku 3. |
+| `/bin/sh: 0: cannot open /tmp/…/bin/mvn: No such file` | Ustaw **Maven home path** z kroku 2. Ścieżka w `/tmp` jest tymczasowa. |
+| `TestEngine with ID 'junit-jupiter' failed to discover tests` i niżej `ClassNotFoundException: course.ExerciseTest` | Poczekaj na zakończenie synchronizacji i ponów test. Jeśli błąd wróci, sprawdź oba katalogi klas według kroku 4. |
+| `AssertionFailedError: WORKER_IDENTITY` w `ExerciseTest.java:11` | **JUnit uruchomił test.** To oczekiwany błąd w kodzie startowym lekcji 1/100. Przejdź do zadania. |
+
+#### Konfiguracja zielonego trójkąta
+
+1. **Otwórz folder bieżącej lekcji** z własnym `pom.xml` i `src/`. W kursie
+   znajdziesz go pod `sprint-…/tasks/…`, np. `tasks/01-observe-worker-thread`.
+   Folder `.pairCoding/learning-pack` zawiera szablony. W **File → Project Structure
+   → Project** wybierz SDK z Ubuntu/WSL.
+2. **Ustaw Maven z Ubuntu.** W **File → Settings → Build, Execution, Deployment
+   → Build Tools → Maven** w polu **Maven home path** wybierz
+   `\\wsl.localhost\Ubuntu\usr\share\maven`. To katalog instalacji, który w Ubuntu
+   polecenie `mvn -v` pokazuje jako `Maven home: /usr/share/maven`.
+   W **Importing** ustaw **JDK for importer → Use Project JDK**. W **Runner**
+   odznacz **Delegate IDE build/run actions to Maven**. Zatwierdź ustawienia,
+   w oknie **Maven** wybierz **Reload All Maven Projects** i poczekaj na koniec importu.
+3. **Ustaw kompilację przed testem.** W **Run → Edit Configurations… → JUnit**
+   wybierz dokładnie to, co uruchamiasz. Klasa `ExerciseTest` i metoda
+   `ExerciseTest.observesDifferentFinishedThread` mają osobne konfiguracje.
+   W **Before launch** usuń **Build/Make** i ewentualne Maven `install`.
+   W prawym górnym rogu kliknij **Modify options**. Wybierz
+   **Before Launch → Add before launch task → Run Maven Goal**.
+   Wskaż `pom.xml` lekcji, wpisz samo
+   **`test-compile`** i zatwierdź **Apply → OK**.
+   [Zrzut menu IntelliJ 2025.2](https://resources.jetbrains.com/help/img/idea/2025.2/maven_run_config_run_goal.png)
+4. **Uruchom test.** Jeśli po kompilacji IntelliJ wciąż nie znajduje klasy,
+   sprawdź w katalogu lekcji, czy istnieją `target/test-classes/course/ExerciseTest.class`
+   i `target/classes/course/Exercise.class`. Gdy oba istnieją, w poleceniu JUnit
+   po `-classpath` powinny wystąpić oba katalogi — `target/test-classes` i
+   `target/classes`. Sprawdź **Use classpath of module** (w tej lekcji
+   `concurrency-kata`), odśwież pliki przez **Ctrl+Alt+Y** i ponów uruchomienie.
+   W naszym przypadku przy ponownej próbie po zakończeniu importu obie ścieżki
+   pojawiły się w poleceniu i JUnit wykonał test.
+
+**Kolejne testy w tym projekcie.** Powtórz krok 3 w **Run → Edit Configurations…
+→ Edit configuration templates… → JUnit**. Szablon obejmuje nowe konfiguracje.
+Istniejące popraw oddzielnie. Dla **Application** uruchamiającej `main` użyj
+celu **`compile`**. Każda lekcja otwarta jako osobny projekt ma własne ustawienia.
+
+**Szybkie sprawdzenie poza IntelliJ.** W terminalu Ubuntu w folderze lekcji
+z `pom.xml` możesz uruchomić tę samą metodę przez Maven. Samo `test-compile`
+tylko kompiluje kod i testy.
+
+```bash
+mvn -Dtest='ExerciseTest#observesDifferentFinishedThread' test
+```
+
+Przed rozwiązaniem lekcji 1/100 oczekiwany wynik to `Tests run: 1, Failures: 1, Errors: 0`
+oraz `WORKER_IDENTITY`. Maven kończy wtedy pracę z `BUILD FAILURE`, bo test wykrył
+błąd w ćwiczeniu. Konfiguracja uruchamiania działa.
+
+[Ustawianie celu Maven przed startem w IntelliJ](https://www.jetbrains.com/help/idea/2025.2/work-with-maven-goals.html)
+· [Uprawnienia repozytorium Maven, import JUnit i uruchamianie main](docs/development-20261113.md#10-intellij--maven-w-wsl--sprawdzona-naprawa-14112026).
+
+### Wspólne pliki lekcji
 
 Możesz otworzyć ten sam folder zadania w PairCoding i IntelliJ. Źródła zapisane z IDE są normalnymi zmianami zewnętrznymi i trafiają do edytora przez istniejące uzgadnianie wersji; konflikt nie daje AI prawa do nadpisania nowszego kodu. `.idea`, `.git`, `target`, `.gitignore` oraz pliki `.iml`, `.ipr`, `.iws` są pomijane przy obserwowaniu zadania, budowie kontekstu AI, snapshotach i wejściu Run. Nie są usuwane ani przywracane do starszej wersji. Podpowiedzi semantyczne możesz wykorzystywać w IntelliJ; PairCoding pozostaje lekkim edytorem z lokalnymi podpowiedziami.
 
