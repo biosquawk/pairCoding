@@ -1,3 +1,4 @@
+import { observeProvider, type CoachInvocation } from './coach/CoachTelemetry';
 import {localSprintReport,type SprintReportFacts} from './sprint/sprintFacts';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
@@ -81,6 +82,7 @@ export class ReportService {
     dataDir: string; projectId?: string; emit: (type: string, payload: unknown) => void;
     locale?: () => 'pl'|'en';
     generate?: (facts: FrozenFacts, signal: AbortSignal, retry: boolean) => Promise<string>;
+    observe?: (facts: FrozenFacts, retry: boolean) => CoachInvocation | undefined;
   }) {
     mkdirSync(options.dataDir, { recursive: true, mode: 0o700 });
     this.directory = path.join(realpathSync(options.dataDir), 'reports');
@@ -294,18 +296,22 @@ export class ReportService {
   private async generate(entry: Entry, generation: symbol, abort: AbortController, retry: boolean): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
+    let observation: CoachInvocation | undefined;
+    let timedOut = false, delivered = false;
     try {
       const cancelled = new Promise<never>((_, reject) => {
         onAbort = () => reject(new Error('REPORT_INTERRUPTED'));
         abort.signal.addEventListener('abort', onAbort, { once: true });
       });
       const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => { abort.abort(); reject(new Error('REPORT_GENERATION_TIMEOUT')); }, 30000);
+        timer = setTimeout(() => { timedOut = true; abort.abort(); reject(new Error('REPORT_GENERATION_TIMEOUT')); }, 30000);
       });
       // Consent is captured in frozen facts, never re-read from mutable project settings.
       // The injected provider must apply REPORT_SYSTEM_PROMPT and context/secret filtering.
-      const generationWork = this.options.generate && entry.facts.aiConsent === true
-        ? this.options.generate(entry.facts, abort.signal, retry)
+      const generate = this.options.generate;
+      if (generate && entry.facts.aiConsent === true) observation = this.options.observe?.(entry.facts,retry);
+      const generationWork = generate && entry.facts.aiConsent === true
+        ? observeProvider(observation, () => generate.call(this.options, entry.facts, abort.signal, retry))
         : Promise.resolve(this.localReport(entry));
       const markdown = await Promise.race([generationWork, timeout, cancelled]);
       if (this.closed || entry.generation !== generation) return;
@@ -315,7 +321,14 @@ export class ReportService {
       entry.report = { ...entry.report, status: 'READY', generatedAt: new Date().toISOString(), markdown, error: null };
       this.persist(entry);
       this.options.emit('SESSION_REPORT', copy(entry.report));
-    } catch {
+      delivered = true;
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (timedOut || code === 'COACH_CODEX_TIMEOUT') observation?.finish('TIMEOUT', 'REPORT_GENERATION_TIMEOUT');
+      else if (abort.signal.aborted) observation?.finish('ABORTED', 'COACH_TURN_ABORTED');
+      else if (code === 'INVALID_REPORT_OUTPUT' || code === 'COACH_CODEX_INVALID_RESPONSE')
+        observation?.finish('VALIDATION_REJECTED', code);
+      else observation?.finish('PROVIDER_ERROR', 'COACH_PROVIDER_ERROR');
       if (!this.closed && entry.generation === generation) {
         try {
           this.fail(entry, 'REPORT_GENERATION_FAILED',
@@ -328,6 +341,7 @@ export class ReportService {
         }
       }
     } finally {
+      observation?.finish(delivered ? 'DELIVERED' : 'ABORTED', delivered ? undefined : 'COACH_TURN_ABORTED');
       clearTimeout(timer);
       if (onAbort) abort.signal.removeEventListener('abort', onAbort);
       if (entry.generation === generation) { entry.generation = undefined; entry.abort = undefined; }

@@ -49,6 +49,18 @@ export async function acquireCodexHome(signal: AbortSignal) {
     const credentials = await prepareCredentials(directory);
     return {
       directory, authWaitMs, shouldRetryAuth: credentials.shouldRetry,
+      billingMode(): 'subscription' | 'payg_api' | null {
+        try {
+          const value = readRecord(path.join(directory, 'auth.json'), authLimit, true);
+          if (!value) return null;
+          const auth = JSON.parse(value.toString('utf8'));
+          if (auth?.auth_mode === 'chatgpt' || auth?.auth_mode === 'chatgptAuthTokens') return 'subscription';
+          if (auth?.auth_mode === 'apikey' || typeof auth?.OPENAI_API_KEY === 'string' && auth.OPENAI_API_KEY) return 'payg_api';
+          // Older ChatGPT CLI files omit auth_mode.
+          if (auth?.tokens?.access_token) return 'subscription';
+        } catch { /* Missing or unreadable auth metadata cannot determine billing. */ }
+        return null;
+      },
       async close() {
         try { lease.assertCurrent(); credentials.sync(); } finally { lease.close(); }
       },

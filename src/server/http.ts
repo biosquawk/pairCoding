@@ -1,3 +1,5 @@
+import { coachTraceId } from './coach/CoachOtlpOutbox';
+import { CoachTelemetry, coachMetrics, currentCoachInvocation, observedProvider, sessionSummaries } from './coach/CoachTelemetry';
 import { isCoachModelTier } from '../shared/coachModel';
 import {localizeDiagnostic} from '../shared/localizeDiagnostic';
 import { DurableProjectStore } from './DurableProjectStore';
@@ -111,6 +113,7 @@ export function fitReportPayload<T>(value: T, budget = REPORT_AI_BYTES): T {
 export interface ServerOptions {
   learningPackPath?:string;
   rootPath?: string; dataDir?: string; token?: string; port?: number;
+  observabilityDirectory?: string;
   /** Programmatic options, not HTTP/config/env discovery surfaces. Production composition is index. */
   runtimeArguments?: readonly string[]; runtimeEnvironment?: RuntimeEnvironment;
   runtimeTransport?: Pick<DockerTransport, 'run'>;
@@ -172,6 +175,12 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   const port = options.port ?? 8080;
   if(!Number.isInteger(port) || port<0 || port>65535) fail(400,'INVALID_PORT','Use a valid loopback port.');
   if ([8765,8766,8767,8768].includes(port)) fail(400,'PORT_FORBIDDEN','Port zastrzeżony.');
+  const observationRoot = options.observabilityDirectory ?? process.env.PAIRCOACH_OBSERVABILITY_DIR ??
+    (options.dataDir ? path.join(options.dataDir,'coach-observability') :
+      port === 0 ? undefined : path.join(homedir(),'.local','state','paircoach','observability-'+port));
+  const telemetry = observationRoot ? new CoachTelemetry(path.resolve(observationRoot),{
+    secrets:sensitiveValues, endpoint:process.env.PAIRCOACH_OTLP_ENDPOINT, pricing:process.env.PAIRCOACH_LLM_PRICING,
+  }) : undefined;
   // Construct/recover the real canonical V2 core before listen, never a mock/temp project.
   // A configured Docker transport is a separate composition step; absence cannot run a host task.
   const startupOptions = { argv: [...(options.runtimeArguments ?? [])],
@@ -614,6 +623,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
           ? sprintContext(pack, active, boundContext.workspace.workspaceVersion) : undefined;
         return { durableProject, sprint };
       } : undefined,
+      telemetry:telemetry ? {service:telemetry, projectId:desk?.view().id ?? boundContext.workspace.projectId,
+        exerciseId:boundContext.workspace.rootPath} : undefined,
       sensitiveValues, editorRequestDebounceMs: 1200,
     });
   }
@@ -708,7 +719,11 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         // Reports are independent from Run availability; NEVER instantiate the legacy host Runner.
         boundReports=new ReportService({dataDir:desk ? desk.desk : boundWorkspace.dataDir,projectId:boundWorkspace.projectId,emit:(type,payload)=>{
           if(!persistingFinish)publish(type,payload);
-        },generate:reportGenerator(modelBudget),locale:()=>locale});
+        },generate:reportGenerator(modelBudget),locale:()=>locale,
+          observe:(frozen,retry) => telemetry?.begin({sessionId:frozen.session.sessionId,
+            projectId:desk?.view().id ?? boundWorkspace.projectId, exerciseId:boundWorkspace.rootPath,
+            provider:reportProvider(), modelTier:frozen.session.coachModelTier,
+            reason:retry ? 'REPORT_RETRY' : 'REPORT',intent:'REPORT'})});
       }
       boundCoach = createBoundCoach(boundContext, desk, modelBudget, restoredMeasurement);
       on(boundWorkspace,'external',(payload:unknown)=>{
@@ -749,10 +764,15 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         ({workspace,session,gate}=value.core);
         binding=await prepareBinding(value.core,value);binding.activate();
       }
+      telemetry?.recover();
       return {error:null};
     } catch(error) { value.close();return {error}; }
   }, error => ({error}));
   async function ready() { const result=await initialized; if(result.error) throw result.error; }
+  function reportProvider() {
+    if (options.reportGenerate || options.coachProvider || options.coachFactory) return observedProvider(options.coachProvider?.mode);
+    return observedProvider(selectedCoachProvider().toUpperCase());
+  }
   function reportGenerator(modelBudget: ModelBudget):((facts:FrozenFacts,signal:AbortSignal,retry:boolean)=>Promise<string>)|undefined {
     const configured=options.reportGenerate;
     const injected = options.coachProvider?.generateReport?.bind(options.coachProvider);
@@ -804,13 +824,20 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       signal.throwIfAborted();
       const ai=new GoogleGenAI({apiKey:apiKey!});
       const model=process.env.GEMINI_MODEL||'gemini-2.5-flash';
+      const systemInstruction = REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale);
+      const contents = JSON.stringify(projected);
+      const observation = currentCoachInvocation();
+      observation?.provider({model,billingMode:'payg_api'});
+      observation?.request(contents,systemInstruction);
+      const started = performance.now();
       const recordUsage = modelBudget.start({ provider:'GEMINI', model, reason }, measurementId);
       recordUsage.markStarted();
-      const response = await ai.models.generateContent({model,contents:JSON.stringify(projected),
-        config:{systemInstruction:REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale),abortSignal:signal}}).catch(error => {
+      const response = await ai.models.generateContent({model,contents,
+        config:{systemInstruction,abortSignal:signal}}).catch(error => {
         recordUsage.abort();
         throw error;
-      });
+      }).finally(() => observation?.provider({providerMs:performance.now()-started}));
+      observation?.provider({observedModel:response.modelVersion,requestId:response.responseId});
       recordUsage.complete(geminiTokenUsage(response.usageMetadata));
       signal.throwIfAborted();
       if(!response.text) throw new Error('REPORT_EMPTY_RESPONSE');
@@ -1460,6 +1487,34 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     await handleMutation(req, res, url, context);
   }
 
+  function readObservability(req: IncomingMessage, res: ServerResponse, url: URL) {
+    authorize(req);
+    if (req.method !== 'GET') return fail(405,'METHOD_NOT_ALLOWED','Only GET is supported.');
+    const rows = telemetry?.calls() ?? [];
+    const health = telemetry?.health() ?? {storageError:false,dropped:0,exportEnabled:false,exportError:false,exportQueued:0,export:null};
+    if (url.pathname === '/metrics') {
+      res.writeHead(200,{'Content-Type':'text/plain; version=0.0.4; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+      res.end(coachMetrics(rows,health));
+      return;
+    }
+    const session = url.searchParams.get('session');
+    const before = url.searchParams.get('before');
+    const limit = url.searchParams.get('limit') ?? '100';
+    if (!/^(?:[1-9][0-9]?|100|1[0-9]{2}|200)$/.test(limit) ||
+        before !== null && (!/^[1-9][0-9]*$/.test(before) || !Number.isSafeInteger(Number(before))))
+      return fail(400,'VALIDATION_ERROR','Invalid page parameters.');
+    if (url.pathname === '/api/observability/sessions') {
+      const sessions = sessionSummaries(rows);
+      return respond(res,200,{schemaVersion:1,sessions:sessions.slice(0,Number(limit)),total:sessions.length,health});
+    }
+    if (url.pathname === '/api/observability/calls') {
+      if (!session || !/^[0-9a-f]{12}$/.test(session)) return fail(400,'INVALID_ID','Expected a session hash.');
+      const matching = rows.filter(row => row.sessionHash12 === session && (!before || row.ordinal < Number(before))).reverse();
+      const calls = matching.slice(0,Number(limit)).map(call=>({...call,traceId:coachTraceId(call)}));
+      return respond(res,200,{schemaVersion:1,calls,nextBefore:matching.length>calls.length ? calls.at(-1)?.ordinal : null,health});
+    }
+    return fail(404,'NOT_FOUND','Unknown observability resource.');
+  }
   async function handleHttp(req:IncomingMessage,res:ServerResponse) {
     const context = { requestId: null };
     try {
@@ -1474,6 +1529,9 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if(url.pathname==='/dev/bootstrap' && req.method==='GET') {
         if (!devBootstrap) fail(404,'NOT_FOUND','Bootstrap developerski jest wyłączony.');
         respond(res,200,{token}); return;
+      }
+      if(url.pathname==='/metrics' || url.pathname.startsWith('/api/observability/')) {
+        readObservability(req,res,url);return;
       }
       if (!url.pathname.startsWith('/api/')) { serveStatic(url,res,req.method);return; }
       await handleApi(req, res, url, context);
@@ -1856,6 +1914,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         await execution?.runner.stopAll();await stopRuntimeForTransition(false);
       } finally {
         try {if(binding)await binding.dispose();else if(!result.error)startup.close();} finally {
+          await telemetry?.close();
           durable?.close();for(const [ws,p] of peers){p.authenticated=false;ws.terminate();}wss.close();
           if(server.listening)await new Promise<void>((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
         }

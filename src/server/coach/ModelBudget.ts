@@ -1,3 +1,4 @@
+import { currentCoachInvocation } from './CoachTelemetry';
 import { randomUUID } from 'node:crypto';
 import type { TokenUsageCall, TokenUsageReason } from '../../shared/token-usage';
 
@@ -46,12 +47,17 @@ export class ModelBudget {
 
   start(details?: Pick<TokenUsageCall, 'provider' | 'model' | 'reason'>, measurementId?: string) {
     const measurement = measurementId ?? this.currentMeasurement?.();
+    const telemetry = currentCoachInvocation();
+    if (details) telemetry?.provider({model: details.model});
     let dispatched = false;
     let settled = false;
     const callId = randomUUID();
     let startedAt: string;
     const publish = (status: TokenUsageCall['status'], counts: TokenUsageCall['counts'] = null) => {
-      if (details) this.onCall?.({ ...details, model: details.model.slice(0, 128), callId, startedAt, status, counts }, measurement);
+      if (!details) return;
+      const call = { ...details, model: details.model.slice(0, 128), callId, startedAt, status, counts };
+      telemetry?.usage(call);
+      this.onCall?.(call, measurement);
     };
     const markStarted = () => {
       if (settled || dispatched) return;
