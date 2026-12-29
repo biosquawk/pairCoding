@@ -102,7 +102,7 @@ for (const id of [5,6,7]) {
   const query=dashboard.panels.find((panel:any)=>panel.id===id).targets[0].query;
   assert.equal((await json(tempoUrl('/api/search',queryFor(query)))).traces.length,4);
 }
-const expected=[165/405,0.8,235/3];
+const expected=[165/405,0.8,235/2];
 async function assertMetric(query: string, value: number) {
   const match = (result: {series?: Array<{value?: number}>}) => {
     if (!result.series?.length) return value === 0;
@@ -123,3 +123,41 @@ for (const [i,value] of [0.00011,telemetry.calls().filter((row:CoachCall)=>row.s
   await assertMetric(cost.targets[i].query,value);
 }
 console.log('PASS HTTP: Grafana dashboard and datasources; Prometheus OTLP; Tempo trace search, lookup, variables and all panel queries');
+
+if (process.env.PAIRCOACH_OBS_SMOKE_BROWSER === '1') {
+  const { chromium, expect } = await import('@playwright/test');
+  const browser = await chromium.launch({ executablePath: process.env.PAIRCOACH_BROWSER });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1680, height: 1280 } });
+    const origin = ports.grafana;
+    await context.route('**/*', route =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const page = await context.newPage();
+    await page.goto(origin + '/d/paircoach-dashboard?from=now-10m&to=now&var-session=' + session);
+    for (const [title, legend] of [
+      ['Tokeny tura po turze', 'Świeże wejście'],
+      ['Struktura wejścia', 'Instrukcje'],
+      ['Czasy i przebiegi', 'Cała tura'],
+    ]) {
+      const panel = page.getByRole('region', { name: title, exact: true });
+      await expect(panel.getByText(legend, { exact: true })).toBeVisible({ timeout: 15_000 });
+      const plot = panel.locator('.uplot canvas').first();
+      await expect(plot).toBeVisible();
+      // The three charts draw sample points even for turns that share a timestamp.
+      await expect.poll(() => plot.evaluate((canvas: HTMLCanvasElement) => {
+        const ctx = canvas.getContext('2d');
+        if (!ctx || !canvas.width || !canvas.height) return false;
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i + 3] && Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) -
+              Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) > 50) return true;
+        }
+        return false;
+      })).toBe(true);
+      await expect(panel.getByText(/no time field|missing (?:a )?time field/i)).toHaveCount(0);
+      console.log('PASS Chromium time series: ' + title);
+    }
+    await expect(page.getByText('Z pomiarem', { exact: true })).toBeVisible();
+    await expect(page.getByText('Bez pomiaru', { exact: true })).toBeVisible();
+  } finally { await browser.close(); }
+}

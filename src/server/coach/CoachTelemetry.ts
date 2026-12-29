@@ -326,8 +326,8 @@ export class CoachTelemetry {
 const wasted = new Set(['ABORTED','VALIDATION_REJECTED','PROVIDER_ERROR','TIMEOUT']);
 const isWasted = (row: CoachCall) => wasted.has(row.outcome ?? '') || row.supersededByEditMs !== null ||
   row.outcome === 'SILENT' && row.errorCode === 'COACH_EMPTY_RESPONSE';
-const isEffectiveAction = (row: CoachCall) => row.outcome==='APPLIED' ||
-  row.outcome==='DELIVERED' && row.decisionKind!=='HISTORY_READ';
+const isEffectiveAction = (row: CoachCall) => row.supersededByEditMs === null &&
+  (row.outcome === 'APPLIED' || (row.outcome === 'DELIVERED' && row.decisionKind !== 'HISTORY_READ'));
 
 function knownSum(rows: CoachCall[], get: (row:CoachCall)=>number|null): number | null {
   let total: number | null = null;

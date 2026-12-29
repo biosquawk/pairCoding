@@ -63,7 +63,7 @@ test('hashes and byte counts describe the exact input and priced warm turns', as
     assert.equal(hint.tokens.freshPlusOutput,45);
     assert.equal(sessionSummaries(service.calls())[0].wastedTokenRatio,1);
     const summary=sessionSummaries(service.calls())[0];
-    assert.equal(summary.freshTokensPerAppliedAction,22.5);
+    assert.equal(summary.freshTokensPerAppliedAction,45);
     assert.equal(summary.unknownFresh,2);
   } finally { await service.close(); }
 }));
@@ -88,7 +88,7 @@ test('restart reconciles orphan and respects both JSONL byte caps', async () => 
   } finally { await service.close(); }
 }));
 
-test('OTLP outbox is bounded and replays after restart to a loopback collector', async () => tmp(async dir=>{
+test('HTTP 500 keeps the outbox bounded and replays traces after restart', async () => tmp(async dir=>{
   const state=path.join(dir,'state');
   const sent:any[]=[];
   let accepting=false;
@@ -97,7 +97,7 @@ test('OTLP outbox is bounded and replays after restart to a loopback collector',
     for await(const part of req) chunks.push(part);
     const traces = req.url==='/v1/traces';
     if (traces) sent.push(JSON.parse(Buffer.concat(chunks).toString()));
-    res.writeHead(accepting?200:503,{'Content-Type':'application/json'});
+    res.writeHead(accepting?200:500,{'Content-Type':'application/json'});
     res.end(accepting && traces?'{"partialSuccess":{"rejectedSpans":"1"}}':'{}');
   });
   server.listen(0,'127.0.0.1');
@@ -109,7 +109,8 @@ test('OTLP outbox is bounded and replays after restart to a loopback collector',
     const options={endpoint:'http://127.0.0.1:'+addr.port,outboxBytes:2900};
     service=new CoachTelemetry(state,options);
     for(let i=0;i<14;i++) complete(service,{reason:'CHAT',intent:'CHAT'});
-    await waitFor(()=>sent.length>0);
+    await waitFor(()=>service!.health().export!.retry>0);
+    assert.equal(service.health().export!.rejected,0);
     assert.ok((await fs.stat(path.join(state,'outbox.json'))).size<=2900);
     assert.ok(service.health().export!.dropped>0);
     const expected=service.health().exportQueued;

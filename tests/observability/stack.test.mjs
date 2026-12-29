@@ -51,6 +51,7 @@ test('stack pins images and limits log and telemetry retention', () => {
   ]) assert.ok(compose.includes(setting), setting);
   assert.equal([...compose.matchAll(/nocopy: true/g)].length, 3);
   assert.match(read('tempo.yaml'), /block_retention: 168h/);
+  assert.match(read('tempo.yaml'), /rate_limit_bytes: 1048576\s+burst_size_bytes: 4194304/);
   assert.match(read('tempo.yaml'), /reporting_enabled: false/);
   assert.match(read('collector.yaml'), /prometheus:9090\/api\/v1\/otlp/);
   assert.match(read('collector.yaml'), /tempo:4318/);
@@ -86,6 +87,11 @@ test('dashboard uses provisioned sources and every query honors the three filter
   assert.ok(budget.fieldConfig.overrides[3].properties.some(property => property.id === 'thresholds'));
   const table = dashboard.panels[7];
   assert.ok(table.transformations[0].options.include.names.includes('traceIdHidden'));
+  const conversions = table.transformations.find(transform => transform.id === 'convertFieldType').options.conversions;
+  assert.ok(conversions.some(field => field.targetField === 'paircoach.ordinal' && field.destinationType === 'number'));
+  assert.deepEqual(budget.fieldConfig.overrides.slice(2, 4).map(override => override.matcher), [
+    { id: 'byFrameRefID', options: 'C' }, { id: 'byFrameRefID', options: 'D' }
+  ]);
   assert.ok(table.fieldConfig.overrides.some(override =>
     override.properties.some(property => property.id === 'custom.cellOptions' && property.value.type === 'data-links')
   ));
@@ -94,5 +100,19 @@ test('dashboard uses provisioned sources and every query honors the three filter
   }
   for (const content of [JSON.stringify(dashboard), compose, provisioning, read('collector.yaml')]) {
     assert.doesNotMatch(content, /\/home\/[^/\s]+|\/mnt\/[cd]\/|OPENAI_API_KEY|GEMINI_API_KEY|Bearer\s|sk-[A-Za-z0-9_-]{10,}/);
+  }
+});
+
+test('panels that query spans or sort by start time preserve the Tempo time field', () => {
+  for (const panel of dashboard.panels) {
+    const transforms = panel.transformations ?? [];
+    const sortsByStartTime = transforms.some(transform => transform.id === 'sortBy' &&
+      transform.options.sort.some(sort => sort.field === 'Start time'));
+    if (!sortsByStartTime && !panel.targets.some(target => target.tableType === 'spans')) continue;
+
+    const filter = transforms.find(transform => transform.id === 'filterFieldsByName');
+    const order = transforms.find(transform => transform.id === 'organize');
+    assert.ok(filter?.options.include.names.includes('Start time'), panel.title);
+    assert.equal(order?.options.indexByName['Start time'], 0, panel.title);
   }
 });

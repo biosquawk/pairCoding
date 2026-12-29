@@ -406,6 +406,68 @@
           },
           {
             "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Z pomiarem"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Bez pomiaru"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
               "id": "byRegexp",
               "options": "/^count_over_time$/"
             },
@@ -538,6 +600,7 @@
             "include": {
               "names": [
                 "time",
+                "Start time",
                 "paircoach.tokens.freshInput",
                 "paircoach.tokens.cachedInput",
                 "paircoach.tokens.output",
@@ -584,6 +647,7 @@
           "id": "organize",
           "options": {
             "indexByName": {
+              "Start time": 0,
               "time": 0,
               "paircoach.tokens.freshInput": 1,
               "paircoach.tokens.cachedInput": 2,
@@ -667,6 +731,7 @@
             "include": {
               "names": [
                 "time",
+                "Start time",
                 "paircoach.payloadBytes.instructions",
                 "paircoach.payloadBytes.schema",
                 "paircoach.payloadBytes.documents",
@@ -733,6 +798,7 @@
           "id": "organize",
           "options": {
             "indexByName": {
+              "Start time": 0,
               "time": 0,
               "paircoach.payloadBytes.instructions": 1,
               "paircoach.payloadBytes.schema": 2,
@@ -845,6 +911,7 @@
             "include": {
               "names": [
                 "time",
+                "Start time",
                 "paircoach.timings.authWaitMs",
                 "paircoach.timings.providerMs",
                 "paircoach.timings.totalTurnMs",
@@ -891,6 +958,7 @@
           "id": "organize",
           "options": {
             "indexByName": {
+              "Start time": 0,
               "time": 0,
               "paircoach.timings.authWaitMs": 1,
               "paircoach.timings.providerMs": 2,
@@ -1008,6 +1076,45 @@
                 "Span ID"
               ]
             }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "targetField": "paircoach.ordinal",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.tokens.freshInput",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.tokens.cachedInput",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.tokens.output",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.timings.totalTurnMs",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.supersededByEditMs",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.estimatedCostUsd",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.estimatedCredits",
+                "destinationType": "number"
+              }
+            ]
           }
         },
         {

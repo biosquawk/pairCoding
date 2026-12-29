@@ -46,8 +46,8 @@ overrides:
       metrics_spanonly_fetch: false
       left_pad_trace_ids: true
     ingestion:
-      rate_limit_bytes: 1024
-      burst_size_bytes: 262144
+      rate_limit_bytes: 1048576
+      burst_size_bytes: 4194304
     global:
       max_bytes_per_trace: 32768
 

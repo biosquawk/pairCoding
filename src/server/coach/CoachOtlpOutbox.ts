@@ -81,7 +81,8 @@ type Receipt = 'accepted' | 'partial' | 'retry' | 'rejected';
 async function acknowledgement(response: Response, signal: Signal): Promise<Receipt> {
   if (response.status !== 200) {
     await response.body?.cancel();
-    return [429, 502, 503, 504].includes(response.status) ? 'retry' : 'rejected';
+    const status = response.status;
+    return status === 429 || (status >= 500 && status <= 599) ? 'retry' : 'rejected';
   }
   if (!response.body) return 'accepted';
   const reader = response.body.getReader();
