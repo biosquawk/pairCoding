@@ -1,0 +1,1090 @@
+{
+  "uid": "paircoach-dashboard",
+  "title": "PairCoach · Budżet trenera",
+  "tags": [
+    "paircoach",
+    "llm"
+  ],
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "browser",
+  "editable": false,
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "links": [
+    {
+      "title": "Metryki eksportera",
+      "type": "link",
+      "url": "/explore?left=[\"now-1h\",\"now\",\"paircoach-prometheus\",{\"expr\":\"paircoach_coach_outbox_queued\"}]"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "session",
+        "label": "Sesja",
+        "type": "query",
+        "datasource": {
+          "type": "tempo",
+          "uid": "paircoach-tempo"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "multi": false,
+        "query": {
+          "type": 1,
+          "label": "span.paircoach.sessionHash12",
+          "refId": "TempoDatasourceVariableQueryEditor-VariableQuery"
+        }
+      },
+      {
+        "name": "provider",
+        "label": "Dostawca",
+        "type": "query",
+        "datasource": {
+          "type": "tempo",
+          "uid": "paircoach-tempo"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "multi": false,
+        "query": {
+          "type": 1,
+          "label": "span.paircoach.provider",
+          "refId": "TempoDatasourceVariableQueryEditor-VariableQuery"
+        }
+      },
+      {
+        "name": "exercise",
+        "label": "Ćwiczenie",
+        "type": "query",
+        "datasource": {
+          "type": "tempo",
+          "uid": "paircoach-tempo"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "multi": false,
+        "query": {
+          "type": 1,
+          "label": "span.paircoach.exerciseId",
+          "refId": "TempoDatasourceVariableQueryEditor-VariableQuery"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Zmarnowane tokeny",
+      "description": "Udział zmierzonych tokenów tur przerwanych, odrzuconych, błędnych, jawnie pustych albo podpowiedzi nadpisanych przez edycję.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 6
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "paircoach-tempo"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "({ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" && span.paircoach.tokens.total > 0 } | sum_over_time(span.paircoach.budget.wastedTokens)) / ({ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" && span.paircoach.tokens.total > 0 } | sum_over_time(span.paircoach.tokens.total) > 0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "noValue": "Brak danych",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.05
+              },
+              {
+                "color": "red",
+                "value": 0.150000001
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "title": "Warm Cache Hit",
+      "description": "Trafienia cache w kolejnych turach tego samego wątku lub dostawcy i modelu. Tylko pary ze znanym pomiarem.",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 6
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "paircoach-tempo"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "({ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" && span.paircoach.budget.warmInput > 0 } | sum_over_time(span.paircoach.budget.warmCachedInput)) / ({ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" && span.paircoach.budget.warmInput > 0 } | sum_over_time(span.paircoach.budget.warmInput) > 0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "noValue": "Brak danych",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.4
+              },
+              {
+                "color": "green",
+                "value": 0.700000001
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Fresh + Output / Action",
+      "description": "Suma świeżego wejścia i wyjścia podzielona przez skuteczne akcje. Pośredni HISTORY_READ nie zwiększa liczby akcji.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 6
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "paircoach-tempo"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "({ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" && span.paircoach.tokens.freshPlusOutput >= 0 } | sum_over_time(span.paircoach.tokens.freshPlusOutput)) / ({ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" && span.paircoach.budget.effectiveAction > 0 } | sum_over_time(span.paircoach.budget.effectiveAction) > 0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "noValue": "Brak danych",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 4000
+              },
+              {
+                "color": "red",
+                "value": 9000.000001
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "title": "Koszt i wywołania",
+      "description": "Koszt USD i kredyty subskrypcyjne są osobnymi jednostkami. Liczniki dotyczą wybranych filtrów i okresu.",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 6
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "paircoach-tempo"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "({ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" && span.paircoach.budget.costUsdNano >= 0 } | sum_over_time(span.paircoach.budget.costUsdNano) by (span.paircoach.billingMode)) / 1000000000"
+        },
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "B",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "({ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" && span.paircoach.budget.creditsNano >= 0 } | sum_over_time(span.paircoach.budget.creditsNano) by (span.paircoach.billingMode)) / 1000000000"
+        },
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "C",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "{ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" && span.paircoach.budget.measuredCall = 1 } | count_over_time()"
+        },
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "D",
+          "queryType": "traceql",
+          "metricsQueryType": "instant",
+          "query": "{ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" } | sum_over_time(span.paircoach.budget.unmeasuredCall)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Brak danych"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/payg_api/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Koszt PAYG"
+              },
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/subscription/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Kredyty Codex"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 4
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^count_over_time$/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Z pomiarem"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^sum_over_time$/"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Bez pomiaru"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "title": "Tokeny tura po turze",
+      "description": "Jeden punkt na turę. Reasoning mieści się w wyjściu. Brak pomiaru pozostaje pusty.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 8,
+        "h": 10
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "paircoach-tempo"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "tableType": "spans",
+          "limit": 500,
+          "spss": 1,
+          "query": "{ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" } | select(span.paircoach.tokens.freshInput, span.paircoach.tokens.cachedInput, span.paircoach.tokens.output, span.paircoach.tokens.reasoning) with(most_recent=true)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "showPoints": "always",
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "paircoach.tokens.freshInput",
+                "paircoach.tokens.cachedInput",
+                "paircoach.tokens.output",
+                "paircoach.tokens.reasoning"
+              ]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "targetField": "paircoach.tokens.freshInput",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.tokens.cachedInput",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.tokens.output",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.tokens.reasoning",
+                "destinationType": "number"
+              }
+            ]
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Start time",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "time": 0,
+              "paircoach.tokens.freshInput": 1,
+              "paircoach.tokens.cachedInput": 2,
+              "paircoach.tokens.output": 3,
+              "paircoach.tokens.reasoning": 4
+            },
+            "renameByName": {
+              "paircoach.tokens.freshInput": "Świeże wejście",
+              "paircoach.tokens.cachedInput": "Wejście z cache",
+              "paircoach.tokens.output": "Wyjście",
+              "paircoach.tokens.reasoning": "Reasoning"
+            }
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "title": "Struktura wejścia",
+      "description": "Rozmiary sekcji przesłanych przez PairCoach. Narzut CLI i historia wznawiana przez CLI nie wchodzą do tego pomiaru.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 8,
+        "y": 6,
+        "w": 8,
+        "h": 10
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "paircoach-tempo"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "tableType": "spans",
+          "limit": 500,
+          "spss": 1,
+          "query": "{ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" } | select(span.paircoach.payloadBytes.instructions, span.paircoach.payloadBytes.schema, span.paircoach.payloadBytes.documents, span.paircoach.payloadBytes.activeFileLines, span.paircoach.payloadBytes.diffs, span.paircoach.payloadBytes.memoryAndSprint, span.paircoach.payloadBytes.runFacts, span.paircoach.payloadBytes.chatAndRequest) with(most_recent=true)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "showPoints": "never",
+            "fillOpacity": 60,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "paircoach.payloadBytes.instructions",
+                "paircoach.payloadBytes.schema",
+                "paircoach.payloadBytes.documents",
+                "paircoach.payloadBytes.activeFileLines",
+                "paircoach.payloadBytes.diffs",
+                "paircoach.payloadBytes.memoryAndSprint",
+                "paircoach.payloadBytes.runFacts",
+                "paircoach.payloadBytes.chatAndRequest"
+              ]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "targetField": "paircoach.payloadBytes.instructions",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.payloadBytes.schema",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.payloadBytes.documents",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.payloadBytes.activeFileLines",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.payloadBytes.diffs",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.payloadBytes.memoryAndSprint",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.payloadBytes.runFacts",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.payloadBytes.chatAndRequest",
+                "destinationType": "number"
+              }
+            ]
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Start time",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "time": 0,
+              "paircoach.payloadBytes.instructions": 1,
+              "paircoach.payloadBytes.schema": 2,
+              "paircoach.payloadBytes.documents": 3,
+              "paircoach.payloadBytes.activeFileLines": 4,
+              "paircoach.payloadBytes.diffs": 5,
+              "paircoach.payloadBytes.memoryAndSprint": 6,
+              "paircoach.payloadBytes.runFacts": 7,
+              "paircoach.payloadBytes.chatAndRequest": 8
+            },
+            "renameByName": {
+              "paircoach.payloadBytes.instructions": "Instrukcje",
+              "paircoach.payloadBytes.schema": "Schemat",
+              "paircoach.payloadBytes.documents": "Dokumenty",
+              "paircoach.payloadBytes.activeFileLines": "Aktywne linie",
+              "paircoach.payloadBytes.diffs": "Różnice",
+              "paircoach.payloadBytes.memoryAndSprint": "Pamięć i sprint",
+              "paircoach.payloadBytes.runFacts": "Wyniki uruchomień",
+              "paircoach.payloadBytes.chatAndRequest": "Czat i żądanie"
+            }
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "title": "Czasy i przebiegi",
+      "description": "Trzy czasy w milisekundach, potwierdzenia turn.completed na prawej osi.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 16,
+        "y": 6,
+        "w": 8,
+        "h": 10
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "paircoach-tempo"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "tableType": "spans",
+          "limit": 500,
+          "spss": 1,
+          "query": "{ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" } | select(span.paircoach.timings.authWaitMs, span.paircoach.timings.providerMs, span.paircoach.timings.totalTurnMs, span.paircoach.providerReceipts) with(most_recent=true)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "showPoints": "always",
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Potwierdzenia"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "paircoach.timings.authWaitMs",
+                "paircoach.timings.providerMs",
+                "paircoach.timings.totalTurnMs",
+                "paircoach.providerReceipts"
+              ]
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "targetField": "paircoach.timings.authWaitMs",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.timings.providerMs",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.timings.totalTurnMs",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "paircoach.providerReceipts",
+                "destinationType": "number"
+              }
+            ]
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Start time",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "time": 0,
+              "paircoach.timings.authWaitMs": 1,
+              "paircoach.timings.providerMs": 2,
+              "paircoach.timings.totalTurnMs": 3,
+              "paircoach.providerReceipts": 4
+            },
+            "renameByName": {
+              "paircoach.timings.authWaitMs": "Logowanie",
+              "paircoach.timings.providerMs": "Dostawca",
+              "paircoach.timings.totalTurnMs": "Cała tura",
+              "paircoach.providerReceipts": "Potwierdzenia"
+            }
+          }
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "Oś czasu wywołań",
+      "description": "Kliknij ID spanu, aby otworzyć ślad w Tempo. Do 500 ostatnich tur w wybranym zakresie. Zawęź zakres czasu, by wyświetlić wcześniejsze tury.",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 16
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "paircoach-tempo"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "paircoach-tempo"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "tableType": "spans",
+          "limit": 500,
+          "spss": 1,
+          "query": "{ resource.service.name = \"paircoach\" && span.paircoach.sessionHash12 =~ \"${session:regex}\" && span.paircoach.provider =~ \"${provider:regex}\" && span.paircoach.exerciseId =~ \"${exercise:regex}\" } | select(span.paircoach.ordinal, span.paircoach.provider, span.paircoach.requestedModel, span.paircoach.observedModel, span.paircoach.reason, span.paircoach.intent, span.paircoach.decisionKind, span.paircoach.outcome, span.paircoach.errorCode, span.paircoach.turnMode, span.paircoach.threadResetReason, span.paircoach.instructionHash12, span.paircoach.schemaHash12, span.paircoach.tokens.freshInput, span.paircoach.tokens.cachedInput, span.paircoach.tokens.output, span.paircoach.measurementStatus, span.paircoach.estimatedCostUsd, span.paircoach.estimatedCredits, span.paircoach.timings.totalTurnMs, span.paircoach.supersededByEditMs, span.paircoach.sessionHash12, span.paircoach.exerciseId) with(most_recent=true)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          },
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Ślad"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "data-links"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "paircoach.ordinal",
+                "paircoach.provider",
+                "paircoach.requestedModel",
+                "paircoach.observedModel",
+                "paircoach.reason",
+                "paircoach.intent",
+                "paircoach.decisionKind",
+                "paircoach.outcome",
+                "paircoach.errorCode",
+                "paircoach.turnMode",
+                "paircoach.threadResetReason",
+                "paircoach.instructionHash12",
+                "paircoach.schemaHash12",
+                "paircoach.tokens.freshInput",
+                "paircoach.tokens.cachedInput",
+                "paircoach.tokens.output",
+                "paircoach.measurementStatus",
+                "paircoach.estimatedCostUsd",
+                "paircoach.estimatedCredits",
+                "paircoach.timings.totalTurnMs",
+                "paircoach.supersededByEditMs",
+                "paircoach.sessionHash12",
+                "paircoach.exerciseId",
+                "spanID",
+                "traceIdHidden",
+                "Start time",
+                "Span ID"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "time": 0,
+              "paircoach.ordinal": 1,
+              "spanID": 2,
+              "paircoach.provider": 3,
+              "paircoach.requestedModel": 4,
+              "paircoach.observedModel": 5,
+              "paircoach.reason": 6,
+              "paircoach.intent": 7,
+              "paircoach.decisionKind": 8,
+              "paircoach.outcome": 9,
+              "paircoach.errorCode": 10,
+              "paircoach.turnMode": 11,
+              "paircoach.threadResetReason": 12,
+              "paircoach.instructionHash12": 13,
+              "paircoach.schemaHash12": 14,
+              "paircoach.tokens.freshInput": 15,
+              "paircoach.tokens.cachedInput": 16,
+              "paircoach.tokens.output": 17,
+              "paircoach.measurementStatus": 18,
+              "paircoach.estimatedCostUsd": 19,
+              "paircoach.estimatedCredits": 20,
+              "paircoach.timings.totalTurnMs": 21,
+              "paircoach.supersededByEditMs": 22,
+              "paircoach.sessionHash12": 23,
+              "paircoach.exerciseId": 24,
+              "traceIdHidden": 25,
+              "Start time": 0,
+              "Span ID": 2
+            },
+            "renameByName": {
+              "paircoach.ordinal": "Tura",
+              "paircoach.provider": "Dostawca",
+              "paircoach.requestedModel": "Model zamówiony",
+              "paircoach.observedModel": "Model zwrócony",
+              "paircoach.reason": "Powód",
+              "paircoach.intent": "Intencja",
+              "paircoach.decisionKind": "Decyzja",
+              "paircoach.outcome": "Wynik",
+              "paircoach.errorCode": "Kod błędu",
+              "paircoach.turnMode": "Tryb",
+              "paircoach.threadResetReason": "Powód resetu",
+              "paircoach.instructionHash12": "Skrót instrukcji",
+              "paircoach.schemaHash12": "Skrót schematu",
+              "paircoach.tokens.freshInput": "Świeże wejście",
+              "paircoach.tokens.cachedInput": "Cache",
+              "paircoach.tokens.output": "Wyjście",
+              "paircoach.measurementStatus": "Pomiar",
+              "paircoach.estimatedCostUsd": "Koszt USD",
+              "paircoach.estimatedCredits": "Kredyty",
+              "paircoach.timings.totalTurnMs": "Czas ms",
+              "paircoach.supersededByEditMs": "Nadpisanie ms",
+              "paircoach.sessionHash12": "Sesja",
+              "paircoach.exerciseId": "Ćwiczenie",
+              "spanID": "Ślad",
+              "time": "Czas startu",
+              "Start time": "Czas startu",
+              "Span ID": "Ślad"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "enablePagination": true,
+        "sortBy": [
+          {
+            "displayName": "Start time",
+            "desc": true
+          }
+        ]
+      }
+    }
+  ]
+}

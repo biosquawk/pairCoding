@@ -197,7 +197,8 @@ export class CoachTelemetry {
     this.ordinal = Math.max(0, ...rows.map(event => event.call.ordinal));
 
     const endpoint = this.endpoint, store = this.store;
-    if (endpoint) this.export(() => { this.outbox = new CoachOtlpOutbox(store,endpoint,()=>coachGauges(this.calls(),this.health()),this.options.outboxBytes); });
+    if (endpoint) this.export(() => { this.outbox = new CoachOtlpOutbox(store,endpoint,
+      ()=>coachGauges(this.calls(),this.health()), batch=>spanBudget(this.calls(),batch), this.options.outboxBytes); });
     for (const event of rows) {
       if (event.call.finishedAt !== null) continue;
       const call: CoachCall = {...event.call, finishedAt:new Date().toISOString(),outcome:'ABORTED',
@@ -323,6 +324,11 @@ export class CoachTelemetry {
 }
 
 const wasted = new Set(['ABORTED','VALIDATION_REJECTED','PROVIDER_ERROR','TIMEOUT']);
+const isWasted = (row: CoachCall) => wasted.has(row.outcome ?? '') || row.supersededByEditMs !== null ||
+  row.outcome === 'SILENT' && row.errorCode === 'COACH_EMPTY_RESPONSE';
+const isEffectiveAction = (row: CoachCall) => row.outcome==='APPLIED' ||
+  row.outcome==='DELIVERED' && row.decisionKind!=='HISTORY_READ';
+
 function knownSum(rows: CoachCall[], get: (row:CoachCall)=>number|null): number | null {
   let total: number | null = null;
   for (const row of rows) { const n = get(row); if (n !== null) total = (total ?? 0) + n; }
@@ -346,20 +352,37 @@ function warmTurns(rows: CoachCall[]): CoachCall[] {
   });
 }
 
+// Keep the KPI predicates identical in session summaries and in the spans
+// Grafana filters. Historical batches can outlive the local read window.
+function spanBudget(retained: CoachCall[], batch: CoachCall[]) {
+  const calls = new Map([...batch,...retained].map(row=>[row.callHash12,row]));
+  const warm = new Set(warmTurns([...calls.values()].sort((a,b)=>a.ordinal-b.ordinal)).map(row=>row.callHash12));
+  return (row: CoachCall) => ({
+    wastedTokens:row.tokens.total === null ? null : isWasted(row) ? row.tokens.total : 0,
+    warmInput:warm.has(row.callHash12) ? row.tokens.input ?? 0 : 0,
+    warmCachedInput:warm.has(row.callHash12) ? row.tokens.cachedInput ?? 0 : 0,
+    effectiveAction:Number(isEffectiveAction(row)),
+    measuredCall:Number(row.measurementStatus==='MEASURED'),
+    unmeasuredCall:Number(row.measurementStatus==='UNMEASURED'),
+    // Use fixed-point attributes for TraceQL aggregations. The per-call
+    // estimates retain their original precision in both the span and API.
+    costUsdNano:row.estimatedCostUsd === null ? -1 : Math.round(row.estimatedCostUsd*1e9),
+    creditsNano:row.estimatedCredits === null ? -1 : Math.round(row.estimatedCredits*1e9)
+  });
+}
+
 export function summarize(rows: CoachCall[]): CoachSessionSummary {
   const warm = warmTurns(rows);
   const settled = rows.filter(row => row.finishedAt !== null);
   const measured = settled.filter(row => row.tokens.total !== null);
   const fresh = knownSum(settled, row=>row.tokens.freshPlusOutput);
-  const actions = settled.filter(row=>row.outcome==='APPLIED' ||
-    row.outcome==='DELIVERED' && row.decisionKind!=='HISTORY_READ').length;
+  const actions = settled.filter(isEffectiveAction).length;
   return {sessionHash12:rows[0].sessionHash12, projectId:rows[0].projectId, startedAt:rows[0].startedAt,
     lastActivityAt:rows.reduce((last,row) => [last,row.finishedAt ?? row.startedAt].sort()[1], rows[0].startedAt),
     calls:rows.length, pending:rows.length-settled.length, unmeasured:settled.filter(row=>row.measurementStatus==='UNMEASURED').length,
     measured:measured.length, unknownFresh:settled.filter(row=>row.tokens.freshPlusOutput===null).length,
     priced:settled.filter(row=>row.estimatedCostUsd!==null).length, credited:settled.filter(row=>row.estimatedCredits!==null).length,
-    wastedTokenRatio:ratio(knownSum(measured, row => wasted.has(row.outcome ?? '') || row.supersededByEditMs !== null ||
-      row.outcome === 'SILENT' && row.errorCode === 'COACH_EMPTY_RESPONSE' ? row.tokens.total : 0),
+    wastedTokenRatio:ratio(knownSum(measured,row=>isWasted(row)?row.tokens.total:0),
       knownSum(measured,row=>row.tokens.total)),
     warmCacheHitRatio:ratio(knownSum(warm,row=>row.tokens.cachedInput),knownSum(warm,row=>row.tokens.input)),
     freshTokensPerAppliedAction:ratio(fresh,actions),

@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 30s
+
+# Metrics arrive through the OTLP receiver. There is no scrape of PairCoach.
+otlp:
+  translation_strategy: UnderscoreEscapingWithSuffixes
+
+scrape_configs: []

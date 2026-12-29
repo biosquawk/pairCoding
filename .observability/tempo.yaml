@@ -1,0 +1,55 @@
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318
+
+live_store:
+  flush_check_period: 1s
+  max_trace_idle: 1s
+  max_block_duration: 10s
+  max_block_bytes: 8388608
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+backend_scheduler:
+  provider:
+    compaction:
+      compaction: &retention
+        block_retention: 168h
+        compacted_block_retention: 15m
+        max_block_bytes: 33554432
+
+backend_worker:
+  compaction: *retention
+
+query_frontend:
+  search:
+    max_duration: 168h
+  metrics:
+    max_duration: 168h
+
+overrides:
+  defaults:
+    read:
+      # The span-only reader can miss sparse budget attributes in recent blocks.
+      metrics_spanonly_fetch: false
+      left_pad_trace_ids: true
+    ingestion:
+      rate_limit_bytes: 1024
+      burst_size_bytes: 262144
+    global:
+      max_bytes_per_trace: 32768
+
+usage_report:
+  reporting_enabled: false
