@@ -3,10 +3,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { CoachCall, CoachIntent, CoachOutcome, CoachSessionSummary, ObservedProvider, ThreadResetReason } from '../../shared/coach-observability';
 import { coachOutcomes, observedProviders } from '../../shared/coach-observability';
-import { coachFailureCodes } from '../../shared/coachFailure';
+import { coachFailureCodes, coachHttpFailureCodes } from '../../shared/coachFailure';
 import { isCoachModelTier } from '../../shared/coachModel';
 import { estimateTokenCredits, tokenUsageReasons, type TokenUsageCall, type TokenUsageReason } from '../../shared/token-usage';
 import type { CoachContext } from './context';
+import { coachApiSecrets } from './credentials';
 import { requestsAnnotations } from './editorRequest';
 import { CoachTelemetryStore, type StoredCall } from './CoachTelemetryStore';
 import { CoachOtlpOutbox, localOtlpUrl, type CoachGauge } from './CoachOtlpOutbox';
@@ -14,7 +15,8 @@ import { CoachOtlpOutbox, localOtlpUrl, type CoachGauge } from './CoachOtlpOutbo
 export const hash12 = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 12);
 const ids = new Set<string>([...coachFailureCodes, 'COACH_CODEX_ABORTED', 'COACH_CODEX_FAILED', 'COACH_CODEX_INPUT_LIMIT',
   'COACH_ANALYSIS_TIMEOUT', 'OBSERVABILITY_INTERRUPTED', 'COACH_TURN_ABORTED', 'COACH_EMPTY_RESPONSE',
-  'REPORT_GENERATION_TIMEOUT', 'REPORT_PERSIST_FAILED', 'INVALID_REPORT_OUTPUT', 'COACH_PROVIDER_ERROR']);
+  'REPORT_GENERATION_TIMEOUT', 'REPORT_PERSIST_FAILED', 'INVALID_REPORT_OUTPUT', 'COACH_PROVIDER_ERROR',
+  ...coachHttpFailureCodes]);
 const decisionKinds = new Set(['SILENT','HINT','REPLY','EDIT','PROPOSE','MUTE','HISTORY_APPLY','HISTORY_READ']);
 const reasons = new Set<string>(['INITIAL','RESUME_OK','IDLE_TIMEOUT','INPUT_BUDGET','TURN_LIMIT','MODEL_CHANGED',
   'SCOPE_CHANGED','ERROR_RECOVERY','STATELESS']);
@@ -209,7 +211,7 @@ export class CoachTelemetry {
 
   model(value: unknown): string | null {
     if (typeof value !== 'string' || value.length > 100) return null;
-    const secrets = [...(this.options.secrets ?? []), process.env.OPENAI_API_KEY, process.env.GEMINI_API_KEY];
+    const secrets = [...(this.options.secrets ?? []), ...coachApiSecrets()];
     if (secrets.some(secret => secret && value.includes(secret))) return null;
     // Keep known public model naming families. Arbitrary IDs and paths stay opaque.
     const model = value.replace(/^models\//,'');

@@ -7,6 +7,11 @@ export const coachFailureCodes = [
   'COACH_CODEX_UNEXPECTED_EVENT', 'COACH_CODEX_TOOL_EVENT', 'COACH_CONTEXT_UNAVAILABLE',
   'COACH_RESPONSE_REJECTED', 'PROVIDER_UNAVAILABLE',
 ] as const;
+export const coachHttpFailureCodes = [
+  'COACH_HTTP_CONFIG', 'COACH_HTTP_AUTH', 'COACH_HTTP_LIMIT', 'COACH_HTTP_TIMEOUT',
+  'COACH_HTTP_NETWORK', 'COACH_HTTP_INVALID', 'COACH_HTTP_TOO_LARGE',
+] as const;
+
 export type CoachFailureCode = typeof coachFailureCodes[number];
 export type CoachFailure = { code: CoachFailureCode; exitCode?: number };
 

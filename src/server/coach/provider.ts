@@ -4,23 +4,29 @@ import { serializeCoachContext, type CoachContext } from './context';
 import { coachTokenReason, geminiTokenUsage, type ModelBudget } from './ModelBudget';
 import { CodexCoachProvider, type NativeCoachSessions } from './CodexProvider';
 import { DEFAULT_CONFIG_PATH } from './codexConfig';
+import { OpenAiUrlCoachProvider, httpCoachConfig } from './OpenAiUrlCoachProvider';
+import { Fault } from './transport';
+import type { CoachModelTier } from '../../shared/coachModel';
 import { coachResponseSchema } from './schema';
 import { APPLICATION_TURN_POLICY, COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES, DURABLE_COACH_RULES, coachLocaleInstruction, coachTurnRules, SPRINT_COACH_RULES } from './prompt';
 
 export interface CoachProvider {
   readonly name: string;
-  readonly mode?: 'GEMINI' | 'CODEX' | 'LOCAL_FALLBACK' | 'INJECTED';
-  readonly defaultModelTier?: import('../../shared/coachModel').CoachModelTier;
+  readonly mode?: 'GEMINI' | 'CODEX' | 'OPENAI_URL' | 'LOCAL_FALLBACK' | 'INJECTED';
+  readonly defaultModelTier?: CoachModelTier;
+  readonly explicitOnly?: boolean;
   locallyAvailable?(): boolean;
   resetExerciseThread?(): void;
   decide(context: Readonly<CoachContext>, signal: AbortSignal): Promise<unknown>;
-  generateReport?(facts: unknown, systemPrompt: string, signal: AbortSignal, locale?: 'pl' | 'en'): Promise<string>;
+  generateReport?(facts: unknown, systemPrompt: string, signal: AbortSignal, locale?: 'pl' | 'en',
+    reason?: 'REPORT' | 'REPORT_RETRY', measurementId?: string, tier?: CoachModelTier): Promise<string>;
 }
 
 /** Deliberately silent; never presented as a successful real AI response. */
 export class LocalFallbackProvider implements CoachProvider {
   readonly name = 'LOCAL_FALLBACK_NO_GEMINI_KEY';
   readonly mode = 'LOCAL_FALLBACK' as const;
+  readonly explicitOnly = false;
   async decide(): Promise<unknown> {
     return { kind: 'SILENT', reason: 'Gemini API key missing; local fallback does not analyze code.' };
   }
@@ -64,11 +70,38 @@ export class GeminiCoachProvider implements CoachProvider {
     if (!response.text) throw new Error('COACH_EMPTY_RESPONSE');
     return response.text;
   }
+
+  async generateReport(facts: unknown, systemPrompt: string, signal: AbortSignal, locale: 'pl' | 'en' = 'pl',
+    reason: 'REPORT' | 'REPORT_RETRY' = 'REPORT', measurementId?: string): Promise<string> {
+    signal.throwIfAborted();
+    const {GoogleGenAI}=await import('@google/genai');
+    signal.throwIfAborted();
+    const ai=new GoogleGenAI({apiKey:this.apiKey});
+    const model=this.model;
+    const systemInstruction = systemPrompt+coachLocaleInstruction(locale);
+    const contents = JSON.stringify(facts);
+    const observation = currentCoachInvocation();
+    observation?.provider({model,billingMode:'payg_api'});
+    observation?.request(contents,systemInstruction);
+    const started = performance.now();
+    const recordUsage = this.budget?.start({ provider:'GEMINI', model, reason }, measurementId);
+    recordUsage?.markStarted();
+    const response = await ai.models.generateContent({model,contents,
+      config:{systemInstruction,abortSignal:signal}}).catch(error => {
+      recordUsage?.abort();
+      throw error;
+    }).finally(() => observation?.provider({providerMs:performance.now()-started}));
+    observation?.provider({observedModel:response.modelVersion,requestId:response.responseId});
+    recordUsage?.complete(geminiTokenUsage(response.usageMetadata));
+    signal.throwIfAborted();
+    if(!response.text) throw new Error('REPORT_EMPTY_RESPONSE');
+    return response.text;
+  }
 }
 
-export function selectedCoachProvider(env: NodeJS.ProcessEnv = process.env): 'codex' | 'gemini' | 'off' | 'invalid' {
+export function selectedCoachProvider(env: NodeJS.ProcessEnv = process.env): 'codex' | 'gemini' | 'openaiurl' | 'off' | 'invalid' {
   const selected=env.PAIRCOACH_COACH_PROVIDER?.trim().toLowerCase();
-  if (selected) return selected === 'codex' || selected === 'gemini' || selected === 'off' ? selected : 'invalid';
+  if (selected) return selected === 'codex' || selected === 'gemini' || selected === 'openaiurl' || selected === 'off' ? selected : 'invalid';
   try {
     const config: unknown = JSON.parse(readFileSync(env.PAIRCOACH_CONFIG || DEFAULT_CONFIG_PATH, 'utf8').replace(/^\uFEFF/, ''));
     if (config && typeof config === 'object' && Object.hasOwn(config, 'codex')) return 'codex';
@@ -84,12 +117,20 @@ export function defaultCoachProvider(nativeSessions?:NativeCoachSessions, budget
     try { return new CodexCoachProvider(undefined, undefined, undefined, undefined, nativeSessions, budget); }
     catch { return unavailableProvider('CODEX'); } // Never substitute a different provider.
   }
+  if (selected === 'openaiurl') {
+    try { return new OpenAiUrlCoachProvider(httpCoachConfig(), budget); }
+    catch { return unavailableProvider('OPENAI_URL'); }
+  }
   if (selected === 'invalid') return unavailableProvider();
   return selected === 'gemini' && process.env.GEMINI_API_KEY ?
     new GeminiCoachProvider(process.env.GEMINI_API_KEY, undefined, budget) : new LocalFallbackProvider();
 }
 
-function unavailableProvider(mode?: 'CODEX'): CoachProvider {
-  return { name: 'UNAVAILABLE', mode, locallyAvailable: () => false,
-    async decide() { throw new Error('COACH_PROVIDER_UNAVAILABLE'); } };
+function unavailableProvider(mode?: 'CODEX' | 'OPENAI_URL'): CoachProvider {
+  const fail = async () => {
+    if (mode === 'OPENAI_URL') throw new Fault('CONFIG');
+    throw new Error('COACH_PROVIDER_UNAVAILABLE');
+  };
+  return { name:'UNAVAILABLE', mode, locallyAvailable:() => false, decide:fail,
+    ...(mode ? { generateReport:fail } : {}) };
 }

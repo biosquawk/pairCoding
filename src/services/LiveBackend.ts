@@ -20,7 +20,7 @@ import type { EditHistoryAction, EditHistoryRequest, EditHistoryStatus } from '.
 import type {FolderListing} from '../shared/folders';
 import type { SprintAction, SprintView } from '../shared/sprint';
 import { tokenUsageSocketProtocol } from '../shared/token-usage';
-import { coachFailureCodes } from '../shared/coachFailure';
+import { coachFailureCodes, coachHttpFailureCodes } from '../shared/coachFailure';
 import { emptyLiveState, mapDocument, mapProposal, mapReport, mapRun, mapSettings } from './liveMapper';
 
 // Keep the set in step with the server's locale-stamped coach output. Control state
@@ -28,7 +28,7 @@ import { emptyLiveState, mapDocument, mapProposal, mapReport, mapRun, mapSetting
 const localizedCoachOutput: ReadonlySet<ServerMessage['type']> = new Set([
   'CHAT_REPLY', 'COACH_HINT_BUBBLE', 'COACH_POINTER', 'ACTION_PROPOSAL', 'COACH_STEP_EDIT', 'CONTROL_PREPARE',
 ]);
-const transientCoachErrors = new Set<string>([...coachFailureCodes, 'COACH_ANALYSIS_TIMEOUT',
+const transientCoachErrors = new Set<string>([...coachFailureCodes, ...coachHttpFailureCodes, 'COACH_ANALYSIS_TIMEOUT',
   'COACH_EMPTY_RESPONSE', 'COACH_FILE_EXCLUDED', 'COACH_EDITOR_ANCHOR_LOST', 'COACH_READY_TIMEOUT', 'COACH_RENDER_TIMEOUT', 'COACH_CHAT_TIMEOUT']);
 const durableProjectOpenTimeoutMs = 20_000;
 // Authenticated reads that return measured execution readiness can spend up to

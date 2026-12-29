@@ -1,13 +1,13 @@
 import { coachTraceId } from './coach/CoachOtlpOutbox';
-import { CoachTelemetry, coachMetrics, currentCoachInvocation, observedProvider, sessionSummaries } from './coach/CoachTelemetry';
+import { CoachTelemetry, coachMetrics, observedProvider, sessionSummaries } from './coach/CoachTelemetry';
 import { isCoachModelTier } from '../shared/coachModel';
 import {localizeDiagnostic} from '../shared/localizeDiagnostic';
 import { DurableProjectStore } from './DurableProjectStore';
 import { isLocale, validProjectWorkspace, type Locale, type DurableProjectState } from '../shared/durable-project';
 import { defaultCoachProvider, selectedCoachProvider } from './coach/provider';
 import { coachLocaleInstruction } from './coach/prompt';
-import { CodexCoachProvider } from './coach/CodexProvider';
-import { geminiTokenUsage, ModelBudget } from './coach/ModelBudget';
+import { coachApiSecrets } from './coach/credentials';
+import { ModelBudget } from './coach/ModelBudget';
 import { TokenUsageStore } from './coach/TokenUsageStore';
 import { tokenUsageSocketProtocol } from '../shared/token-usage';
 import { canRequestCoachFromEdit } from './coach/editorRequest';
@@ -170,7 +170,7 @@ const httpStopRun = { status: 202, validate: (body: unknown) => validateRequest(
 export function createPairCoachServer(options: ServerOptions = {}) {
   const usageStores = new Map<string, WeakRef<TokenUsageStore>>();
   const token = options.token || randomBytes(32).toString('hex');
-  const sensitiveValues = [token, process.env.GEMINI_API_KEY || ''];
+  const sensitiveValues = [token, ...coachApiSecrets()];
   const devBootstrap = options.devBootstrap ?? process.env.NODE_ENV !== 'production';
   const port = options.port ?? 8080;
   if(!Number.isInteger(port) || port<0 || port>65535) fail(400,'INVALID_PORT','Use a valid loopback port.');
@@ -771,16 +771,15 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   async function ready() { const result=await initialized; if(result.error) throw result.error; }
   function reportProvider() {
     if (options.reportGenerate || options.coachProvider || options.coachFactory) return observedProvider(options.coachProvider?.mode);
-    return observedProvider(selectedCoachProvider().toUpperCase());
+    const selected = selectedCoachProvider();
+    return observedProvider(selected === 'openaiurl' ? 'OPENAI_URL' : selected.toUpperCase());
   }
   function reportGenerator(modelBudget: ModelBudget):((facts:FrozenFacts,signal:AbortSignal,retry:boolean)=>Promise<string>)|undefined {
     const configured=options.reportGenerate;
     const injected = options.coachProvider?.generateReport?.bind(options.coachProvider);
     const allowEnvironment = options.enableCoach !== false && !options.coachProvider && !options.coachFactory;
-    const selected = allowEnvironment ? selectedCoachProvider() : 'off';
-    const apiKey = selected === 'gemini' ? process.env.GEMINI_API_KEY : undefined;
-    const useCodex = selected === 'codex';
-    if (!configured && !injected && !useCodex && !apiKey) return undefined;
+    const provider = allowEnvironment && !configured ? defaultCoachProvider(undefined, modelBudget) : undefined;
+    if (!configured && !injected && !provider?.generateReport) return undefined;
 
     return async (frozen,signal,retry)=>{
       const reportLocale=locale;
@@ -817,31 +816,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if(injected) return injected(projected,REPORT_SYSTEM_PROMPT,signal,reportLocale);
       const measurementId = typeof frozen.tokenMeasurementId === 'string' ? frozen.tokenMeasurementId : frozen.session.sessionId;
       const reason = retry ? 'REPORT_RETRY' : 'REPORT';
-      // Invalid provider configuration fails only this report, not exercise startup.
-      if(useCodex) return new CodexCoachProvider(undefined, undefined, undefined, undefined, undefined, modelBudget)
-        .generateReport(projected, REPORT_SYSTEM_PROMPT, signal, reportLocale, reason, measurementId, session.state.coachModelTier);
-      const {GoogleGenAI}=await import('@google/genai');
-      signal.throwIfAborted();
-      const ai=new GoogleGenAI({apiKey:apiKey!});
-      const model=process.env.GEMINI_MODEL||'gemini-2.5-flash';
-      const systemInstruction = REPORT_SYSTEM_PROMPT+coachLocaleInstruction(reportLocale);
-      const contents = JSON.stringify(projected);
-      const observation = currentCoachInvocation();
-      observation?.provider({model,billingMode:'payg_api'});
-      observation?.request(contents,systemInstruction);
-      const started = performance.now();
-      const recordUsage = modelBudget.start({ provider:'GEMINI', model, reason }, measurementId);
-      recordUsage.markStarted();
-      const response = await ai.models.generateContent({model,contents,
-        config:{systemInstruction,abortSignal:signal}}).catch(error => {
-        recordUsage.abort();
-        throw error;
-      }).finally(() => observation?.provider({providerMs:performance.now()-started}));
-      observation?.provider({observedModel:response.modelVersion,requestId:response.responseId});
-      recordUsage.complete(geminiTokenUsage(response.usageMetadata));
-      signal.throwIfAborted();
-      if(!response.text) throw new Error('REPORT_EMPTY_RESPONSE');
-      return response.text;
+      return provider!.generateReport!(projected, REPORT_SYSTEM_PROMPT, signal, reportLocale,
+        reason, measurementId, session.state.coachModelTier);
     };
   }
   function sameToken(candidate:string) {
@@ -1676,7 +1652,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     const entry: ChatEntry = {
       messageId: command.messageId,
       author: 'STUDENT',
-      text: redactChatText(command.payload.text, [token, process.env.GEMINI_API_KEY || '']),
+      text: redactChatText(command.payload.text, sensitiveValues),
       createdAt: new Date().toISOString(),
       locale,
     };

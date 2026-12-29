@@ -1,4 +1,4 @@
-import { CoachTelemetry, sessionSummaries } from '../../src/server/coach/CoachTelemetry';
+import { CoachTelemetry, hash12, sessionSummaries } from '../../src/server/coach/CoachTelemetry';
 import { ModelBudget } from '../../src/server/coach/ModelBudget';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +10,7 @@ import { WorkspaceService } from '../../src/server/WorkspaceService';
 import { SessionController } from '../../src/server/SessionController';
 import { WriteGate } from '../../src/server/WriteGate';
 import { CoachAdapter, passiveEditWaitMs, PASSIVE_EDIT_INTERVAL_MS, type CoachOptions } from '../../src/server/CoachAdapter';
+import { OpenAiUrlCoachProvider } from '../../src/server/coach/OpenAiUrlCoachProvider';
 import { LocalFallbackProvider } from '../../src/server/coach/provider';
 import { CodexFailure } from '../../src/server/coach/CodexProvider';
 import type { CoachProvider } from '../../src/server/CoachAdapter';
@@ -31,7 +32,7 @@ async function until(predicate: () => boolean, timeout = 1500): Promise<void> {
   const deadline = Date.now() + timeout;
   while (!predicate()) { if (Date.now() > deadline) assert.fail('condition did not become true'); await delay(5); }
 }
-function fixture(t: { after(fn: () => void | Promise<void>): void }, provider: CoachProvider, file = 'main.py', readContext?: CoachOptions['readContext'], observe = false) {
+function fixture(t: { after(fn: () => void | Promise<void>): void }, provider: CoachProvider, file = 'main.py', readContext?: CoachOptions['readContext'], observe = false, pricing?: string) {
   const root = mkdtempSync(join(tmpdir(), 'coach-real-gate-'));
   const task = join(root, 'task');
   const data = join(root, 'data');
@@ -51,7 +52,7 @@ function fixture(t: { after(fn: () => void | Promise<void>): void }, provider: C
   const events: { type: string; payload: any }[] = [];
   const proposals: CoachDecision[] = [];
   const controls = { autoReady: true, autoRender: true };
-  const telemetry = observe ? new CoachTelemetry(join(root, 'observability')) : undefined;
+  const telemetry = observe ? new CoachTelemetry(join(root, 'observability'), {pricing}) : undefined;
   const adapter = new CoachAdapter({ workspace, session, gate, provider, readContext,
     telemetry: telemetry && {service:telemetry, projectId:workspace.projectId, exerciseId:task},
     sensitiveValues: ['LOCAL-SESSION-TOKEN-FIXTURE'],
@@ -73,7 +74,7 @@ function fixture(t: { after(fn: () => void | Promise<void>): void }, provider: C
   return { root: task, workspace, session, gate, adapter, events, proposals, controls, studentWrite, telemetry };
 }
 
-for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' never turns a deleted question into paid passive analysis', async t => {
+for (const mode of ['CODEX','GEMINI','OPENAI_URL'] as const) test(mode + ' never turns a deleted question into paid passive analysis', async t => {
   const calls:string[] = [];
   const f = fixture(t, {name:'revoked prompt',mode,async decide(ctx) {
     calls.push(ctx.trigger?.reason ?? 'unknown');
@@ -91,7 +92,7 @@ for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' never turns a dele
   assert.equal(f.session.state.aiStatus, 'READY');
 });
 
-for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' closing a new string above an old question spends no turn',async t=>{
+for (const mode of ['CODEX','GEMINI','OPENAI_URL'] as const) test(mode + ' closing a new string above an old question spends no turn',async t=>{
   const calls:string[]=[];
   const f=fixture(t,{name:'old question',mode,async decide(ctx){
     calls.push(ctx.editorRequest!.text);
@@ -111,7 +112,7 @@ for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' closing a new stri
   assert.deepEqual(calls,[]);
 });
 
-for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' typed labels cannot start a turn or replace a pending question', async t => {
+for (const mode of ['CODEX','GEMINI','OPENAI_URL'] as const) test(mode + ' typed labels cannot start a turn or replace a pending question', async t => {
   const calls:string[] = [];
   const f = fixture(t, {name:'label',mode,async decide(ctx) {
     calls.push(ctx.editorRequest!.text);
@@ -136,7 +137,7 @@ for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' typed labels canno
   assert.ok(!f.events.some(event=>event.type==='CONTROL_PREPARE'));
 });
 
-for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' pasted program examples do not spend a turn or override the explicit question', async t => {
+for (const mode of ['CODEX','GEMINI','OPENAI_URL'] as const) test(mode + ' pasted program examples do not spend a turn or override the explicit question', async t => {
   const calls:string[] = [];
   const f = fixture(t, {name:'paste',mode,async decide(ctx) {
     calls.push(ctx.editorRequest!.text);
@@ -2172,4 +2173,72 @@ test('explicit SILENT with empty response spends measured tokens without deliver
   assert.equal(rows[1].outcome,'SILENT');
   assert.equal(rows[1].errorCode,'COACH_EMPTY_RESPONSE');
   assert.equal(sessionSummaries(rows)[0].wastedTokenRatio,0.5);
+});
+
+test('OPENAI_URL delivers chat and editor hints, writes through the gate, and recovers after 429 and invalid responses', async t => {
+  const key='fixture-openai-secret';
+  const calls: Array<{input:string; schema:unknown; instructions:string}> = [];
+  const provider = new OpenAiUrlCoachProvider({url:'https://test.invalid/v1/responses',key,model:'gpt-fixture'},
+    new ModelBudget(), async (_url, init) => {
+      const body=JSON.parse(String(init?.body));
+      calls.push({input:body.input, schema:body.text.format.schema, instructions:body.instructions});
+      const nr=calls.length;
+      if (nr===1) return new Response('secret '+key,{status:429});
+      const decision = nr === 2 ? {kind:'SILENT',reason:'invalid for chat'} :
+        nr === 4 ? {kind:'HINT',text:'Sprawdź inicjalizację.',evidenceIndices:null} :
+        nr === 5 ? {kind:'EDIT',steps:[{startLine:1,deleteLines:1,insertText:'value = 7'}]} :
+        {kind:'REPLY',text:'Oto wskazówka. '+key};
+      return Response.json({status:nr===3?'incomplete':'completed',model:'gpt-fixture-observed',
+        usage:{input_tokens:100,output_tokens:10,...(nr===6?{}:{input_tokens_details:{cached_tokens:40}})},
+        output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision})}]}]},
+        {headers:{'x-request-id':'fixture-id-'+nr}});
+    });
+  const f=fixture(t,provider,'main.py',undefined,true,JSON.stringify({'gpt-fixture':{input:2,cachedInput:1,output:3}}));
+  const telemetry=f.telemetry!;
+  f.session.noteCommittedEditorPath('main.py');
+  const settled=async(n:number)=>until(()=>telemetry.calls()[n-1]?.finishedAt != null,5000);
+  for(let n=1;n<=3;n++) {
+    f.adapter.trigger('CHAT',chat('failure-'+n,'Co robi ten kod? '+key));
+    await settled(n);
+  }
+  assert.equal(f.session.state.coachFailure?.code,'COACH_RESPONSE_REJECTED');
+  assert.deepEqual(telemetry.calls().map(row=>[row.measurementStatus,row.outcome,row.errorCode]),[
+    ['UNMEASURED','PROVIDER_ERROR','COACH_HTTP_LIMIT'],
+    ['MEASURED','VALIDATION_REJECTED','COACH_HTTP_INVALID'],
+    ['MEASURED','VALIDATION_REJECTED','COACH_HTTP_INVALID'],
+  ]);
+  assert.equal(f.events.filter(event=>event.type==='ERROR').at(0)?.payload.code,'COACH_HTTP_LIMIT');
+  const source='a\n# co tu jest źle?\n';
+  f.adapter.savedEdit(f.studentWrite(source),'a\n','TYPING');
+  await settled(4);
+  assert.ok(f.events.some(event=>event.type==='COACH_HINT_BUBBLE' && event.payload.text==='Sprawdź inicjalizację.'));
+  f.adapter.trigger('CHAT',chat('edit-file','W pliku main.py zmień pierwszą linię na value = 7.'));
+  await settled(5);
+  assert.ok(f.events.some(event=>event.type==='CONTROL_PREPARE'));
+  assert.equal(readFileSync(join(f.root,'main.py'),'utf8'),'value = 7\n# co tu jest źle?\n');
+  f.adapter.trigger('CHAT',chat('recovery','Co teraz?'));
+  await settled(6);
+  assert.ok(f.events.some(event=>event.type==='CHAT_REPLY' && event.payload.replyTo==='recovery'));
+  assert.equal(f.session.state.aiStatus,'READY');
+  assert.deepEqual(telemetry.calls().slice(3).map(row=>[row.outcome,row.estimatedCostUsd]),[
+    ['DELIVERED',190/1_000_000],['APPLIED',190/1_000_000],['DELIVERED',null],
+  ]);
+  const latest=telemetry.calls().at(-1)!;
+  assert.equal(latest.tokens.cachedInput,null);
+  for (const [index,row] of telemetry.calls().entries()) {
+    assert.equal(row.provider,'OPENAI_URL');
+    assert.equal(row.turnMode,'stateless');
+    assert.equal(row.billingMode,'payg_api');
+    assert.equal(row.instructionHash12,hash12(calls[index].instructions));
+    assert.equal(row.schemaHash12,hash12(JSON.stringify(calls[index].schema)));
+    assert.ok(row.payloadBytes?.totalInput);
+    assert.equal(row.estimatedCredits,null);
+    if (index>0) {
+      assert.equal(row.observedModel,'gpt-fixture-observed');
+      assert.equal(row.providerRequestId,hash12('fixture-id-'+(index+1)));
+    }
+  }
+  assert.doesNotMatch(JSON.stringify(calls),new RegExp(key));
+  assert.doesNotMatch(JSON.stringify(f.events),new RegExp(key));
+  assert.doesNotMatch(JSON.stringify(telemetry.calls()),new RegExp(key));
 });

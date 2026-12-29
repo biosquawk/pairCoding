@@ -148,6 +148,24 @@ function prepareExerciseRequest(context: Readonly<CoachContext>, thread: Exercis
   return { editor, contract, turnContext, schema, instruction, applicationTurnRules };
 }
 
+export function statelessExercise(context: Readonly<CoachContext>, model: string) {
+  const { contract, turnContext, schema, instruction, applicationTurnRules } =
+    prepareExerciseRequest(context, nextExerciseThread(model), false);
+  const turn = exerciseTurn(turnContext);
+  const rules = applicationTurnRules + (turn.input.view?.selectionFromActiveFile ? COMPACT_SELECTION_INSTRUCTION : '');
+  const visibleEvidence = new Set(turn.input.evidence?.map(item => item.index));
+  return {
+    input: JSON.stringify({ ...turn.input, applicationTurnRules: rules }),
+    instructions: instruction,
+    schema,
+    parse(wrapper: unknown) {
+      const decision = contract.parse(unwrapExerciseDecision(wrapper, false), visibleEvidence);
+      if (context.trigger?.reason === 'CHAT' && decision.kind === 'SILENT') throw Error();
+      return decision;
+    },
+  };
+}
+
 function costlyResume(thread: ExerciseThread, usage: NativeUsage): boolean {
   // A positive cache count may still leave more fresh input than the
   // previous turn's entire prompt. Missing cache data is not a measured zero.
@@ -180,7 +198,9 @@ function childExited(child: ChildProcessWithoutNullStreams): boolean {
 function killWindowsCodexTree(child: ChildProcessWithoutNullStreams, pid: number): Promise<void> {
   return new Promise<void>(done => {
     const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
-    const killer = spawn(executable, ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+    const killer = spawn(executable, ['/PID', String(pid), '/T', '/F'], {
+      env: { SystemRoot: path.dirname(path.dirname(executable)) }, shell: false, windowsHide: true, stdio: 'ignore',
+    });
     const timer = setTimeout(() => { killer.kill(); finish(); }, 1500);
     const finish = () => { clearTimeout(timer); child.kill('SIGKILL'); done(); };
     killer.once('error', finish);
