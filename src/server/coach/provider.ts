@@ -1,3 +1,4 @@
+import { currentCoachInvocation } from './CoachTelemetry';
 import { readFileSync } from 'node:fs';
 import { serializeCoachContext, type CoachContext } from './context';
 import { coachTokenReason, geminiTokenUsage, type ModelBudget } from './ModelBudget';
@@ -36,21 +37,28 @@ export class GeminiCoachProvider implements CoachProvider {
     signal.throwIfAborted();
     const ai = new GoogleGenAI({ apiKey: this.apiKey });
     const contents = serializeCoachContext(context, DURABLE_COACH_RULES + coachTurnRules(context) + (context.sprint ? SPRINT_COACH_RULES : ''));
+    const systemInstruction = COACH_SYSTEM_PROMPT + COACH_CONVERSATION_RULES + APPLICATION_TURN_POLICY + coachLocaleInstruction(context.locale);
+    const responseJsonSchema = coachResponseSchema(context);
+    const observation = currentCoachInvocation();
+    observation?.provider({model:this.model, billingMode:'payg_api'});
+    observation?.request(contents,systemInstruction,JSON.stringify(responseJsonSchema));
+    const started = performance.now();
     const recordUsage = this.budget?.start({ provider: 'GEMINI', model: this.model, reason: coachTokenReason(context) });
     recordUsage?.markStarted();
     const response = await ai.models.generateContent({
       model: this.model,
       contents,
       config: {
-        systemInstruction: COACH_SYSTEM_PROMPT + COACH_CONVERSATION_RULES + APPLICATION_TURN_POLICY + coachLocaleInstruction(context.locale),
+        systemInstruction,
         responseMimeType: 'application/json',
-        responseJsonSchema: coachResponseSchema(context),
+        responseJsonSchema,
         abortSignal: signal,
       },
     }).catch(error => {
       recordUsage?.abort();
       throw error;
-    });
+    }).finally(() => observation?.provider({providerMs:performance.now()-started}));
+    observation?.provider({observedModel:response.modelVersion,requestId:response.responseId});
     recordUsage?.complete(geminiTokenUsage(response.usageMetadata));
     signal.throwIfAborted();
     if (!response.text) throw new Error('COACH_EMPTY_RESPONSE');

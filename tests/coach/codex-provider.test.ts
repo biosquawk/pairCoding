@@ -1095,6 +1095,15 @@ test('public Finish report source and projection: '+mode,async t=>{
     assert.match(report.markdown,/Raport AI Codex/);
     const record=await f.read();
     assert.doesNotMatch(record.input,/NEVER_SEND_PRIVATE_FILE|PRIVATE_TEST_HTTP_TOKEN|rawBase64|outputTail|systemPrompt/);
+    const observed=await fetch(`http://127.0.0.1:${port}/api/observability/calls?session=${hash12(state.sessionId)}`,{headers:{Authorization:`Bearer ${token}`}});
+    assert.equal(observed.status,200);
+    const {calls}=await observed.json();
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].reason,'REPORT');
+    assert.equal(calls[0].outcome,'DELIVERED');
+    assert.equal(calls[0].providerReceipts,1);
+    assert.equal(calls[0].schemaHash12,hash12(JSON.stringify(record.schema)));
+
     assert.deepEqual(record.entries,[]);
     assert.equal(record.schema.required[0],'markdown');
   } else {
@@ -1360,4 +1369,52 @@ for(const [label,decision,memory,reason] of [
   const turn:CoachContext={...context,trigger:{reason,messageId:reason==='CHAT'?'student-1':null},
     ...(reason==='EDITOR_REQUEST'?{editorRequest:{path:'main.py',documentVersion:2,text:'How should I proceed?',line:1,intent:'HINT'}}:{})};
   await assert.rejects(f.provider.decide(turn,new AbortController().signal),{message:'COACH_CODEX_INVALID_RESPONSE'});
+});
+
+import { CoachTelemetry, hash12, observeProvider } from '../../src/server/coach/CoachTelemetry';
+test('observability on a fake Codex subprocess measures exact schema, instruction and resume independently of the answer', async t => {
+  const script=success.replace("usage:{input_tokens:1,output_tokens:1}", "model:'gpt-6-luna',request_id:'fixture-req',usage:{input_tokens:10,cached_input_tokens:8,output_tokens:2}");
+  const fixture=await fake(t,`
+    if (argv.includes('resume')) {
+      emit({type:'thread.started',thread_id:'synthetic'});
+      emit({type:'turn.started'});
+      emit({type:'item.completed',item:{type:'agent_message',text:'not a valid decision'}});
+      emit({type:'turn.completed',usage:{input_tokens:25,output_tokens:3}});
+    } else { ${script} }
+  `);
+  const previousHome=process.env.CODEX_HOME;
+  const authHome=path.join(fixture.base,'auth');
+  await fs.mkdir(authHome,{mode:0o700});
+  process.env.CODEX_HOME=authHome;
+  t.after(()=>{ if (previousHome===undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME=previousHome; });
+  await fs.writeFile(path.join(authHome,'auth.json'),JSON.stringify({auth_mode:'chatgpt',tokens:{access_token:'synthetic-secret'}}),{mode:0o600});
+  const telemetry=new CoachTelemetry(path.join(fixture.base,'telemetry'));
+  fixture.closeBeforeCleanup(()=>telemetry.close());
+  const provider=new CodexCoachProvider(path.join(fixture.base,'fake codex.cjs'),5000,undefined,undefined,undefined,new ModelBudget());
+  const input={sessionId:'session',projectId:'project',exerciseId:fixture.rootPath,
+    provider:'CODEX',reason:'CHAT',intent:'CHAT'} as const;
+  const signal=new AbortController().signal;
+  const first=telemetry.begin(input)!;
+  await observeProvider(first,()=>provider.decide(context,signal));
+  first.finish('DELIVERED');
+  const sent=await fixture.read();
+  const second=telemetry.begin(input)!;
+  await assert.rejects(observeProvider(second,()=>provider.decide(context,signal)),{message:'COACH_CODEX_INVALID_RESPONSE'});
+  second.finish('VALIDATION_REJECTED','COACH_CODEX_INVALID_RESPONSE');
+  const [fresh,resume]=telemetry.calls();
+  assert.equal(fresh.instructionHash12,hash12(sent.instructions));
+  assert.equal(fresh.schemaHash12,hash12(JSON.stringify(sent.schema)));
+  assert.equal(fresh.payloadBytes?.totalInput,Buffer.byteLength(sent.input)+Buffer.byteLength(sent.instructions)+Buffer.byteLength(JSON.stringify(sent.schema)));
+  assert.equal(fresh.threadHash12,hash12('synthetic'));
+  assert.equal(fresh.billingMode,'subscription');
+  assert.equal(fresh.providerReceipts,1);
+  assert.equal(fresh.observedModel,'gpt-6-luna');
+  assert.equal(fresh.providerRequestId,hash12('fixture-req'));
+  assert.equal(resume.turnMode,'resume');
+  assert.equal(resume.threadTurnIndex,2);
+  assert.equal(resume.threadResetReason,'RESUME_OK');
+  assert.equal(resume.outcome,'VALIDATION_REJECTED');
+  assert.equal(resume.measurementStatus,'MEASURED');
+  assert.equal(resume.tokens.total,28);
+  assert.equal(resume.tokens.cachedInput,null);
 });

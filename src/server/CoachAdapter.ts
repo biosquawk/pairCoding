@@ -1,3 +1,6 @@
+import { coachIntent, observeProvider, observedProvider, type CoachInvocation, type CoachTelemetry } from './coach/CoachTelemetry';
+import { coachTokenReason } from './coach/ModelBudget';
+import type { CoachOutcome } from '../shared/coach-observability';
 import { CodexFailure } from './coach/CodexProvider';
 import { localizeDiagnostic } from '../shared/localizeDiagnostic';
 import { randomUUID } from 'node:crypto';
@@ -30,6 +33,7 @@ export interface CoachOptions {
   emit: (type: string, payload: unknown) => void;
   onProposal: (decision: Extract<CoachDecision, { kind: 'PROPOSE' }>) => void;
   provider?: CoachProvider;
+  telemetry?: { service: CoachTelemetry; projectId: string; exerciseId: string };
   /** Synchronous admission policy; omitted only by standalone adapters without a server transition. */
   canAnalyze?: () => boolean;
   /** Admit the full synchronous context read after the bound workspace/source capture releases. */
@@ -45,6 +49,9 @@ type Ready = { requestId: string; workspaceVersion: number; ready: boolean };
 type Rendered = { stepId: string; interventionId: string; documentVersion: number };
 type Pending = { reason: string; message?: ChatEntry; editorRequest?: EditorRequest };
 type ChatAnalysis = { lostFocus: boolean };
+type TelemetryEffects = { pending: Pending; calls: { call: CoachInvocation; started: number; answered: boolean }[];
+  outcome?: CoachOutcome; code?: string };
+
 type EditControl = { id: string; epoch: number; lease: string; deadline: number; editorPath?: string; taskEditPath?: string };
 const historyMessages = {
   en: {
@@ -72,6 +79,7 @@ export class CoachAdapter {
   private messages: ChatEntry[];
   private readonly interventions: CoachContext['previousInterventions'] = [];
   private readonly sensitive: readonly string[];
+  private telemetryEffects?: TelemetryEffects;
   private readonly fingerprints = new Set<string>();
   private lastRun: CoachContext['lastRun'];
   private active = false;
@@ -437,11 +445,13 @@ export class CoachAdapter {
     if (unavailable) return unavailable;
     renewDeadline();
     const raw = await this.invokeProvider(context, pending, signal);
+    this.observedAnswer();
     if (!current()) return;
     if (this.options.session.state.activeFilePath !== history.path ||
         this.readDocumentIfAvailable(history.path)?.version !== history.documentVersion)
       return this.changedHistoryReply(context.locale);
     const reply = parseCoachDecision(raw);
+    this.telemetryEffects?.calls.at(-1)?.call.decision(reply.kind);
     if (reply.kind !== 'REPLY') throw new CoachResponseRejected('EDITOR_SCOPE');
     return reply;
   }
@@ -495,9 +505,38 @@ export class CoachAdapter {
   private invokeProvider(context: CoachContext, pending: Pending, signal: AbortSignal): Promise<unknown> {
     // Keep at most one actual provider invocation alive even if it ignores abort.
     const snapshot = structuredClone(context);
-    if (pending.reason !== 'EDIT' || pending.editorRequest) return this.provider.decide(snapshot, signal);
-    try { return this.provider.decide(snapshot, signal); }
-    finally { this.lastPassiveStart = performance.now(); }
+    const scope = this.options.telemetry;
+    const call = scope?.service.begin({sessionId:this.options.session.state.sessionId,projectId:scope.projectId,
+      exerciseId:scope.exerciseId, file:context.editorRequest?.path, provider:observedProvider(this.provider.mode),
+      modelTier:context.modelTier, reason:coachTokenReason(context), intent:coachIntent(context)});
+    const receipt = call ? {call,started:performance.now(),answered:false} : undefined;
+    if (receipt) this.telemetryEffects?.calls.push(receipt);
+    const invoke = () => this.provider.decide(snapshot, signal);
+    try { return observeProvider(call,invoke); }
+    finally { if (pending.reason === 'EDIT' && !pending.editorRequest) this.lastPassiveStart = performance.now(); }
+  }
+
+  private observedAnswer() {
+    const receipt = this.telemetryEffects?.calls.at(-1);
+    if (!receipt) return;
+    receipt.answered = true;
+    receipt.call.provider({fallbackProviderMs:performance.now()-receipt.started});
+  }
+
+  private observedEffect(outcome: CoachOutcome, pending?: Pending) {
+    const effects = this.telemetryEffects;
+    if (!effects || pending && effects.pending !== pending || effects.outcome === 'APPLIED') return;
+    if (outcome === 'DELIVERED' && effects.outcome === 'STALE_FALLBACK') return;
+    effects.outcome = outcome;
+  }
+
+  private observedFailure(effects: TelemetryEffects | undefined, error: unknown) {
+    if (!effects || effects.outcome === 'APPLIED' || effects.outcome === 'TIMEOUT') return;
+    const code = error instanceof CodexFailure ? error.diagnostic.code : undefined;
+    const rejected = effects.calls.at(-1)?.answered || error instanceof CoachResponseRejected ||
+      code === 'COACH_CODEX_INVALID_RESPONSE' || code === 'COACH_CODEX_TOOL_EVENT';
+    effects.outcome = code === 'COACH_CODEX_TIMEOUT' ? 'TIMEOUT' : rejected ? 'VALIDATION_REJECTED' : 'PROVIDER_ERROR';
+    effects.code = code ?? (rejected ? 'COACH_RESPONSE_REJECTED' : 'COACH_PROVIDER_ERROR');
   }
 
   private localDecision(context: CoachContext, pending: Pending): CoachDecision | undefined {
@@ -540,9 +579,12 @@ export class CoachAdapter {
     this.controller = controller;
     this.active = true;
     this.activeRequest = pending;
+    const effects: TelemetryEffects | undefined = this.options.telemetry ? {pending,calls:[]} : undefined;
+    this.telemetryEffects = effects;
     this.setStatus('THINKING');
     let locale = this.options.locale?.() ?? 'pl';
     const expireAnalysis = () => {
+      if (effects) { effects.outcome = 'TIMEOUT'; effects.code = 'COACH_ANALYSIS_TIMEOUT'; }
       controller.abort();
       this.failStatus('ANALYSIS_TIMEOUT', { code: 'COACH_CODEX_TIMEOUT' });
       this.error('COACH_ANALYSIS_TIMEOUT', locale === 'en'
@@ -577,8 +619,10 @@ export class CoachAdapter {
       const local = this.localDecision(context, pending);
       const comparison = this.directHistoryComparison(context, pending);
       const raw = local ?? comparison ?? await this.invokeProvider(context, pending, controller.signal);
+      if (local == null && comparison == null) this.observedAnswer();
       if (!currentAnswer()) return;
       let decision = parseCoachDecision(raw);
+      effects?.calls.at(-1)?.call.decision(decision.kind);
       if (decision.kind === 'HISTORY_READ') {
         const historyCurrent = () => chatAnalysis ? currentAnswer() : currentForEffects(context);
         const reply = await this.answerHistory(context, pending, decision, controller.signal, renewDeadline, historyCurrent);
@@ -597,11 +641,23 @@ export class CoachAdapter {
           locale === 'en' ? 'The coach returned no answer. Ask again.' : 'Trener nie zwrócił odpowiedzi. Spróbuj ponownie.', pending.message?.messageId);
       } else if (context.chatOnly || this.needsChatFallback(pending, decision, () => currentForEffects(context))) this.deliverChatOnly(decision, context, pending);
       else await this.applyDecision(decision, context, pending, generation, controller.signal);
+      if (decision.kind === 'SILENT' && effects) {
+        effects.outcome = 'SILENT';
+        if (explicit) effects.code = 'COACH_EMPTY_RESPONSE';
+      }
       this.rememberCompletedTurn(context, pending, fingerprint, controller.signal);
     } catch (error) {
-      if (this.canReportAnalysisFailure(generation, controller.signal))
+      if (this.canReportAnalysisFailure(generation, controller.signal)) {
+        this.observedFailure(effects,error);
         this.reportAnalysisFailure(error, pending, capturing, locale);
+      }
     } finally {
+      const outcome = effects?.outcome ?? 'ABORTED';
+      for (const {call,started,answered} of effects?.calls ?? []) {
+        if (!answered) call.provider({fallbackProviderMs:performance.now()-started});
+        call.finish(outcome, effects?.code ?? (outcome === 'ABORTED' ? 'COACH_TURN_ABORTED' : undefined));
+      }
+      this.telemetryEffects = undefined;
       this.settleAnalysis(pending, controller, chatAnalysis, analysisTimeout);
     }
   }
@@ -798,6 +854,7 @@ export class CoachAdapter {
 
     const text = redactSecrets(hint.text, this.sensitive);
     this.options.emit('COACH_HINT_BUBBLE', { id, ...hint, text });
+    this.observedEffect('DELIVERED', pending);
     this.rememberReply(text);
     if(citations.length)this.options.emit('CHAT_REPLY',{replyTo:null,text:redactSecrets(citations.slice(0,2).join('\n'),this.sensitive)});
     await this.remember(decision.kind, decision.path, generation, signal);
@@ -856,6 +913,7 @@ export class CoachAdapter {
       throw new CoachResponseRejected('CAPABILITY');
     if (decision.paths.some(path => !isContextPathAllowed(path))) throw new Error('PROPOSAL_PATH_DENIED');
     this.options.onProposal({ ...decision, questionText: redactSecrets(decision.questionText, this.sensitive) });
+    this.observedEffect('DELIVERED');
     await this.remember(decision.kind, null, generation, signal);
   }
 
@@ -866,12 +924,14 @@ export class CoachAdapter {
         message.messageId !== decision.sourceUserMessageId || context.trigger.messageId !== message.messageId ||
         !hasDirectMuteRequest(message.text)) throw new CoachResponseRejected('MUTE');
     this.options.session.mute(decision.durationSeconds);
+    this.observedEffect('APPLIED', pending);
   }
 
   private replyToChat(text: string, pending: Pending): void {
     const redacted = redactSecrets(text, this.sensitive);
     this.options.emit('CHAT_REPLY', { replyTo: pending.message?.messageId ?? null, text: redacted,
       ...(pending.editorRequest ? { source: 'EDITOR_REQUEST' } : {}) });
+    this.observedEffect('DELIVERED', pending);
     this.rememberReply(redacted);
   }
 
@@ -906,6 +966,7 @@ export class CoachAdapter {
       : 'Nie zmodyfikowano pliku automatycznie. Proponowane zmiany są poniżej.';
     this.replyToChat(explanation + '\n\n' + plan.purpose, pending);
     this.publishEditPreview(plan.steps, pending, locale);
+    this.observedEffect('STALE_FALLBACK', pending);
     if (current && (changed || rejected)) {
       const request = pending.editorRequest;
       const anchor = request ? this.locateEditorRequest(request, redactSecrets(current.content, this.sensitive), current.version) : undefined;
@@ -951,6 +1012,7 @@ export class CoachAdapter {
       ...(editor && { source: 'EDITOR_REQUEST' }), path: document.path, documentVersion: document.version, evidenceIds: [],
       ...(fullReplyInChat && { fullReplyInChat }),
       range: { startLine: anchor, startColumn: 1, endLine: anchor, endColumn: 1 } });
+    this.observedEffect('DELIVERED');
     if (!editor) this.rememberReply(safeText);
   }
 
@@ -985,6 +1047,7 @@ export class CoachAdapter {
     const clientId = session.leaseClientId;
     if (!clientId) return;
     const applied = await this.commitHistory(action, history, context.workspaceVersion, clientId, signal);
+    if (applied) this.observedEffect('APPLIED', pending);
     if (this.isCurrentAnalysis(generation, signal) && this.canDiscuss())
       this.replyToChat(applied ? completed + path + '.' : messages.rejected, pending);
   }
@@ -1096,6 +1159,7 @@ export class CoachAdapter {
       document = gate.write({ clientId: lease, sessionId: state.sessionId, controlEpoch: epoch, actor: 'COACH',
         path: plan.path, baseVersion, content }, control.taskEditPath);
       committed++;
+      this.observedEffect('APPLIED');
       this.recordCoachEdit(before, document);
       const stepId = randomUUID();
       const remaining = Math.ceil(deadline - performance.now());

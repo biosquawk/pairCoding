@@ -1,3 +1,5 @@
+import { CoachTelemetry } from '../../src/server/coach/CoachTelemetry';
+import { ModelBudget } from '../../src/server/coach/ModelBudget';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -29,7 +31,7 @@ async function until(predicate: () => boolean, timeout = 1500): Promise<void> {
   const deadline = Date.now() + timeout;
   while (!predicate()) { if (Date.now() > deadline) assert.fail('condition did not become true'); await delay(5); }
 }
-function fixture(t: { after(fn: () => void): void }, provider: CoachProvider, file = 'main.py', readContext?: CoachOptions['readContext']) {
+function fixture(t: { after(fn: () => void | Promise<void>): void }, provider: CoachProvider, file = 'main.py', readContext?: CoachOptions['readContext'], observe = false) {
   const root = mkdtempSync(join(tmpdir(), 'coach-real-gate-'));
   const task = join(root, 'task');
   const data = join(root, 'data');
@@ -49,20 +51,26 @@ function fixture(t: { after(fn: () => void): void }, provider: CoachProvider, fi
   const events: { type: string; payload: any }[] = [];
   const proposals: CoachDecision[] = [];
   const controls = { autoReady: true, autoRender: true };
-  const adapter = new CoachAdapter({ workspace, session, gate, provider, readContext, sensitiveValues: ['LOCAL-SESSION-TOKEN-FIXTURE'],
+  const telemetry = observe ? new CoachTelemetry(join(root, 'observability')) : undefined;
+  const adapter = new CoachAdapter({ workspace, session, gate, provider, readContext,
+    telemetry: telemetry && {service:telemetry, projectId:workspace.projectId, exerciseId:task},
+    sensitiveValues: ['LOCAL-SESSION-TOKEN-FIXTURE'],
     emit: (type, payload: any) => {
       events.push({ type, payload });
       if (type === 'CONTROL_PREPARE' && controls.autoReady) queueMicrotask(() => adapter.controlReady({ requestId: payload.requestId, workspaceVersion: workspace.workspaceVersion, ready: true }));
       if (type === 'COACH_STEP_EDIT' && controls.autoRender) queueMicrotask(() => adapter.stepRendered({ stepId: payload.stepId, interventionId: payload.interventionId, documentVersion: payload.version }));
     }, onProposal: proposal => proposals.push(proposal),
   });
-  t.after(() => { adapter.close(); session.close(); workspace.close(); rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => {
+    try { adapter.close(); session.close(); workspace.close(); }
+    finally { try { await telemetry?.close(); } finally { rmSync(root,{recursive:true,force:true}); } }
+  });
   const studentWrite = (content: string) => {
     const doc = workspace.getDocument(file);
     return gate.write({ clientId: 'test-client', sessionId: session.getSession().sessionId, actor: 'STUDENT',
       controlEpoch: session.getSession().controlEpoch, path: file, baseVersion: doc.version, content });
   };
-  return { root: task, workspace, session, gate, adapter, events, proposals, controls, studentWrite };
+  return { root: task, workspace, session, gate, adapter, events, proposals, controls, studentWrite, telemetry };
 }
 
 for (const mode of ['CODEX','GEMINI'] as const) test(mode + ' never turns a deleted question into paid passive analysis', async t => {
@@ -2079,3 +2087,45 @@ test('an unavailable configured provider is distinct from consent OFF and never 
   assert.equal(f.session.state.aiStatus, 'OFF');
   assert.equal(f.session.state.aiStatusReason, undefined);
 });
+
+
+for (const scenario of ['APPLIED','DELIVERED','STALE_FALLBACK','ABORTED','VALIDATION_REJECTED','PROVIDER_ERROR'] as const) {
+  test('coach telemetry records '+scenario+' at the application effect boundary', async t => {
+    const budget = new ModelBudget();
+    const f = fixture(t, {name:'synthetic',mode:'CODEX',async decide(context,signal) {
+      const usage = budget.start({provider:'CODEX',model:'gpt-6-luna',reason:'EDITOR'});
+      usage.markStarted();
+      if (scenario === 'ABORTED') {
+        f.session.veto();
+        usage.abort();
+        signal.throwIfAborted();
+      }
+      if (scenario === 'PROVIDER_ERROR') {
+        usage.abort();
+        throw new CodexFailure('COACH_CODEX_INCOMPLETE');
+      }
+      usage.complete({inputTokens:40,outputTokens:7}); // absent provider cache metadata
+      if (scenario === 'VALIDATION_REJECTED') return {kind:'INVALID'};
+      if (scenario === 'DELIVERED') return {kind:'REPLY',text:'Sprawdź ten fragment.'};
+      return plan(context,[insertion]);
+    }},'main.py',undefined,true);
+    f.session.state.activeFilePath = 'main.py';
+    f.controls.autoReady = scenario !== 'STALE_FALLBACK';
+    const question = scenario === 'DELIVERED' ? '# co tu jest źle?' : '# popraw kod';
+    if (scenario === 'STALE_FALLBACK') {
+      f.adapter.savedEdit(f.studentWrite(question),'a\n');
+      await until(()=>f.events.some(e=>e.type==='CONTROL_PREPARE'),3500);
+      const event=f.events.find(e=>e.type==='CONTROL_PREPARE')!;
+      f.adapter.controlReady({requestId:event.payload.requestId,workspaceVersion:f.workspace.workspaceVersion,ready:false});
+    } else f.adapter.savedEdit(f.studentWrite(question),'a\n');
+    await until(()=>f.telemetry!.calls().some(row=>row.finishedAt!==null),3500);
+    const [row] = f.telemetry!.calls();
+    assert.equal(row.outcome,scenario);
+    assert.equal(row.measurementStatus,scenario==='ABORTED'||scenario==='PROVIDER_ERROR'?'UNMEASURED':'MEASURED');
+    assert.equal(row.tokens.cachedInput,null);
+    assert.equal(row.tokens.freshInput,null);
+    assert.equal(row.estimatedCostUsd,null);
+    if (scenario==='VALIDATION_REJECTED') assert.equal(row.tokens.total,47);
+    assert.equal(readFileSync(join(f.root,'main.py'),'utf8'),scenario==='APPLIED'?'x'+question:question);
+  });
+}

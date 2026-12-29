@@ -1,3 +1,5 @@
+import { currentCoachInvocation } from './CoachTelemetry';
+import type { ThreadResetReason } from '../../shared/coach-observability';
 import {loadCodexConfig, routeCodex, type CodexConfig} from './codexConfig';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -235,14 +237,20 @@ export class CodexCoachProvider implements CoachProvider {
     } catch { return false; }
   }
 
+  private recoverTelemetryThread = false;
+
   private previousExerciseThread(model: string, contextScopeFingerprint: string | undefined,
-    native?: NativeCoachSession): ExerciseThread | undefined {
+    native?: NativeCoachSession, mismatch?: (reason: ThreadResetReason) => void): ExerciseThread | undefined {
     if (this.exerciseThread) {
       const { model: previousModel, context } = this.exerciseThread;
+      if (previousModel !== model) mismatch?.('MODEL_CHANGED');
+      else if (context?.contextScopeFingerprint !== contextScopeFingerprint) mismatch?.('SCOPE_CHANGED');
       return previousModel === model && context?.contextScopeFingerprint === contextScopeFingerprint ? this.exerciseThread : undefined;
     }
     const saved = native?.restoreExercise?.();
     // Older checkpoints remain readable. A configured scope must match a recorded scope before resuming.
+    if (saved?.model !== undefined && saved.model !== model) mismatch?.('MODEL_CHANGED');
+    else if (saved && saved.contextScopeFingerprint !== contextScopeFingerprint) mismatch?.('SCOPE_CHANGED');
     if (!saved || saved.model !== model || saved.contextScopeFingerprint !== contextScopeFingerprint) return;
     return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens, lastInputTokens: saved.lastInputTokens,
       lastUsedAtMs: saved.lastUsedAtMs, freshTurnsRemaining: saved.freshTurnsRemaining,
@@ -288,8 +296,19 @@ export class CodexCoachProvider implements CoachProvider {
     if (this.exerciseBusy) throw Error('COACH_EXERCISE_BUSY');
     const route = routeCodex(this.configuration, context);
     const native = this.nativeSessions?.(this.exerciseScope);
-    const previous = this.previousExerciseThread(route.model, context.contextScopeFingerprint, native);
+    let reset: ThreadResetReason = this.recoverTelemetryThread ? 'ERROR_RECOVERY' : 'INITIAL';
+    const previous = this.previousExerciseThread(route.model, context.contextScopeFingerprint, native, reason => { reset = reason; });
+    this.recoverTelemetryThread = false;
     const thread = nextExerciseThread(route.model, previous);
+    // Observe the existing selection, without influencing which thread is used.
+    if (previous && thread !== previous) {
+      const idle = previous.lastUsedAtMs === undefined ? Infinity : Date.now() - previous.lastUsedAtMs;
+      reset = idle < 0 || idle >= exerciseResumeIdleMs ? 'IDLE_TIMEOUT'
+        : previous.freshTurnsRemaining ? 'ERROR_RECOVERY' : previous.turns >= 15 ? 'TURN_LIMIT' : 'INPUT_BUDGET';
+    }
+    const observation = currentCoachInvocation();
+    observation?.provider({model:route.model, effort:route.reasoning_effort, threadId:thread.id,
+      mode:thread.id ? 'resume' : 'fresh', index:thread.turns+1, reset:thread.id ? 'RESUME_OK' : reset});
     const generation = this.exerciseGeneration;
     const { editor, contract, turnContext, schema, instruction, applicationTurnRules } =
       prepareExerciseRequest(context, thread, !!native);
@@ -317,6 +336,8 @@ export class CodexCoachProvider implements CoachProvider {
           }
           // A broken stream can follow a billable request and append native history.
           // Start fresh at the next explicit request.
+          if (error.requestStarted || uncertainResumeFailures.has(error.diagnostic.code))
+            this.recoverTelemetryThread = true;
           if (thread.id && (error.requestStarted || uncertainResumeFailures.has(error.diagnostic.code)))
             this.resetExerciseThread();
           throw error;
@@ -361,6 +382,9 @@ export class CodexCoachProvider implements CoachProvider {
       throw new CodexFailure('COACH_CODEX_ABSOLUTE_EXE_REQUIRED');
     if (!this.locallyAvailable()) throw new CodexFailure('COACH_CODEX_START_FAILED');
     if(Buffer.byteLength(input)>1048576)throw new Error('COACH_CODEX_INPUT_LIMIT');
+    const observation = currentCoachInvocation();
+    if (purpose === 'REPORT') observation?.provider({model:route.model, effort:route.reasoning_effort,
+      mode:'fresh', index:1, reset:'INITIAL'});
     const scratch=await fs.mkdtemp(path.join(os.tmpdir(),'paircoach-codex-'));
     let child:ChildProcessWithoutNullStreams|undefined;let entered=false;
     let credentialHome: Awaited<ReturnType<typeof acquireCodexHome>> | undefined;
@@ -376,14 +400,18 @@ export class CodexCoachProvider implements CoachProvider {
       audit = this.startUsageAudit(details, recordUsage);
       credentialHome = await acquireCodexHome(signal);
       audit?.waited(credentialHome.authWaitMs);
+      observation?.provider({authWaitMs:credentialHome.authWaitMs, billingMode:credentialHome.billingMode()});
       const codexHome=credentialHome.directory;
       const cwd=path.join(codexHome,'work');
       privateDirectory(cwd);
       const schemaPath=path.join(scratch,'decision.schema.json');
-      await fs.writeFile(schemaPath,JSON.stringify(schema),{mode:0o600});
+      const schemaText = JSON.stringify(schema);
+      await fs.writeFile(schemaPath,schemaText,{mode:0o600});
       const modelInstructions=path.join(scratch,'instructions.md');
       const persona = purpose === 'REPORT' ? undefined : this.character.files.find(file=>file.path==='AGENTS.md')?.content.toString('utf8');
-      await fs.writeFile(modelInstructions,[persona,instruction].filter(Boolean).join('\n\n'),{mode:0o600});
+      const instructionText = [persona,instruction].filter(Boolean).join('\n\n');
+      observation?.request(input,instructionText,schemaText);
+      await fs.writeFile(modelInstructions,instructionText,{mode:0o600});
       const resumeId=thread?.id;
       const previousRollout = await locateRollout(codexHome, resumeId).catch(() => undefined);
       const args=codexCoachArgs(schemaPath,modelInstructions,route,
@@ -446,7 +474,7 @@ export class CodexCoachProvider implements CoachProvider {
         };
         // A single invocation accounts for exactly one turn. Reconnect notices
         // are allowed within it, but a second start cannot reuse that receipt.
-        let turnStarted = false;
+        let turnStarted = false, receipts = 0;
         const handleTurn = (type: 'turn.started' | 'turn.completed', usage: unknown) => {
           if (completed) throw Error();
           if (type === 'turn.started') {
@@ -464,6 +492,10 @@ export class CodexCoachProvider implements CoachProvider {
             const event=JSON.parse(raw);
             if(!event||typeof event!=='object')throw Error();
             audit?.event(event.type, event.item?.type);
+            if (event.type === 'turn.completed') receipts++;
+            if (event.type === 'turn.completed' || event.type === 'thread.started') {
+              observation?.provider({observedModel: event.model, requestId: event.request_id});
+            }
             if (event.type === 'thread.started') {
               threadId = thread ? exerciseThreadId(event.thread_id, threadId, resumeId) : event.thread_id;
               if (threadId) audit?.thread(threadId);
@@ -526,6 +558,8 @@ export class CodexCoachProvider implements CoachProvider {
           settled=true;clearTimeout(timer);signal.removeEventListener('abort',abort);
           await kill;
           exitCode = code;
+          observation?.provider({threadId:threadId ?? resumeId, receipts,
+            providerMs:processStarted === undefined ? undefined : performance.now()-processStarted});
           const hasCompleteAnswer = () => code === 0 && !exitSignal && !failure && completed &&
             answers === 1 && !answerInvalid && !signal.aborted;
           try {
