@@ -5,7 +5,16 @@ import { queueLimit, type CoachTelemetryStore } from './CoachTelemetryStore';
 export const coachTraceId = (row: CoachCall) => createHash('sha256')
   .update('paircoach:' + row.sessionHash12 + ':' + row.callHash12).digest('hex').slice(0, 32);
 const spanId = (row: CoachCall) => coachTraceId(row).slice(16);
-const nanos = (at: string) => (BigInt(Date.parse(at)) * 1_000_000n).toString();
+const unixNanos = (ms: number) => (BigInt(ms) * 1_000_000n).toString();
+const nanos = (at: string) => unixNanos(Date.parse(at));
+const resource = { attributes: [{key:'service.name',value:{stringValue:'paircoach'}}] };
+const scope = {name:'paircoach.coach', version:'1'};
+
+export interface CoachGauge {
+  name: string;
+  help: string;
+  points: {labels?: Record<string, string>; value: number}[];
+}
 
 export function localOtlpUrl(value?: string): URL | undefined {
   if (!value) return;
@@ -30,8 +39,8 @@ function attributes(obj: object, prefix: string): {key: string; value: object}[]
 
 function envelope(rows: CoachCall[]) {
   return {resourceSpans: [{
-    resource: { attributes: [{key: 'service.name', value: {stringValue: 'paircoach'}}] },
-    scopeSpans: [{scope: {name: 'paircoach.coach', version: '1'}, spans: rows.map(row => ({
+    resource,
+    scopeSpans: [{scope, spans: rows.map(row => ({
       traceId: coachTraceId(row), spanId: spanId(row), name: 'coach.' + row.reason.toLowerCase(), kind: 1,
       startTimeUnixNano: nanos(row.startedAt), endTimeUnixNano: nanos(row.finishedAt!),
       attributes: attributes(row, 'paircoach'),
@@ -40,7 +49,23 @@ function envelope(rows: CoachCall[]) {
   }]};
 }
 
-async function acknowledgement(response: Response): Promise<'accepted' | 'partial' | 'retry' | 'rejected'> {
+function metricsEnvelope(gauges: readonly CoachGauge[]) {
+  const timeUnixNano = unixNanos(Date.now());
+  return {resourceMetrics:[{resource,scopeMetrics:[{scope,metrics:gauges
+    .filter(gauge=>gauge.points.length)
+    .map(gauge=>({
+      name:'paircoach.coach.'+gauge.name,description:gauge.help,
+      gauge:{dataPoints:gauge.points.map(point=>({
+        timeUnixNano,asDouble:point.value,
+        attributes:Object.entries(point.labels ?? {}).map(([key,value])=>({key,value:{stringValue:value}}))
+      }))}
+    }))}]}]};
+}
+
+type Signal = 'traces' | 'metrics';
+type Receipt = 'accepted' | 'partial' | 'retry' | 'rejected';
+
+async function acknowledgement(response: Response, signal: Signal): Promise<Receipt> {
   if (response.status !== 200) {
     await response.body?.cancel();
     return [429, 502, 503, 504].includes(response.status) ? 'retry' : 'rejected';
@@ -61,7 +86,8 @@ async function acknowledgement(response: Response): Promise<'accepted' | 'partia
   if (!size) return 'accepted';
   const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (!result || typeof result !== 'object' || Array.isArray(result)) return 'retry';
-  const count = result.partialSuccess?.rejectedSpans ?? 0;
+  const field = signal === 'traces' ? 'rejectedSpans' : 'rejectedDataPoints';
+  const count = result.partialSuccess?.[field] ?? 0;
   const rejected = Number(count);
   if (!/^[0-9]+$/.test(String(count)) || !Number.isSafeInteger(rejected)) return 'retry';
   return rejected > 0 ? 'partial' : 'accepted';
@@ -69,28 +95,36 @@ async function acknowledgement(response: Response): Promise<'accepted' | 'partia
 
 export class CoachOtlpOutbox {
   private queue: CoachCall[];
+  private metricsPending: boolean;
   private pending: Promise<void> | undefined;
   private timer: NodeJS.Timeout | undefined;
   private readonly controller = new AbortController();
   private backoffMs = 1000;
-  readonly stats = {accepted: 0, rejected: 0, partial: 0, dropped: 0, retry: 0};
+  private closing: Promise<void> | undefined;
+  readonly stats = {accepted:0, rejected:0, partial:0, dropped:0, retry:0,
+    metrics:{accepted:0,rejected:0,partial:0,retry:0}};
 
   constructor(private readonly store: CoachTelemetryStore, private readonly endpoint: URL,
-      private readonly bytes = queueLimit) {
-    this.queue = store.readQueue();
+      private readonly gauges: () => readonly CoachGauge[], private readonly bytes = queueLimit) {
+    const saved = store.readQueue();
+    this.queue = saved.rows;
+    this.metricsPending = saved.metricsPending;
     this.schedule(0);
   }
 
   get size() { return this.queue.length; }
 
-  private persist(rows: CoachCall[]) {
-    let serialized = rows.map(row => JSON.stringify(row));
-    let bytes = serialized.reduce((n, row) => n + Buffer.byteLength(row) + 1, 1);
+  private persist(rows: CoachCall[], metricsPending = this.metricsPending) {
+    const prefix = '{"metricsPending":'+metricsPending+',"rows":[';
+    const suffix = ']}';
+    const serialized = rows.map(row => JSON.stringify(row));
+    let bytes = serialized.reduce((n,row)=>n+Buffer.byteLength(row)+1,Buffer.byteLength(prefix+suffix));
+    if (serialized.length) bytes--;
     let drop = 0;
-    while (bytes > this.bytes && drop < serialized.length) bytes -= Buffer.byteLength(serialized[drop++]) + 1;
-    serialized = serialized.slice(drop);
-    this.store.writeQueue('[' + serialized.join(',') + ']');
+    while (bytes > this.bytes && drop < serialized.length) bytes -= Buffer.byteLength(serialized[drop++])+1;
+    this.store.writeQueue(prefix+serialized.slice(drop).join(',')+suffix);
     this.queue = rows.slice(drop);
+    this.metricsPending = metricsPending;
     this.stats.dropped += drop;
   }
 
@@ -106,7 +140,7 @@ export class CoachOtlpOutbox {
   }
 
   private schedule(ms: number) {
-    if (this.controller.signal.aborted) return;
+    if (this.closing || this.controller.signal.aborted) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.pending = this.flush().catch(() => this.retry()).finally(() => { this.pending = undefined; });
@@ -120,31 +154,60 @@ export class CoachOtlpOutbox {
     this.backoffMs = Math.min(60_000, this.backoffMs * 2);
   }
 
-  private async flush(): Promise<void> {
-    if (!this.size) return;
-    const due = (call: CoachCall) => call.intent === 'HINT' && call.reason === 'EDITOR' && call.supersededByEditMs === null
-      ? Date.parse(call.startedAt) + 30_001 : 0;
-    const now = Date.now();
-    const batch = this.queue.filter(row => due(row) <= now).slice(0, 16);
-    if (!batch.length) { this.schedule(Math.max(1, Math.min(...this.queue.map(due)) - now)); return; }
-    const response = await fetch(this.endpoint, {
-      method: 'POST', redirect: 'error', headers: {'Content-Type': 'application/json'},
-      signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(2000)]),
-      body: JSON.stringify(envelope(batch))
-    });
-    const result = await acknowledgement(response);
-    if (this.controller.signal.aborted) return;
-    if (result === 'retry') { this.retry(); return; }
-    const sent = new Set(batch.map(row => row.callHash12));
-    this.persist(this.queue.filter(row => !sent.has(row.callHash12)));
-    this.stats[result] += batch.length;
-    this.backoffMs = 1000;
-    if (this.size) this.schedule(0);
+  private async send(signal: Signal, body: object, deadline: AbortSignal): Promise<Receipt> {
+    try {
+      const response = await fetch(new URL('/v1/'+signal,this.endpoint), {
+        method:'POST', redirect:'error',headers:{'Content-Type':'application/json'},
+        signal:deadline,body:JSON.stringify(body)
+      });
+      return await acknowledgement(response,signal);
+    } catch { return 'retry'; }
   }
 
-  async close() {
-    this.controller.abort();
+  private async flush(force = false): Promise<void> {
+    const due = (call: CoachCall) => call.intent === 'HINT' && call.reason === 'EDITOR' && call.supersededByEditMs === null
+      ? Date.parse(call.startedAt)+30_001 : 0;
+    const now = Date.now();
+    const batch = this.queue.filter(row=>force || due(row)<=now).slice(0,16);
+    const deadline = AbortSignal.any([this.controller.signal,AbortSignal.timeout(2000)]);
+    let retry = false;
+    if (batch.length) {
+      const result = await this.send('traces',envelope(batch),deadline);
+      if (result === 'retry') retry = true;
+      else {
+        const sent = new Set(batch.map(row=>row.callHash12));
+        // Acknowledge traces and retain the need to push metrics in one write.
+        this.persist(this.queue.filter(row=>!sent.has(row.callHash12)),true);
+        this.stats[result] += batch.length;
+      }
+    }
+    if (this.metricsPending) {
+      const result = await this.send('metrics',metricsEnvelope(this.gauges()),deadline);
+      this.stats.metrics[result]++;
+      if (result === 'retry') retry = true;
+      else this.persist(this.queue,false);
+    }
+    if (retry) this.retry();
+    else {
+      this.backoffMs = 1000;
+      if (this.size) this.schedule(Math.max(0,Math.min(...this.queue.map(due))-Date.now()));
+    }
+  }
+
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     clearTimeout(this.timer);
-    await this.pending;
+    this.timer = undefined;
+    this.closing = this.finishClose();
+    return this.closing;
+  }
+
+  private async finishClose() {
+    // Let an admitted batch settle before touching the durable queue again.
+    try {
+      await this.pending;
+      await this.flush(true);
+    } catch { this.stats.retry++; }
+    finally { this.controller.abort(); }
   }
 }

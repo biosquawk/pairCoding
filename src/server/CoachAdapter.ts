@@ -443,6 +443,9 @@ export class CoachAdapter {
     const unavailable = this.historyPreview(context, history, decision);
     if (!current()) return;
     if (unavailable) return unavailable;
+    // The model's history selection passed validation and produced a preview.
+    // The follow-up response has its own receipt and may fail independently.
+    this.telemetryEffects?.calls.at(-1)?.call.finish('DELIVERED');
     renewDeadline();
     const raw = await this.invokeProvider(context, pending, signal);
     this.observedAnswer();

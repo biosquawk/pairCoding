@@ -9,7 +9,7 @@ import { estimateTokenCredits, tokenUsageReasons, type TokenUsageCall, type Toke
 import type { CoachContext } from './context';
 import { requestsAnnotations } from './editorRequest';
 import { CoachTelemetryStore, type StoredCall } from './CoachTelemetryStore';
-import { CoachOtlpOutbox, localOtlpUrl } from './CoachOtlpOutbox';
+import { CoachOtlpOutbox, localOtlpUrl, type CoachGauge } from './CoachOtlpOutbox';
 
 export const hash12 = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 12);
 const ids = new Set<string>([...coachFailureCodes, 'COACH_CODEX_ABORTED', 'COACH_CODEX_FAILED', 'COACH_CODEX_INPUT_LIMIT',
@@ -43,7 +43,9 @@ const count = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0 ? Number
 const millis = (v: unknown) => number(v) === null ? null : Math.round(Number(v));
 
 function payloadSizes(input: string, instruction: string, schema?: string): NonNullable<CoachCall['payloadBytes']> {
-  const payload = JSON.parse(input);
+  let payload: Record<string, unknown> | null = null;
+  try { payload = JSON.parse(input); }
+  catch { /* Plain text contributes to totalInput but has no JSON sections. */ }
   const bytes = (...keys: string[]) => keys.reduce((n, key) =>
     n + (payload?.[key] === undefined ? 0 : Buffer.byteLength(JSON.stringify(payload[key]))), 0);
   return {
@@ -195,7 +197,7 @@ export class CoachTelemetry {
     this.ordinal = Math.max(0, ...rows.map(event => event.call.ordinal));
 
     const endpoint = this.endpoint, store = this.store;
-    if (endpoint) this.export(() => { this.outbox = new CoachOtlpOutbox(store, endpoint, this.options.outboxBytes); });
+    if (endpoint) this.export(() => { this.outbox = new CoachOtlpOutbox(store,endpoint,()=>coachGauges(this.calls(),this.health()),this.options.outboxBytes); });
     for (const event of rows) {
       if (event.call.finishedAt !== null) continue;
       const call: CoachCall = {...event.call, finishedAt:new Date().toISOString(),outcome:'ABORTED',
@@ -209,12 +211,13 @@ export class CoachTelemetry {
     const secrets = [...(this.options.secrets ?? []), process.env.OPENAI_API_KEY, process.env.GEMINI_API_KEY];
     if (secrets.some(secret => secret && value.includes(secret))) return null;
     // Keep known public model naming families. Arbitrary IDs and paths stay opaque.
-    return /^(gpt-|codex-|gemini-|o[134](?:-|$))[a-zA-Z0-9._-]*$/.test(value) ? value : 'sha256:' + hash12(value);
+    const model = value.replace(/^models\//,'');
+    return /^(gpt-|codex-|gemini-|o[134](?:-|$))[a-zA-Z0-9._-]*$/.test(model) ? model : 'sha256:' + hash12(model);
   }
 
   cost(call: CoachCall, usage: TokenUsageCall) {
     if (call.billingMode === 'subscription') call.estimatedCredits = number(estimateTokenCredits(usage));
-    const rate = this.prices.get(call.observedModel ?? call.requestedModel ?? '');
+    const rate = this.prices.get(call.observedModel ?? '') ?? this.prices.get(call.requestedModel ?? '');
     const {freshInput, cachedInput, output} = call.tokens;
     if (call.billingMode === 'payg_api' && rate && freshInput !== null && cachedInput !== null && output !== null)
       call.estimatedCostUsd = number((freshInput*rate.input + cachedInput*rate.cachedInput + output*rate.output)/1_000_000);
@@ -327,19 +330,36 @@ function knownSum(rows: CoachCall[], get: (row:CoachCall)=>number|null): number 
 }
 const ratio = (a: number | null, b: number | null) => a !== null && b !== null && b > 0 ? a / b : null;
 
+function warmTurns(rows: CoachCall[]): CoachCall[] {
+  const previous = new Map<string, number>();
+  return rows.filter(row=>{
+    if (row.reason === 'REPORT' || row.reason === 'REPORT_RETRY') return false;
+    let warm = (row.threadTurnIndex ?? 0)>1;
+    if (row.requestedModel !== null) {
+      const key = JSON.stringify([row.sessionHash12,row.provider,row.requestedModel]);
+      const at = Date.parse(row.startedAt);
+      const elapsed = at-(previous.get(key) ?? -Infinity);
+      if (row.turnMode === 'stateless') warm = elapsed>=0 && elapsed<=600_000;
+      previous.set(key,at);
+    } else if (row.turnMode === 'stateless') warm = false;
+    return warm && row.tokens.input !== null && row.tokens.cachedInput !== null;
+  });
+}
+
 export function summarize(rows: CoachCall[]): CoachSessionSummary {
-  const warm = rows.filter((row,i) => (row.threadTurnIndex ?? 0) > 1 || (row.turnMode === 'stateless' && i > 0))
-    .filter(row => row.tokens.input !== null && row.tokens.cachedInput !== null);
+  const warm = warmTurns(rows);
   const settled = rows.filter(row => row.finishedAt !== null);
   const measured = settled.filter(row => row.tokens.total !== null);
   const fresh = knownSum(settled, row=>row.tokens.freshPlusOutput);
-  const actions = settled.filter(row=>row.outcome==='APPLIED' || row.outcome==='DELIVERED').length;
+  const actions = settled.filter(row=>row.outcome==='APPLIED' ||
+    row.outcome==='DELIVERED' && row.decisionKind!=='HISTORY_READ').length;
   return {sessionHash12:rows[0].sessionHash12, projectId:rows[0].projectId, startedAt:rows[0].startedAt,
     lastActivityAt:rows.reduce((last,row) => [last,row.finishedAt ?? row.startedAt].sort()[1], rows[0].startedAt),
     calls:rows.length, pending:rows.length-settled.length, unmeasured:settled.filter(row=>row.measurementStatus==='UNMEASURED').length,
     measured:measured.length, unknownFresh:settled.filter(row=>row.tokens.freshPlusOutput===null).length,
     priced:settled.filter(row=>row.estimatedCostUsd!==null).length, credited:settled.filter(row=>row.estimatedCredits!==null).length,
-    wastedTokenRatio:ratio(knownSum(measured, row => wasted.has(row.outcome ?? '') || row.supersededByEditMs !== null ? row.tokens.total : 0),
+    wastedTokenRatio:ratio(knownSum(measured, row => wasted.has(row.outcome ?? '') || row.supersededByEditMs !== null ||
+      row.outcome === 'SILENT' && row.errorCode === 'COACH_EMPTY_RESPONSE' ? row.tokens.total : 0),
       knownSum(measured,row=>row.tokens.total)),
     warmCacheHitRatio:ratio(knownSum(warm,row=>row.tokens.cachedInput),knownSum(warm,row=>row.tokens.input)),
     freshTokensPerAppliedAction:ratio(fresh,actions),
@@ -356,31 +376,37 @@ export function sessionSummaries(rows: CoachCall[]) {
   return [...sessions.values()].map(summarize).sort((a,b)=>b.lastActivityAt.localeCompare(a.lastActivityAt));
 }
 
-export function coachMetrics(rows: CoachCall[], health: ReturnType<CoachTelemetry['health']>) {
-  const name = 'paircoach_coach_';
-  const lines: string[] = [];
-  const gauge = (metric: string, help: string, samples: string[]) => {
-    lines.push('# HELP '+name+metric+' '+help, '# TYPE '+name+metric+' gauge',
-      ...samples.map(sample=>name+metric+sample));
-  };
-  gauge('calls_retained','Calls in the bounded local retention window.', observedProviders.flatMap(provider =>
-    coachOutcomes.map(outcome => '{provider="'+provider+'",outcome="'+outcome+'"} '+
-      rows.filter(row=>row.provider===provider && row.outcome===outcome).length)));
-  gauge('tokens_retained','Known token counts in the bounded local retention window.', observedProviders.flatMap(provider =>
-    (['input','cachedInput','freshInput','output','reasoning','total'] as const).flatMap(kind => {
-      const total = knownSum(rows.filter(row=>row.provider===provider),row=>row.tokens[kind]);
-      return total === null ? [] : ['{provider="'+provider+'",kind="'+kind+'"} '+total];
+function coachGauges(rows: CoachCall[], health: ReturnType<CoachTelemetry['health']>): CoachGauge[] {
+  const gauges: CoachGauge[] = [];
+  const gauge = (name: string, help: string, points: CoachGauge['points']) => gauges.push({name,help,points});
+  gauge('calls_retained','Calls in the bounded local retention window.',observedProviders.flatMap(provider =>
+    coachOutcomes.map(outcome=>({labels:{provider,outcome},value:rows.filter(row=>row.provider===provider && row.outcome===outcome).length}))));
+  gauge('tokens_retained','Known token counts in the bounded local retention window.',observedProviders.flatMap(provider =>
+    (['input','cachedInput','freshInput','output','reasoning','total'] as const).flatMap(kind=>{
+      const value = knownSum(rows.filter(row=>row.provider===provider),row=>row.tokens[kind]);
+      return value === null ? [] : [{labels:{provider,kind},value}];
     })));
   const last = sessionSummaries(rows)[0];
-  const metrics = {wasted_token_ratio:last?.wastedTokenRatio, warm_cache_hit_ratio:last?.warmCacheHitRatio,
-    fresh_tokens_per_applied_action:last?.freshTokensPerAppliedAction, estimated_cost_usd:last?.totalEstimatedCostUsd,
+  const metrics = {wasted_token_ratio:last?.wastedTokenRatio,warm_cache_hit_ratio:last?.warmCacheHitRatio,
+    fresh_tokens_per_applied_action:last?.freshTokensPerAppliedAction,estimated_cost_usd:last?.totalEstimatedCostUsd,
     estimated_credits:last?.totalEstimatedCredits};
   for (const [key,value] of Object.entries(metrics))
-    gauge(key,'Most recently active session within local retention.',value == null ? [] : [' '+value]);
-  gauge('observations_dropped','Records dropped by the in-process writer since startup.', [' '+health.dropped]);
-  gauge('outbox_dropped','Records evicted by the durable outbox since startup.', [' '+(health.export?.dropped ?? 0)]);
-  gauge('outbox_queued','Records waiting for the local OTLP collector.', [' '+health.exportQueued]);
-  gauge('storage_error','A telemetry history operation failed since process start.', [' '+Number(health.storageError)]);
-  gauge('outbox_storage_error','A durable outbox operation failed since process start.', [' '+Number(health.exportError)]);
-  return lines.join('\n') + '\n';
+    gauge(key,'Most recently active session within local retention.',value == null ? [] : [{value}]);
+  gauge('observations_dropped','Records dropped by the in-process writer since startup.',[{value:health.dropped}]);
+  gauge('outbox_dropped','Records evicted by the durable outbox since startup.',[{value:health.export?.dropped ?? 0}]);
+  gauge('outbox_queued','Records waiting for the local OTLP collector.',[{value:health.exportQueued}]);
+  gauge('storage_error','A telemetry history operation failed since process start.',[{value:Number(health.storageError)}]);
+  gauge('outbox_storage_error','A durable outbox operation failed since process start.',[{value:Number(health.exportError)}]);
+  return gauges;
+}
+
+export function coachMetrics(rows: CoachCall[], health: ReturnType<CoachTelemetry['health']>) {
+  return coachGauges(rows,health).map(({name,help,points})=>{
+    const metric = 'paircoach_coach_'+name;
+    const series = points.map(({labels,value})=> {
+      const labelset = labels ? '{'+Object.entries(labels).map(([key,v])=>key+'='+JSON.stringify(v)).join(',')+'}' : '';
+      return metric+labelset+' '+value;
+    });
+    return ['# HELP '+metric+' '+help,'# TYPE '+metric+' gauge',...series].join('\n');
+  }).join('\n')+'\n';
 }

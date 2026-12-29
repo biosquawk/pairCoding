@@ -86,11 +86,15 @@ export class CoachTelemetryStore {
     return true;
   }
 
-  readQueue(): CoachCall[] {
+  readQueue(): {rows: CoachCall[]; metricsPending: boolean} {
     const bytes = readRecord(this.outbox, queueLimit, true);
-    if (!bytes) return [];
-    const queue: CoachCall[] = JSON.parse(bytes.toString('utf8'));
-    if (!Array.isArray(queue) || queue.some(row => !/^[a-f0-9]{12}$/.test(row?.callHash12))) throw Error('OBSERVABILITY_OUTBOX_FORMAT');
+    if (!bytes) return {rows: [], metricsPending: false};
+    const value = JSON.parse(bytes.toString('utf8'));
+    // Existing trace-only queues are replayed in the new format.
+    const queue = Array.isArray(value) ? {rows:value, metricsPending:false} : value;
+    if (!Array.isArray(queue?.rows) || typeof queue.metricsPending !== 'boolean' ||
+        queue.rows.some((row: CoachCall) => !/^[0-9a-f]{12}$/.test(row?.callHash12)))
+      throw Error('OBSERVABILITY_OUTBOX_FORMAT');
     return queue;
   }
 

@@ -1,4 +1,4 @@
-import { CoachTelemetry } from '../../src/server/coach/CoachTelemetry';
+import { CoachTelemetry, sessionSummaries } from '../../src/server/coach/CoachTelemetry';
 import { ModelBudget } from '../../src/server/coach/ModelBudget';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -2129,3 +2129,47 @@ for (const scenario of ['APPLIED','DELIVERED','STALE_FALLBACK','ABORTED','VALIDA
     assert.equal(readFileSync(join(f.root,'main.py'),'utf8'),scenario==='APPLIED'?'x'+question:question);
   });
 }
+
+for(const valid of [true,false]) {
+  test('two-call HISTORY_READ telemetry keeps the validated first decision when final reply valid='+valid,async t=>{
+    const budget=new ModelBudget();
+    const f=fixture(t,{name:'history fixture',mode:'CODEX',async decide(context) {
+      const reading=!!context.fileHistory?.preview;
+      const usage=budget.start({provider:'CODEX',model:'gpt-6-luna',reason:reading?'HISTORY':'CHAT'});
+      usage.complete({inputTokens:20,cachedInputTokens:10,outputTokens:5});
+      if (!reading) return {kind:'HISTORY_READ',action:'UNDO',steps:1};
+      assert.equal(context.fileHistory?.preview?.content,'a\n');
+      return valid ? {kind:'REPLY',text:'Było a.'} : {kind:'INVALID'};
+    }},'main.py',undefined,true);
+    f.session.state.activeFilePath='main.py';
+    f.studentWrite('b\n');
+    f.adapter.trigger('CHAT',chat('telemetry-history','Pokaż poprzednią wersję.'));
+    await until(()=>f.telemetry!.calls().filter(row=>row.finishedAt!==null).length===2);
+    const rows=f.telemetry!.calls();
+    assert.deepEqual(rows.map(row=>[row.reason,row.decisionKind,row.outcome,row.tokens.total]),[
+      ['CHAT','HISTORY_READ','DELIVERED',25],
+      ['HISTORY',valid?'REPLY':null,valid?'DELIVERED':'VALIDATION_REJECTED',25]
+    ]);
+    const summary=sessionSummaries(rows)[0];
+    assert.equal(summary.freshTokensPerAppliedAction,valid?30:null);
+    assert.equal(summary.wastedTokenRatio,valid?0:0.5);
+  });
+}
+
+test('explicit SILENT with empty response spends measured tokens without delivering an action',async t=>{
+  const budget=new ModelBudget();
+  const f=fixture(t,{name:'silent fixture',mode:'CODEX',async decide(context) {
+    budget.start({provider:'CODEX',model:'gpt-6-luna',reason:'EDITOR'}).complete({inputTokens:10,cachedInputTokens:8,outputTokens:1});
+    return context.editorRequest?.text.includes('inaczej') ? {kind:'SILENT',reason:'fixture'} : {kind:'REPLY',text:'Hint'};
+  }},'main.py',undefined,true);
+  f.session.state.activeFilePath='main.py';
+  // Capture the before image before the write, just like the editor SAVE path.
+  f.adapter.savedEdit(f.studentWrite('# co tu jest źle?'),'a\n');
+  await until(()=>f.telemetry!.calls().some(row=>row.finishedAt!==null));
+  f.adapter.savedEdit(f.studentWrite('# jak to inaczej zapisać?'),'# co tu jest źle?');
+  await until(()=>f.telemetry!.calls().filter(row=>row.finishedAt!==null).length===2);
+  const rows=f.telemetry!.calls();
+  assert.equal(rows[1].outcome,'SILENT');
+  assert.equal(rows[1].errorCode,'COACH_EMPTY_RESPONSE');
+  assert.equal(sessionSummaries(rows)[0].wastedTokenRatio,0.5);
+});
