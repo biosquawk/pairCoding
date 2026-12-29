@@ -37,13 +37,26 @@ function attributes(obj: object, prefix: string): {key: string; value: object}[]
   });
 }
 
-function envelope(rows: CoachCall[]) {
+type SpanBudget = {
+  wastedTokens: number | null;
+  warmInput: number;
+  warmCachedInput: number;
+  effectiveAction: number;
+  measuredCall: number;
+  unmeasuredCall: number;
+  costUsdNano: number;
+  creditsNano: number;
+};
+
+function envelope(rows: CoachCall[], budget: (call: CoachCall) => SpanBudget) {
   return {resourceSpans: [{
     resource,
     scopeSpans: [{scope, spans: rows.map(row => ({
       traceId: coachTraceId(row), spanId: spanId(row), name: 'coach.' + row.reason.toLowerCase(), kind: 1,
-      startTimeUnixNano: nanos(row.startedAt), endTimeUnixNano: nanos(row.finishedAt!),
-      attributes: attributes(row, 'paircoach'),
+      startTimeUnixNano: nanos(row.startedAt),
+      // Tempo search needs a positive span duration even for same-millisecond turns.
+      endTimeUnixNano: unixNanos(Math.max(Date.parse(row.finishedAt!), Date.parse(row.startedAt) + 1)),
+      attributes: attributes({...row,budget:budget(row)}, 'paircoach'),
       status: {code: ['VALIDATION_REJECTED', 'PROVIDER_ERROR', 'TIMEOUT'].includes(row.outcome ?? '') ? 2 : 0}
     }))}]
   }]};
@@ -68,7 +81,8 @@ type Receipt = 'accepted' | 'partial' | 'retry' | 'rejected';
 async function acknowledgement(response: Response, signal: Signal): Promise<Receipt> {
   if (response.status !== 200) {
     await response.body?.cancel();
-    return [429, 502, 503, 504].includes(response.status) ? 'retry' : 'rejected';
+    const status = response.status;
+    return status === 429 || (status >= 500 && status <= 599) ? 'retry' : 'rejected';
   }
   if (!response.body) return 'accepted';
   const reader = response.body.getReader();
@@ -105,7 +119,9 @@ export class CoachOtlpOutbox {
     metrics:{accepted:0,rejected:0,partial:0,retry:0}};
 
   constructor(private readonly store: CoachTelemetryStore, private readonly endpoint: URL,
-      private readonly gauges: () => readonly CoachGauge[], private readonly bytes = queueLimit) {
+      private readonly gauges: () => readonly CoachGauge[],
+      private readonly budgetFor: (batch: CoachCall[]) => (call: CoachCall) => SpanBudget,
+      private readonly bytes = queueLimit) {
     const saved = store.readQueue();
     this.queue = saved.rows;
     this.metricsPending = saved.metricsPending;
@@ -172,7 +188,7 @@ export class CoachOtlpOutbox {
     const deadline = AbortSignal.any([this.controller.signal,AbortSignal.timeout(2000)]);
     let retry = false;
     if (batch.length) {
-      const result = await this.send('traces',envelope(batch),deadline);
+      const result = await this.send('traces',envelope(batch,this.budgetFor(batch)),deadline);
       if (result === 'retry') retry = true;
       else {
         const sent = new Set(batch.map(row=>row.callHash12));

@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "runtime:prepare": "node scripts/runtime-prepare-cli.mjs",
     "coverage": "node scripts/coverage.mjs",
-    "test:coverage": "node scripts/coverage.mjs --tests"
+    "test:coverage": "node scripts/coverage.mjs --tests",
+    "observability": "node scripts/observability.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

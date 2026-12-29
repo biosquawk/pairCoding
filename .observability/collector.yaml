@@ -1,0 +1,36 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        max_request_body_size: 2097152
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 192
+    spike_limit_mib: 48
+exporters:
+  otlphttp/tempo:
+    endpoint: http://tempo:4318
+    timeout: 1s
+    retry_on_failure:
+      enabled: false
+    sending_queue:
+      enabled: false
+  otlphttp/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+    timeout: 1s
+    retry_on_failure:
+      enabled: false
+    sending_queue:
+      enabled: false
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter]
+      exporters: [otlphttp/tempo]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter]
+      exporters: [otlphttp/prometheus]
