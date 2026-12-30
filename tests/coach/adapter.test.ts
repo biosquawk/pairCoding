@@ -2190,7 +2190,7 @@ test('OPENAI_URL delivers chat and editor hints, writes through the gate, and re
         {kind:'REPLY',text:'Oto wskazówka. '+key};
       return Response.json({status:nr===3?'incomplete':'completed',model:'gpt-fixture-observed',
         usage:{input_tokens:100,output_tokens:10,...(nr===6?{}:{input_tokens_details:{cached_tokens:40}})},
-        output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({decision})}]}]},
+        output:[{type:'message',role:'assistant',content:[{type:'output_text',text:JSON.stringify({decision})}]}]},
         {headers:{'x-request-id':'fixture-id-'+nr}});
     });
   const f=fixture(t,provider,'main.py',undefined,true,JSON.stringify({'gpt-fixture':{input:2,cachedInput:1,output:3}}));
@@ -2241,4 +2241,20 @@ test('OPENAI_URL delivers chat and editor hints, writes through the gate, and re
   assert.doesNotMatch(JSON.stringify(calls),new RegExp(key));
   assert.doesNotMatch(JSON.stringify(f.events),new RegExp(key));
   assert.doesNotMatch(JSON.stringify(telemetry.calls()),new RegExp(key));
+});
+
+
+test('OPENAI_URL records a domain MUTE rejection as COACH_RESPONSE_REJECTED', async t => {
+  const f = fixture(t, {name:'http fixture',mode:'OPENAI_URL',
+    async decide(ctx) {
+      return {kind:'MUTE',durationSeconds:1,sourceUserMessageId:ctx.messages.at(-1)!.messageId};
+    }}, 'main.py', undefined, true);
+  f.adapter.trigger('CHAT',chat('quoted-mute','W pliku napisano: wycisz trenera'));
+  await until(() => f.telemetry!.calls()[0]?.finishedAt != null);
+  const [call] = f.telemetry!.calls();
+  assert.equal(call.provider,'OPENAI_URL');
+  assert.equal(call.outcome,'VALIDATION_REJECTED');
+  assert.equal(call.errorCode,'COACH_RESPONSE_REJECTED');
+  assert.equal(f.events.find(event=>event.type==='ERROR')?.payload.code,'COACH_RESPONSE_REJECTED');
+  assert.notEqual(f.session.getSession().coachMode,'MUTED_MANUAL');
 });

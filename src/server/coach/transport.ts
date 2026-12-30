@@ -36,9 +36,12 @@ export function usageOf(value: unknown): Usage | undefined {
   const usage = object(value);
   const inputTokens = count(usage?.input_tokens), outputTokens = count(usage?.output_tokens);
   if (inputTokens === undefined || outputTokens === undefined) return;
-  return {inputTokens, outputTokens,
-    cachedInputTokens: count(object(usage?.input_tokens_details)?.cached_tokens ?? usage?.cached_input_tokens),
-    reasoningTokens: count(object(usage?.output_tokens_details)?.reasoning_tokens)};
+  const cached = count(object(usage?.input_tokens_details)?.cached_tokens ?? usage?.cached_input_tokens);
+  const reasoning = count(object(usage?.output_tokens_details)?.reasoning_tokens);
+  const result: Usage = {inputTokens, outputTokens};
+  if (cached !== undefined && cached <= inputTokens) result.cachedInputTokens = cached;
+  if (reasoning !== undefined && reasoning <= outputTokens) result.reasoningTokens = reasoning;
+  return result;
 }
 
 async function boundedBody(response: Response): Promise<string> {
@@ -66,21 +69,20 @@ function decode(source: string): unknown {
 }
 
 function outputOf(data: Record<string, unknown> | undefined): unknown {
-  if (data?.status !== 'completed') throw new Fault('INVALID', true);
+  if (data?.status !== 'completed' || !Array.isArray(data.output)) throw new Fault('INVALID', true);
+  const messages = data.output.map(object).filter(item => item?.type !== 'reasoning');
+  const message = messages[0];
+  if (messages.length !== 1 || message?.type !== 'message' || message.role !== 'assistant' ||
+      !Array.isArray(message.content)) throw new Fault('INVALID', true);
   const parts: string[] = [];
-  if (Array.isArray(data.output)) {
-    for (const raw of data.output) {
-      const item = object(raw);
-      if (item?.type === 'reasoning') continue;
-      if (item?.type !== 'message' || !Array.isArray(item.content)) throw new Fault('INVALID', true);
-      for (const rawPart of item.content) {
-        const part = object(rawPart);
-        if (part?.type !== 'output_text' || typeof part.text !== 'string') throw new Fault('INVALID', true);
-        parts.push(part.text);
-      }
-    }
+  for (const rawPart of message.content) {
+    const part = object(rawPart);
+    if (part?.type !== 'output_text' || typeof part.text !== 'string') throw new Fault('INVALID', true);
+    parts.push(part.text);
   }
-  return decode(parts.length ? parts.join('') : text(data.output_text) ?? '');
+  const output = parts.join('');
+  if (!output.trim()) throw new Fault('INVALID', true);
+  return decode(output);
 }
 
 function endpointOf(config: ResponsesConfig, timeoutMs: number): string {

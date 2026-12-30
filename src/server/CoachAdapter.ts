@@ -493,8 +493,8 @@ export class CoachAdapter {
       else this.error(error.message, text);
       return;
     }
-    if (error instanceof Fault || (this.provider.mode === 'OPENAI_URL' && error instanceof CoachResponseRejected)) {
-      const status = httpCoachFailure(error instanceof Fault ? error : new Fault('INVALID', true));
+    if (error instanceof Fault) {
+      const status = httpCoachFailure(error);
       this.failStatus(status.reason, { code: status.diagnostic });
       const messages = locale === 'en'
         ? ['The coach reached its HTTP time limit.', 'The coach HTTP response was rejected.', 'The coach HTTP provider is temporarily unavailable.']
@@ -549,8 +549,8 @@ export class CoachAdapter {
 
   private observedFailure(effects: TelemetryEffects | undefined, error: unknown) {
     if (!effects || effects.outcome === 'APPLIED' || effects.outcome === 'TIMEOUT') return;
-    if (error instanceof Fault || (this.provider.mode === 'OPENAI_URL' && error instanceof CoachResponseRejected)) {
-      const failure = httpCoachFailure(error instanceof Fault ? error : new Fault('INVALID', true));
+    if (error instanceof Fault) {
+      const failure = httpCoachFailure(error);
       effects.outcome = failure.outcome;
       effects.code = failure.code;
       return;
