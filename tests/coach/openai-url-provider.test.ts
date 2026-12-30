@@ -157,7 +157,7 @@ test('OPENAI_URL composes the persona with Codex stateless instructions and skip
     prompts.push(JSON.parse(String(init?.body)).instructions);
     return Response.json(wire({decision:{kind:'REPLY',text:'Wskazówka.'}}));
   });
-  const expected = [persona,statelessExercise(context,config.model).instructions].filter(Boolean).join('\n\n');
+  const expected = [persona,statelessExercise(context).instructions].filter(Boolean).join('\n\n');
   await provider.decide(context,new AbortController().signal);
   assert.deepEqual(prompts,[expected]);
   const cancelled = new Error('test cancellation');

@@ -2244,6 +2244,43 @@ test('OPENAI_URL delivers chat and editor hints, writes through the gate, and re
 });
 
 
+test('OPENAI_URL rejects wire-valid decisions outside the current turn permissions', async t => {
+  const cases = [
+    {intent:'HINT', cue:'# co tu jest źle?', decision:{kind:'EDIT',steps:[{startLine:1,deleteLines:1,insertText:'b'}]}},
+    {intent:'EDIT', cue:'# popraw tę metodę', decision:{kind:'HINT',text:'Try changing the value.',evidenceIndices:null}},
+    {intent:'CHAT', decision:{kind:'MUTE',durationSeconds:1}},
+    {intent:'CHAT', decision:{kind:'HISTORY_APPLY',action:'UNDO'}},
+  ] as const;
+  for (const scenario of cases) await t.test(scenario.decision.kind, async t => {
+    const provider = new OpenAiUrlCoachProvider({url:'https://test.invalid/v1/responses',key:'synthetic-key',model:'gpt-fixture'},
+      new ModelBudget(), async (_url, init) => {
+        const {input, text} = JSON.parse(String(init?.body));
+        const kind = scenario.decision.kind === 'EDIT' ? 'EDIT_STEPS' : scenario.decision.kind;
+        assert.ok(!JSON.parse(input).allowedDecisions.includes(kind));
+        assert.ok(text.format.schema.properties.decision.anyOf.some(
+          (branch: {properties:{kind:{const:string}}}) => branch.properties.kind.const === scenario.decision.kind));
+        return Response.json({status:'completed',usage:{input_tokens:100,output_tokens:10},
+          output:[{type:'message',role:'assistant',content:[{type:'output_text',text:JSON.stringify({decision:scenario.decision})}]}]});
+      });
+    const f = fixture(t, provider, 'main.py', undefined, true);
+    f.session.noteCommittedEditorPath('main.py');
+    let expectedSource = 'a\n';
+    if ('cue' in scenario) {
+      expectedSource += scenario.cue + '\n';
+      f.adapter.savedEdit(f.studentWrite(expectedSource),'a\n','TYPING');
+    } else {
+      f.adapter.trigger('CHAT',chat('ordinary-question','Co robi ten kod?'));
+    }
+    await until(() => f.telemetry!.calls()[0]?.finishedAt != null);
+    const [call] = f.telemetry!.calls();
+    assert.equal(call.intent,scenario.intent);
+    assert.equal(call.measurementStatus,'MEASURED');
+    assert.equal(call.outcome,'VALIDATION_REJECTED');
+    assert.equal(call.errorCode,'COACH_HTTP_INVALID');
+    assert.equal(readFileSync(join(f.root,'main.py'),'utf8'),expectedSource);
+  });
+});
+
 test('OPENAI_URL records a domain MUTE rejection as COACH_RESPONSE_REJECTED', async t => {
   const f = fixture(t, {name:'http fixture',mode:'OPENAI_URL',
     async decide(ctx) {
