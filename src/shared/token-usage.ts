@@ -14,7 +14,7 @@ export interface TokenCounts {
 
 export interface TokenUsageCall {
   callId: string;
-  provider: 'CODEX' | 'GEMINI';
+  provider: 'CODEX' | 'GEMINI' | 'OPENAI_URL';
   model: string;
   reason: TokenUsageReason;
   startedAt: string;
@@ -53,7 +53,7 @@ const totals = { ...object({ ...aggregate, reasoningTokens: nullable(integer()),
   observedSubtotal: object({ inputTokens: integer(), cachedInputTokens: integer(), outputTokens: integer(), reasoningTokens: integer() }),
   estimatedCredits: { type: 'number', minimum: 0 } }), required: Object.keys(aggregate) };
 export const TokenUsageCallSchema = object({
-  callId: id, provider: enumeration('CODEX', 'GEMINI'), model: string(128), reason: enumeration(...tokenUsageReasons),
+  callId: id, provider: enumeration('CODEX', 'GEMINI', 'OPENAI_URL'), model: string(128), reason: enumeration(...tokenUsageReasons),
   startedAt: date, status: enumeration('PENDING', 'MEASURED', 'UNMEASURED'), counts: nullable(counts),
 });
 export const TokenUsageViewSchema = object({

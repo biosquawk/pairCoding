@@ -1,3 +1,4 @@
+import { httpKeyVariable } from './credentials';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -104,10 +105,11 @@ async function prepareCredentials(directory: string): Promise<{ shouldRetry(): b
 
 export function codexChildEnvironment(scratch: string, directory: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
+  const keyName = httpKeyVariable()?.toUpperCase();
   for (const name of ['PATH', 'Path', 'SystemRoot', 'WINDIR', 'LANG', 'LC_ALL', 'SystemDrive', 'APPDATA', 'LOCALAPPDATA',
     'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy', 'no_proxy',
     'SSL_CERT_FILE', 'SSL_CERT_DIR']) {
-    if (process.env[name] !== undefined) env[name] = process.env[name];
+    if (name.toUpperCase() !== keyName && process.env[name] !== undefined) env[name] = process.env[name];
   }
   return { ...env, HOME: directory, USERPROFILE: directory, CODEX_HOME: directory, TMPDIR: scratch, TMP: scratch, TEMP: scratch, NO_COLOR: '1' };
 }

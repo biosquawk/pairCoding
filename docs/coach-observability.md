@@ -101,3 +101,24 @@ Wszystkie podsumowania dotyczą zachowanych obserwacji. Brak wartości daje `nul
 `totalInput` to suma bajtów przekazanego tekstu wejściowego, instrukcji i schematu. Rozmiary sekcji stosują długość UTF-8 serializacji wartości obecnych w wejściu. Dla wejścia tekstowego rozmiary sekcji JSON wynoszą zero. Łączny rozmiar, instrukcje i schemat są nadal mierzone. Wewnętrzny narzut CLI oraz wznawiana przez nie historia nie są wydedukowane z tego pomiaru. `providerMs` obejmuje czas transportu, w tym odczyt wyjścia procesu CLI. Osobno są `authWaitMs` i całkowity czas do skutku w aplikacji. `providerReceipts` to liczba zaobserwowanych zdarzeń `turn.completed` Codexa. HTTP nie emituje tego zdarzenia. Wartość `ERROR_RECOVERY` oznacza także przerwę we wznawianiu po kosztownym trafieniu lub chybieniu cache. Użycie zgłoszone po przerwaniu raportu może uzupełnić trwały rekord. Wcześniej potwierdzony ślad OTLP jest migawką z chwili wysłania.
 
 Identyfikatory wywołania, sesji, projektu, ćwiczenia, pliku, natywnego wątku i żądania dostawcy są skrótami. Klasyfikacja etykiet dopuszcza znane rodziny modeli, a pozostałe identyfikatory modeli skraca. Treść instrukcji, schematu i plików służy tylko do obliczenia długości i skrótów. Diagnostyka używa zamkniętej listy kodów. `.pairCoding/codex/token-usage.json` i jego kontrakt UI mają dalej dotychczasowe znaczenie.
+
+## Trener przez OpenAI Responses API
+
+Wybierz `PAIRCOACH_COACH_PROVIDER=openAiUrl` i ustaw `PAIRCOACH_HTTP_MODEL`.
+`PAIRCOACH_HTTP_URL` jest pełnym adresem HTTPS endpointu Responses. Domyślna
+wartość to `https://api.openai.com/v1/responses`. Klucz ustaw w `OPENAI_API_KEY`
+lub wskaż inną nazwę zmiennej przez `PAIRCOACH_HTTP_API_KEY_ENV`.
+Opcjonalnie ustaw `PAIRCOACH_HTTP_TIMEOUT_MS` i `PAIRCOACH_HTTP_REASONING_EFFORT`.
+Domyślny limit pojedynczego żądania to 24 s.
+
+Trener HTTP rozlicza jawne prośby jako PAYG. Każda tura jest bezstanowa.
+W przypadku błędu następna jawna prośba może wykonać nową próbę. Poniższy
+wpis pokazuje format cennika za milion tokenów w `PAIRCOACH_LLM_PRICING`.
+
+```json
+{"gpt-5.4-mini":{"input":0,"cachedInput":0,"output":0}}
+```
+
+Wstaw stawki swojego modelu i konta. Koszt pozostaje nieznany, gdy odpowiedź
+dostawcy nie podaje tokenów z cache. Odpowiedź odrzucona po otrzymaniu pomiaru
+zachowuje zużycie i kod diagnostyczny.

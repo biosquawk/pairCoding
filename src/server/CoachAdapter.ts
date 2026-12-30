@@ -1,6 +1,9 @@
 import { coachIntent, observeProvider, observedProvider, type CoachInvocation, type CoachTelemetry } from './coach/CoachTelemetry';
 import { coachTokenReason } from './coach/ModelBudget';
 import type { CoachOutcome } from '../shared/coach-observability';
+import { httpCoachFailure } from './coach/OpenAiUrlCoachProvider';
+import { coachApiSecrets } from './coach/credentials';
+import { Fault } from './coach/transport';
 import { CodexFailure } from './coach/CodexProvider';
 import { localizeDiagnostic } from '../shared/localizeDiagnostic';
 import { randomUUID } from 'node:crypto';
@@ -107,8 +110,8 @@ export class CoachAdapter {
     this.provider = options.provider ?? defaultCoachProvider();
     if (this.provider.defaultModelTier && !options.session.state.coachModelTier)
       options.session.setCoachModelTier(this.provider.defaultModelTier);
-    this.explicitOnly = this.provider.mode === 'CODEX' || this.provider.mode === 'GEMINI';
-    this.sensitive = [...(options.sensitiveValues ?? []), ...(process.env.GEMINI_API_KEY ? [process.env.GEMINI_API_KEY] : [])];
+    this.explicitOnly = this.provider.explicitOnly ?? (!!this.provider.mode && this.provider.mode !== 'INJECTED');
+    this.sensitive = [...(options.sensitiveValues ?? []), ...coachApiSecrets()];
     options.session.on('veto', this.onVeto);
     options.session.on('invalidate', this.onInvalidate);
     options.session.on('state', this.onState);
@@ -490,6 +493,17 @@ export class CoachAdapter {
       else this.error(error.message, text);
       return;
     }
+    if (error instanceof Fault) {
+      const status = httpCoachFailure(error);
+      this.failStatus(status.reason, { code: status.diagnostic });
+      const messages = locale === 'en'
+        ? ['The coach reached its HTTP time limit.', 'The coach HTTP response was rejected.', 'The coach HTTP provider is temporarily unavailable.']
+        : ['Przekroczono limit czasu dostawcy HTTP.', 'Odpowiedź trenera HTTP została odrzucona.', 'Dostawca HTTP trenera jest obecnie niedostępny.'];
+      const message = status.outcome === 'TIMEOUT' ? messages[0] :
+        status.outcome === 'VALIDATION_REJECTED' ? messages[1] : messages[2];
+      this.error(status.code, message, requestId);
+      return;
+    }
     if (error instanceof CodexFailure) {
       this.failStatus('PROVIDER_FAILURE', error.diagnostic);
       const code = error.diagnostic.code;
@@ -535,6 +549,12 @@ export class CoachAdapter {
 
   private observedFailure(effects: TelemetryEffects | undefined, error: unknown) {
     if (!effects || effects.outcome === 'APPLIED' || effects.outcome === 'TIMEOUT') return;
+    if (error instanceof Fault) {
+      const failure = httpCoachFailure(error);
+      effects.outcome = failure.outcome;
+      effects.code = failure.code;
+      return;
+    }
     const code = error instanceof CodexFailure ? error.diagnostic.code : undefined;
     const rejected = effects.calls.at(-1)?.answered || error instanceof CoachResponseRejected ||
       code === 'COACH_CODEX_INVALID_RESPONSE' || code === 'COACH_CODEX_TOOL_EVENT';
@@ -589,7 +609,7 @@ export class CoachAdapter {
     const expireAnalysis = () => {
       if (effects) { effects.outcome = 'TIMEOUT'; effects.code = 'COACH_ANALYSIS_TIMEOUT'; }
       controller.abort();
-      this.failStatus('ANALYSIS_TIMEOUT', { code: 'COACH_CODEX_TIMEOUT' });
+      this.failStatus('ANALYSIS_TIMEOUT', { code: 'PROVIDER_UNAVAILABLE' });
       this.error('COACH_ANALYSIS_TIMEOUT', locale === 'en'
         ? 'The coach reached its 30-second analysis limit. You can continue editing.'
         : 'Przekroczono limit 30 s analizy trenera. Edytor pozostaje dostępny.', pending.message?.messageId);

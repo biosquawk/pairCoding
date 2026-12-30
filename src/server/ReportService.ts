@@ -1,3 +1,5 @@
+import { httpCoachFailure } from './coach/OpenAiUrlCoachProvider';
+import { Fault } from './coach/transport';
 import { observeProvider, type CoachInvocation } from './coach/CoachTelemetry';
 import {localSprintReport,type SprintReportFacts} from './sprint/sprintFacts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -326,6 +328,10 @@ export class ReportService {
       const code = error instanceof Error ? error.message : '';
       if (timedOut || code === 'COACH_CODEX_TIMEOUT') observation?.finish('TIMEOUT', 'REPORT_GENERATION_TIMEOUT');
       else if (abort.signal.aborted) observation?.finish('ABORTED', 'COACH_TURN_ABORTED');
+      else if (error instanceof Fault) {
+        const failure = httpCoachFailure(error);
+        observation?.finish(failure.outcome, failure.code);
+      }
       else if (code === 'INVALID_REPORT_OUTPUT' || code === 'COACH_CODEX_INVALID_RESPONSE')
         observation?.finish('VALIDATION_REJECTED', code);
       else observation?.finish('PROVIDER_ERROR', 'COACH_PROVIDER_ERROR');
