@@ -30,7 +30,8 @@ test('fresh and resumed turns carry their own locale even after switching files'
   const thread=args[9] as {id?:string};
   resumed.push(!!thread.id);
   thread.id=threadId; // The native invocation sets the ID before settling usage.
-  args[10]?.({inputTokens:100,cachedInputTokens:60,outputTokens:5});
+  const usage = {inputTokens:100,cachedInputTokens:60,outputTokens:5};
+  args[10]?.({total:usage,last:usage,receipts:1});
  };
  for(const [locale,activeFilePath] of [['pl','a'],['en','b'],['pl','a']] as const)
   await provider.decide({...context,locale,activeFilePath},new AbortController().signal);

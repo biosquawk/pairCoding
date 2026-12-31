@@ -1072,9 +1072,10 @@ test('history commands appear only for chat with a current admitted file and pre
 
 test('Codex selection reaches real backend/WS consented chat via fakeCLI, not a provider injection',async t=>{
   const {createPairCoachServer}=await import('../../src/server/http');
-  const {Peer,id,settings}=await import('../qa/helpers');
+  const {Peer,id,settings,seedRuntimeSettings}=await import('../qa/helpers');
   const f=await fake(t,success);
   await fs.writeFile(path.join(f.rootPath,'main.py'),context.documents[0].content);
+  await seedRuntimeSettings(f.rootPath, {...settings, aiConsent:false});
   const selected=process.env.PAIRCOACH_COACH_PROVIDER,exe=process.env.PAIRCOACH_CODEX_EXE;
   process.env.PAIRCOACH_COACH_PROVIDER='codex';process.env.PAIRCOACH_CODEX_EXE=path.join(f.base,'fake codex.cjs');
   t.after(()=>{if(selected===undefined)delete process.env.PAIRCOACH_COACH_PROVIDER;else process.env.PAIRCOACH_COACH_PROVIDER=selected;if(exe===undefined)delete process.env.PAIRCOACH_CODEX_EXE;else process.env.PAIRCOACH_CODEX_EXE=exe;});

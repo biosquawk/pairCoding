@@ -27,6 +27,27 @@ export async function fixture(t:any,command?:(path:string,body:any)=>unknown|Pro
   await live.connect();await snapshot();
   return {live,b,sent,http,receive,snapshot,socket};
 }
+test('file selection in the authenticated project shell waits for the exercise', async t => {
+  const requests: string[] = [];
+  const live = new LiveBackend({token:'authenticated', fetch: async input => {
+    const path = new URL(String(input)).pathname;
+    requests.push(path);
+    if (path === '/api/durable-project') {
+      return Response.json({durableProject:null,locale:'pl',projectError:null});
+    }
+    if (path === '/api/file') return Response.json(doc('main.txt'));
+    return Response.json({code:'PROJECT_OPEN_REQUIRED'}, {status:409});
+  }});
+  t.after(() => live.close());
+  await live.connect();
+  assert.equal(live.getState().isOffline, false);
+  assert.equal(live.getReportHistoryScope(), null);
+
+  await live.selectFile('main.txt');
+
+  assert.ok(!requests.includes('/api/file'));
+  assert.equal(live.getState().connectionError, null);
+});
 test('same authenticated V2 Run/Stop HTTP bodies, current workspace and no second client',async t=>{
   const f=await fixture(t,(path,body)=>{if(path==='/api/run'){assert.ok(validateRunRequestV2(body));return run();}return {...run(),status:'CANCELLED',finishedAt:'2026-11-11T21:00:01.000Z'};});
   await f.live.run(true);assert.equal(f.live.getState().runtime?.run?.runId,'run1');
