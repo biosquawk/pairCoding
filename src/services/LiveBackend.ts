@@ -1633,6 +1633,7 @@ export class LiveBackend {
     catch { void fallback(); }
   }
   async selectFile(path: string) {
+    if (this.stopped || !this.project || !this.session) return;
     // Invalidate old coordinates/chat, retaining only the wire singleflight
     // barrier. Its ACK releases transport, never acknowledges this new scope.
     this.invalidateEditorView(true);

@@ -74,6 +74,7 @@ interface HeaderBarProps {
   coachModelPending?: boolean;
   onCoachModelTier?: (tier: CoachModelTier) => void;
   tokenMeter?: Omit<React.ComponentProps<typeof TokenUsageMeter>, 'locale'>;
+  sessionReady?: boolean;
   sessionStatus: SessionStatus;
   elapsedMs: number;
   limitMs: number;
@@ -95,9 +96,9 @@ interface HeaderBarProps {
 }
 
 type SessionTimerProps = Pick<HeaderBarProps, 'sessionStatus' | 'elapsedMs' | 'limitMs' | 'pauseOnHidden' |
-  'onStartTimer' | 'onPauseTimer' | 'onResumeTimer' | 'onTogglePauseOnHidden'> & { finished: boolean };
+  'onStartTimer' | 'onPauseTimer' | 'onResumeTimer' | 'onTogglePauseOnHidden'> & { finished: boolean; sessionReady: boolean };
 
-function SessionTimer({sessionStatus, elapsedMs, limitMs, pauseOnHidden, finished,
+function SessionTimer({sessionReady, sessionStatus, elapsedMs, limitMs, pauseOnHidden, finished,
     onStartTimer, onPauseTimer, onResumeTimer, onTogglePauseOnHidden}: SessionTimerProps) {
   // Format MM:SS
   const formatTime = (ms: number) => {
@@ -132,7 +133,8 @@ function SessionTimer({sessionStatus, elapsedMs, limitMs, pauseOnHidden, finishe
           {sessionStatus === 'RUNNING' || sessionStatus === 'OVERTIME' ? (
             <button
               onClick={onPauseTimer}
-              className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+              disabled={!sessionReady}
+              className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
               title={t("Pauza czasu")}
             >
               <Pause className="w-3 h-3" />
@@ -140,7 +142,8 @@ function SessionTimer({sessionStatus, elapsedMs, limitMs, pauseOnHidden, finishe
           ) : (
             <button
               onClick={sessionStatus === 'STOPPED' ? onStartTimer : onResumeTimer}
-              className="p-1 rounded bg-blue-900/80 hover:bg-blue-800 text-blue-200"
+              disabled={!sessionReady}
+              className="p-1 rounded bg-blue-900/80 hover:bg-blue-800 text-blue-200 disabled:cursor-not-allowed disabled:opacity-50"
               title={sessionStatus === 'PAUSED' ? t("Wznów czas") : t("Start sesji")}
             >
               <Play className="w-3 h-3" />
@@ -156,8 +159,9 @@ function SessionTimer({sessionStatus, elapsedMs, limitMs, pauseOnHidden, finishe
           <input
             type="checkbox"
             checked={pauseOnHidden}
+            disabled={!sessionReady}
             onChange={(e) => onTogglePauseOnHidden(e.target.checked)}
-            className="rounded bg-zinc-950 border-zinc-700 text-blue-600 focus:ring-0 text-xs"
+            className="rounded bg-zinc-950 border-zinc-700 text-blue-600 focus:ring-0 text-xs disabled:cursor-not-allowed disabled:opacity-50"
           />
           <span>{t("Pauzuj przy ukryciu")}</span>
         </label>
@@ -260,6 +264,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   coachMode,
   aiStatus,
   coachStatusContext, onOpenCoachSettings, onUnmuteCoach, coachModelTier, coachModelPending, onCoachModelTier, tokenMeter,
+  sessionReady = true,
   sessionStatus,
   elapsedMs,
   limitMs,
@@ -375,7 +380,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <div className="flex items-center gap-1 border-l border-zinc-800 pl-2">
               <button
                 onClick={() => onOpenFinishModal('COMPLETED')}
-                className="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-all"
+                disabled={!sessionReady}
+                className="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-sm transition-all disabled:cursor-not-allowed disabled:opacity-50"
                 title={t("Zakończ próbę i wygeneruj raport z oceny")}
               >
                 <span>{t("🏁 Zakończ")}</span>
@@ -383,7 +389,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
               <button
                 onClick={() => onOpenFinishModal('ABANDONED')}
-                className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 transition-all"
+                disabled={!sessionReady}
+                className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 transition-all disabled:cursor-not-allowed disabled:opacity-50"
                 title={t("Porzuć bieżącą próbę")}
               >
                 {t("Porzuć")}{' '}</button>
@@ -435,7 +442,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </div>
         <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
           {tokenMeter && <TokenUsageMeter {...tokenMeter} locale={locale} />}
-          <SessionTimer sessionStatus={sessionStatus} elapsedMs={elapsedMs} limitMs={limitMs}
+          <SessionTimer sessionReady={sessionReady} sessionStatus={sessionStatus} elapsedMs={elapsedMs} limitMs={limitMs}
             pauseOnHidden={pauseOnHidden} finished={coachStatusContext?.lifecycle === 'FINISHED'}
             onStartTimer={onStartTimer} onPauseTimer={onPauseTimer} onResumeTimer={onResumeTimer}
             onTogglePauseOnHidden={onTogglePauseOnHidden} />

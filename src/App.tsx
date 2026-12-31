@@ -491,6 +491,7 @@ export default function App() {
         onDecreaseContentFont={()=>setContentFontSize(size=>Math.max(10,size-1))}
         onIncreaseContentFont={()=>setContentFontSize(size=>Math.min(30,size+1))}
         {...coachHeaderProps(state, isLive, hasExercise, () => setIsSettingsModalOpen(true))}
+        sessionReady={!isLive || (!projectBusy && client.getReportHistoryScope() !== null)}
         sessionStatus={state.sessionStatus}
         elapsedMs={state.elapsedMs}
         limitMs={state.limitMs}

@@ -56,3 +56,29 @@ test('empty project/exercise header is neutral in PL and EN; active exercise ret
     }
   }finally{setUiLocale('pl');}
 });
+
+test('session commands wait for exercise synchronization while emergency veto stays available', () => {
+  setUiLocale('pl');
+  const controls = [
+    { sessionStatus: 'STOPPED', title: 'Start sesji' },
+    { sessionStatus: 'RUNNING', title: 'Pauza czasu' },
+    { sessionStatus: 'PAUSED', title: 'Wznów czas' },
+  ] as const;
+  for (const {sessionStatus, title} of controls) {
+    for (const sessionReady of [false, true]) {
+      const html = renderToStaticMarkup(createElement(HeaderBar, {...base, sessionStatus, sessionReady}));
+      const buttons = html.match(/<button\b[^>]*>/g) ?? [];
+      for (const label of [title, 'Zakończ próbę i wygeneruj raport z oceny', 'Porzuć bieżącą próbę']) {
+        const button = buttons.find(tag => tag.includes(`title="${label}"`));
+        assert.ok(button, label);
+        assert.equal(button.includes('disabled=""'), !sessionReady, label);
+      }
+      const checkbox = html.match(/<input\b[^>]*type="checkbox"[^>]*>/)?.[0];
+      assert.ok(checkbox);
+      assert.equal(checkbox.includes('disabled=""'), !sessionReady);
+      const veto = buttons.find(tag => tag.includes('aria-label="Przerwij trenerowi"'));
+      assert.ok(veto);
+      assert.doesNotMatch(veto, /disabled=""/);
+    }
+  }
+});
