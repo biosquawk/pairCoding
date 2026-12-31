@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {commentInsertion, committedEditorRequest, requestedCommentText, requestsFullSolution} from '../../src/server/coach/editorRequest';
+import {commentInsertion, committedEditorRequest, requestedCommentText, requestsAnnotations, requestsFullSolution} from '../../src/server/coach/editorRequest';
 import {applyTextEdit} from '../../src/server/coach/edits';
 
 const request = (...args: Parameters<typeof committedEditorRequest>) => committedEditorRequest(...args)?.text;
@@ -234,6 +234,50 @@ test('editor coding commands request edits and teaching questions still request 
   }
   for (const text of ['jestes?', 'co tu jest źle?', 'podpowiedz co dalej', 'wyjaśnij, jak dodać Javadoc']) {
     assert.equal(committedEditorRequest('', '//' + text, undefined, false)?.intent, 'HINT', text);
+  }
+});
+
+test('polite requests and location modifiers retain the requested write intent', () => {
+  for (const text of [
+    'czy możesz napisać javadoc?', 'mógłbyś poprawić ten warunek?', 'can you add unit tests?',
+    'ai: tu napisz metodę pomocniczą', 'napisz krótki, czytelny javadoc dla processArray()',
+    'czy możesz napisać krótki, czytelny javadoc dla processArray()?', 'dodaj docstring',
+    'dodaj dla @Override process_Array2() krótki - czytelny javadoc',
+    'todo: tutaj dopisz test', 'proszę dopisać walidację', 'mogłabyś teraz uzupełnić asercje?',
+    'could you please add an edge case?', 'would you now refactor the implementation?',
+    'tu wstaw wyjątek', 'teraz zamień argumenty', 'powyżej popraw typ', 'here replace this interface',
+    'proszę zmienić logikę', 'dopisz sprawdzenie', 'popraw ciało', 'dodaj pole', 'zmień parametr',
+    'fix the body', 'add an exception', 'rewrite the assertion', 'remove the check', 'fix the logic',
+    'replace the type', 'add a parameter', 'remove the arguments',
+  ]) assert.equal(committedEditorRequest('', '// '+text, undefined, false)?.intent, 'EDIT', text);
+  for (const text of ['czy możesz dopisać krótki komentarz?', 'ai: tu dopisz krótki komentarz',
+    'could you please add a brief comment?', 'now add me a short comment']) {
+    assert.equal(committedEditorRequest('', '// '+text, undefined, false)?.intent, 'COMMENT', text);
+  }
+  const annotations = committedEditorRequest('', '// czy możesz dodać komentarze do każdej linii?', undefined, false)!;
+  assert.ok(requestsAnnotations(annotations));
+});
+
+test('teaching requests retain HINT and unfinished edit cues remain local', () => {
+  for (const text of [
+    'czy możesz wyjaśnić tę metodę?', 'jak napisać tutaj pętlę?', 'podpowiedz jak dodać walidację',
+    'nie pisz javadoc, tylko podpowiedz', 'ai: co tu jest źle?', 'nie implementuj pełnego rozwiązania, tylko podpowiedz',
+    'pomóż', 'ai: pomóż', 'co dalej?', 'wyjaśnij to', 'wytłumacz ten fragment', 'show me', 'what next', 'ai: napisz przykład',
+  ]) assert.equal(committedEditorRequest('', '// '+text, undefined, false)?.intent, 'HINT', text);
+  for (const text of [
+    'ai:', 'ai: napisz', 'ai: dopisz', 'ai: popraw', 'ai: zmień', 'ai: czy możesz dodać', 'ai: tu dopisz',
+    'ai: napisz tutaj', 'ai: napisz tutaj j', 'ai: napisz tutaj java', 'ai: proszę dodać', 'ai: wyjaśnij', 'ai: explain me',
+    'ai: write', 'ai: add', 'ai: fix', 'ai: can you write', 'ai: would you please add here',
+    'todo: dopisz mi', 'todo: could you fix', 'napisz tutaj', 'dodaj ten', 'write this',
+  ]) {
+    assert.equal(committedEditorRequest('', '// '+text, undefined, false), undefined, text);
+    assert.equal(committedEditorRequest('', '# '+text, undefined, true), undefined, text);
+  }
+  for (const text of ['czy możesz napisać javadoc?', 'ai: tu napisz metodę pomocniczą', 'could you add unit tests?']) {
+    const literal = 'String label = '+JSON.stringify(text)+';';
+    assert.notEqual(committedEditorRequest('', literal, undefined, false)?.intent, 'EDIT', text);
+    assert.equal(committedEditorRequest('', 'doWork(); // '+text, undefined, false, true)?.intent,
+      text.startsWith('ai:') ? 'EDIT' : undefined, text);
   }
 });
 

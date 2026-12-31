@@ -233,6 +233,94 @@ test('a short editor prompt without punctuation still reaches the coach once aft
   assert.deepEqual(calls, ['AI: pomóż']);
 });
 
+test('typing a Javadoc request spends exactly one measured EDIT turn', async t => {
+  const file = 'Exercise.java';
+  const budget = new ModelBudget();
+  const requests: string[] = [];
+  const javadoc = '/** Returns the exercise result. */\n';
+  const f = fixture(t, {name:'synthetic editor',mode:'CODEX',async decide(context) {
+    assert.equal(context.editorRequest?.intent,'EDIT');
+    requests.push(context.editorRequest.text);
+    budget.start({provider:'CODEX',model:'gpt-6-luna',reason:'EDITOR'}).complete({inputTokens:40,cachedInputTokens:0,outputTokens:7});
+    return plan(context,[{...insertion,textBlock:javadoc}],file);
+  }},file,undefined,true);
+  f.session.noteCommittedEditorPath(file);
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const source = 'class Exercise {}\n';
+  f.studentWrite(source);
+  let before = source;
+  const saveCue = (cue: string) => {
+    const saved = source + '// ' + cue + '\n';
+    f.adapter.savedEdit(f.studentWrite(saved),before,'TYPING');
+    before = saved;
+  };
+  for (const draft of ['ai:', 'ai: napisz', 'ai: napisz tutaj']) {
+    saveCue(draft);
+    t.mock.timers.tick(5000);
+    assert.deepEqual(f.telemetry!.calls(),[]);
+  }
+  saveCue('ai: napisz tutaj javadoc');
+  t.mock.timers.tick(3499);
+  saveCue('ai: napisz tutaj javadoc?');
+  t.mock.timers.tick(1);
+  assert.deepEqual(requests,[]);
+  t.mock.timers.tick(349);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(requests,['ai: napisz tutaj javadoc?']);
+  assert.equal(readFileSync(join(f.root,file),'utf8'),javadoc+before);
+  const rows = f.telemetry!.calls();
+  assert.deepEqual(rows.map(row=>[row.reason,row.intent,row.outcome,row.tokens.total,row.supersededByEditMs]),
+    [['EDITOR','EDIT','APPLIED',47,null]]);
+  assert.equal(sessionSummaries(rows)[0].wastedTokenRatio,0);
+});
+
+test('a later line in a block supersedes an in-flight hint and saves the edit', async t => {
+  const file = 'Exercise.java';
+  const budget = new ModelBudget();
+  let hintSignal: AbortSignal | undefined;
+  let finishHint: (()=>void) | undefined;
+  const requests: string[] = [];
+  const javadoc = '/** Returns the exercise result. */\n';
+  const f = fixture(t, {name:'block editor',mode:'CODEX',async decide(context,signal) {
+    const intent = context.editorRequest!.intent;
+    requests.push(intent);
+    const usage = budget.start({provider:'CODEX',model:'gpt-6-luna',reason:'EDITOR'});
+    usage.markStarted();
+    if (intent === 'HINT') {
+      hintSignal = signal;
+      return new Promise<CoachDecision>(resolve => { finishHint = () => {
+        usage.abort();
+        resolve({kind:'REPLY',text:'Stale hint.'});
+      }; });
+    }
+    usage.complete({inputTokens:40,cachedInputTokens:0,outputTokens:7});
+    return plan(context,[{...insertion,textBlock:javadoc}],file);
+  }},file,undefined,true);
+  t.after(()=>finishHint?.());
+  f.session.noteCommittedEditorPath(file);
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const hint = '/**\n * czy możesz wyjaśnić ten warunek?\n */\nclass Exercise {}\n';
+  f.adapter.savedEdit(f.studentWrite(hint),'a\n','TYPING');
+  t.mock.timers.tick(350);
+  assert.deepEqual(requests,['HINT']);
+  assert.equal(hintSignal?.aborted,false);
+
+  const edited = hint.replace(' */',' * napisz javadoc\n */');
+  f.adapter.savedEdit(f.studentWrite(edited),hint,'TYPING');
+  assert.equal(hintSignal?.aborted,true);
+  t.mock.timers.tick(350);
+  assert.deepEqual(requests,['HINT'],'provider calls must remain single-flight after cancellation');
+  finishHint!();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(requests,['HINT','EDIT']);
+  assert.ok(!f.events.some(event=>event.type==='COACH_HINT_BUBBLE' || event.payload.text==='Stale hint.'));
+  assert.equal(readFileSync(join(f.root,file),'utf8'),javadoc+edited);
+  const rows = f.telemetry!.calls();
+  assert.deepEqual(rows.map(row=>[row.intent,row.outcome,row.supersededByEditMs]),[
+    ['HINT','ABORTED',350], ['EDIT','APPLIED',null],
+  ]);
+});
+
 test('ordinary saves move a pending editor comment without extending its debounce', async t => {
   const calls: Readonly<CoachContext>[] = [];
   const f = fixture(t, { name: 'editor debounce fixture', mode: 'CODEX', async decide(context) {
