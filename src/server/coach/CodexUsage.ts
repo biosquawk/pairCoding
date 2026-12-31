@@ -3,6 +3,7 @@ import path from 'node:path';
 import { canonical } from '../runtime-coordinator/storage';
 
 export type NativeUsage = { inputTokens: number; cachedInputTokens?: number; outputTokens: number; reasoningTokens?: number };
+export type InvocationUsage = { total: NativeUsage; last: NativeUsage };
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
 export const isNativeThreadId = (id: string | undefined): id is string => !!id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
 
@@ -44,9 +45,10 @@ function rolloutPayload(line: string) {
   return event.type === 'event_msg' ? event.payload : undefined;
 }
 
-function sumUsageReceipts(lines: string[], receipts: Set<string>): NativeUsage | undefined {
+function sumUsageReceipts(lines: string[], receipts: Set<string>): InvocationUsage | undefined {
   let started = false;
   let total: NativeUsage | undefined;
+  let last: NativeUsage | undefined;
   for (const line of lines) {
     if (!line) continue;
     const item = rolloutPayload(line);
@@ -61,6 +63,7 @@ function sumUsageReceipts(lines: string[], receipts: Set<string>): NativeUsage |
     const receipt = canonical(cumulative);
     if (receipts.has(receipt)) continue;
     receipts.add(receipt);
+    last = usage;
     total = total ? {
       inputTokens: total.inputTokens + usage.inputTokens,
       outputTokens: total.outputTokens + usage.outputTokens,
@@ -68,12 +71,12 @@ function sumUsageReceipts(lines: string[], receipts: Set<string>): NativeUsage |
       reasoningTokens: addOptional(total.reasoningTokens, usage.reasoningTokens),
     } : usage;
   }
-  return total;
+  if (total && last) return {total, last};
 }
 
 /** Codex 0.174 emits thread totals to stdout on resume. The local rollout also
  * records response-level receipts, so prior turns never enter the calculation. */
-export async function readTurnUsage(rollout: Rollout, previousSize = 0): Promise<NativeUsage | undefined> {
+export async function readTurnUsage(rollout: Rollout, previousSize = 0): Promise<InvocationUsage | undefined> {
   const { file, size } = rollout;
   const handle = await fs.open(file, 'r');
   try {
@@ -112,7 +115,7 @@ export async function readInvocationUsage({ home, threadId, resumeId, previousRo
   previousRollout?: Rollout;
   completed: boolean;
   stdoutUsage?: NativeUsage;
-}): Promise<NativeUsage | undefined> {
+}): Promise<InvocationUsage | undefined> {
   // A resumed CLI can record usage before its stdout delivers thread.started.
   // The pre-launch rollout identity and offset still bound that receipt to this invocation.
   const rollout = await locateRollout(home, threadId ?? resumeId).catch(() => undefined);
@@ -122,6 +125,6 @@ export async function readInvocationUsage({ home, threadId, resumeId, previousRo
   if (fromRollout || !completed) return fromRollout;
   // A fresh CLI invocation has no historical charges, even if its rollout
   // lacks a usable receipt. Native resumes can emit lifetime totals instead.
-  if (!resumeId) return stdoutUsage;
-  if (!isNativeThreadId(resumeId) && !rollout && !previousRollout) return stdoutUsage;
+  if (stdoutUsage && (!resumeId || !isNativeThreadId(resumeId) && !rollout && !previousRollout))
+    return {total:stdoutUsage, last:stdoutUsage};
 }

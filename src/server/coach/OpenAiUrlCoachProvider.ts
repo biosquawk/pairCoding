@@ -61,7 +61,7 @@ export class OpenAiUrlCoachProvider implements CoachProvider {
 
   async decide(context: Readonly<CoachContext>, signal: AbortSignal): Promise<unknown> {
     signal.throwIfAborted();
-    const turn = statelessExercise(context, this.model);
+    const turn = statelessExercise(context);
     const instructions = [this.persona, turn.instructions].filter(Boolean).join('\n\n');
     return this.invoke({...turn, instructions}, turn.parse, signal, coachTokenReason(context));
   }

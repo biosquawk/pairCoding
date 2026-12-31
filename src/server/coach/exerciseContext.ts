@@ -35,6 +35,7 @@ export interface ExerciseCheckpoint {
   turns: number;
   inputTokens: number;
   lastInputTokens?: number;
+  lastInputGrowth?: number;
   lastUsedAtMs?: number;
   sent: Document[];
   observed: Document[];
@@ -71,7 +72,7 @@ function validCheckpointFingerprints(c: ExerciseCheckpoint): boolean {
 }
 
 function validCheckpointUsage(c: ExerciseCheckpoint): boolean {
-  const optionalCounters = [c.lastUsedAtMs, c.freshTurnsRemaining, c.lastInputTokens];
+  const optionalCounters = [c.lastUsedAtMs, c.freshTurnsRemaining, c.lastInputTokens, c.lastInputGrowth];
   return validNumber(c.turns) && validNumber(c.inputTokens) &&
     optionalCounters.every(value => value === undefined || validNumber(value)) &&
     (c.lastInputTokens ?? 0) <= c.inputTokens &&
@@ -143,6 +144,8 @@ function workspaceInventory(observed: Iterable<string>, omitted: readonly string
     workspaceFiles.push(file);
     bytes += size;
   }
+  // Keep the chosen subset independent of editor order on the wire.
+  workspaceFiles.sort();
   return paths.size === workspaceFiles.length ? { workspaceFiles } : { workspaceFiles, workspaceFileCount: paths.size };
 }
 
@@ -169,11 +172,10 @@ function numberedLines(content: string, anchor: number) {
   return { lines: lines.slice(start, end), complete: false };
 }
 
-function selectDocuments(context: Readonly<CoachContext>, observed: Map<string, Document>, active: Document | undefined,
-  needsTest: boolean, requestText: string) {
-  const task = observed.get(context.taskFilePath ?? '');
+function selectDocuments(context: Readonly<CoachContext>, observed: Map<string, Document>, taskExcerpt: Document | undefined,
+  active: Document | undefined, needsTest: boolean, requestText: string) {
   const targets = new Map<string, Document>();
-  if (task) targets.set(task.path, excerpt(task, TASK_EXCERPT_BYTES));
+  if (taskExcerpt) targets.set(taskExcerpt.path, taskExcerpt);
   if (needsTest) {
     const tests = context.documents.filter(document =>
       /(?:^|\/)(?:tests?|__tests__)\/|(?:test|spec)\.[^.]+$|Test\.java$/i.test(document.path));
@@ -414,7 +416,9 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const requestText = request?.text ?? '';
   const recentChat = previous ? [] : freshConversation(context.messages.filter(entry => entry.messageId !== message?.messageId));
   const { projection: lastRun, needsTest } = exerciseRunFacts(context, requestText, previous);
-  const targets = selectDocuments(context, observed, active, needsTest, requestText);
+  const task = observed.get(context.taskFilePath ?? '');
+  const taskExcerpt = task && excerpt(task, TASK_EXCERPT_BYTES);
+  const targets = selectDocuments(context, observed, taskExcerpt, active, needsTest, requestText);
   const numbered = activeSourceView(context, active, previous);
   const representedPath = numbered?.complete ? active?.path : undefined;
   const memory = projectMemory(context.durableProject, previous);
@@ -422,25 +426,35 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
   const snapshots = snapshotChoices(context, previous?.snapshotFingerprint);
   const inventory = workspaceInventory(observed.keys(), context.omittedPaths);
   const inventoryFingerprint = createHash('sha256')
-    .update(JSON.stringify([inventory.workspaceFileCount, [...inventory.workspaceFiles].sort()])).digest('hex');
+    .update(JSON.stringify([inventory.workspaceFileCount, inventory.workspaceFiles])).digest('hex');
   const inventoryChanged = inventoryFingerprint !== previous?.inventoryFingerprint;
-  const turn = {
-    locale: context.locale ?? 'pl', taskFilePath: context.taskFilePath, activeFilePath: active?.path,
+  const freshTaskExcerpt = previous ? undefined : taskExcerpt;
+  const header = {
+    locale: context.locale ?? 'pl',
+    ...(!previous && { taskMode: context.taskMode }),
+    taskFilePath: context.taskFilePath,
     workspaceFiles: inventoryChanged ? inventory.workspaceFiles : undefined,
     workspaceFileCount: inventoryChanged ? inventory.workspaceFileCount : undefined,
+    taskExcerpt: freshTaskExcerpt,
     durableProject: memory.snapshot,
     durableProjectChanges: memory.changes,
-    activeFileLines: numbered?.lines,
-    activeFileLinesUnchanged: numbered?.unchanged,
-    view: editorView(context.view, active),
-    ...lastRun.input,
-    fileHistory: historyProjection(context.fileHistory, active),
-    recentCoachEdits: recentCoachEdits(context, observed),
     sprint: sprint.snapshot,
-    evidence: exerciseEvidence(context, context.editorRequest ? undefined : message, recentChat, context.lastRun),
     // Keep every server-side index. The model picks a snapshot, and the decision
     // parser resolves its full authoritative path list after selection.
     snapshots: snapshots.snapshot?.map(({label,pathCount,paths}) => ({label,pathCount,paths})),
+  };
+  const current = {
+    activeFilePath: active?.path,
+    activeFileLines: numbered?.lines,
+    activeFileLinesUnchanged: numbered?.unchanged,
+    ...lastRun.input,
+    recentCoachEdits: recentCoachEdits(context, observed),
+    fileHistory: historyProjection(context.fileHistory, active),
+    view: editorView(context.view, active),
+  };
+  const requestFacts = {
+    evidence: exerciseEvidence(context, context.editorRequest ? undefined : message, recentChat, context.lastRun),
+    request,
   };
   const state = { observed, ...lastRun.state, projectMemoryFingerprints: memory.fingerprints, sprintFingerprint: sprint.fingerprint,
     snapshotFingerprint: snapshots.fingerprint, inventoryFingerprint,
@@ -450,16 +464,12 @@ export function exerciseTurn(context: Readonly<CoachContext>, previous?: Exercis
     addChangedObservedDocuments(targets, observed, previous);
     const sent = new Map(previous.sent);
     const changes = documentChanges(targets, sent, observed, previous.observed, context.omittedPaths, representedPath);
-    return { input: { changes, ...turn, request }, state: { ...state, sent } };
+    return { input: { ...header, changes, ...current, ...requestFacts }, state: { ...state, sent } };
   }
+  const documents = [...targets.values()].filter(document => document.path !== representedPath &&
+    (document.path !== freshTaskExcerpt?.path || document.content !== freshTaskExcerpt.content));
   return {
-    input: {
-      taskMode: context.taskMode,
-      documents: [...targets.values()].filter(document => document.path !== representedPath),
-      ...turn,
-      recentChat: recentChat.map(recentChatExcerpt),
-      request,
-    },
+    input: { ...header, documents, ...current, recentChat: recentChat.map(recentChatExcerpt), ...requestFacts },
     state: { ...state, sent: targets },
   };
 }

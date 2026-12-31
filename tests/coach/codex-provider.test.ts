@@ -5,13 +5,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {CodexCoachProvider,CODEX_COACH_SCHEMA,CodexFailure} from '../../src/server/coach/CodexProvider';
+import {OpenAiUrlCoachProvider} from '../../src/server/coach/OpenAiUrlCoachProvider';
 import { DEFAULT_CONFIG_PATH, loadCodexConfig } from '../../src/server/coach/codexConfig';
 import {defaultCoachProvider} from '../../src/server/coach/provider';
 import {ModelBudget} from '../../src/server/coach/ModelBudget';
 import {DurableProjectStore} from '../../src/server/DurableProjectStore';
 import {parseCoachDecision,COACH_DECISION_SCHEMA,coachResponseSchema} from '../../src/server/coach/schema';
 import type {CoachContext} from '../../src/server/coach/context';
-import type {ExerciseCheckpoint} from '../../src/server/coach/exerciseContext';
+import {validExerciseCheckpoint, type ExerciseCheckpoint} from '../../src/server/coach/exerciseContext';
+import {CoachTelemetry, hash12, observeProvider} from '../../src/server/coach/CoachTelemetry';
+import type {CoachIntent} from '../../src/shared/coach-observability';
 import {fixtureRuntimeArguments, workspaceFiles} from '../qa/helpers';
 import {nativeUsageFixture} from './native-usage-fixture';
 import { usePrivateCodexFixture } from './private-codex-fixture';
@@ -173,9 +176,9 @@ test('a rollout first seen after resume cannot bill historical usage', async t =
   });
 });
 
-test('a growing exercise thread rotates before another expensive resume', async t => {
+test('a growing exercise window rotates when its forecast crosses the budget', async t => {
   const f = await fake(t, success.replace('input_tokens:1,output_tokens:1',
-    "input_tokens:argv.includes('resume')?14000:10000,output_tokens:1"));
+    "input_tokens:argv.includes('resume')?20000:10000,cached_input_tokens:10000,output_tokens:1"));
   const signal = new AbortController().signal;
   for (const [expectedResume, hasInitialContext] of [[false, true], [true, false], [false, true]]) {
     await f.provider.decide(context, signal);
@@ -183,6 +186,54 @@ test('a growing exercise thread rotates before another expensive resume', async 
     assert.equal(call.argv.includes('resume'), expectedResume);
     assert.equal(Object.hasOwn(JSON.parse(call.input), 'recentChat'), hasInitialContext);
   }
+});
+
+test('a warmed exercise thread keeps its history across eight cached calls', async t => {
+  const f = await fake(t, `
+    ${nativeUsageFixture}
+    const resume=argv.indexOf('resume');
+    const id=resume<0?require('node:crypto').randomUUID():argv[resume+1];
+    emit({type:'thread.started',thread_id:id}); emit({type:'turn.started'});
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({decision:{kind:'REPLY',text:'Exercise response.'}})}});
+    const counts={input_tokens:12000,cached_input_tokens:resume<0?0:10000,output_tokens:20};
+    if (resume>=0) recordUsage(id,counts,undefined,false);
+    recordUsage(id,counts);
+  `);
+  const provider = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000,
+    undefined, undefined, undefined, new ModelBudget());
+  const telemetry = new CoachTelemetry(path.join(f.base, 'telemetry'));
+  f.closeBeforeCleanup(() => telemetry.close());
+  const signal = new AbortController().signal;
+  for (let turn = 0; turn < 8; turn++) {
+    const call = telemetry.begin({sessionId:'session',projectId:'project',exerciseId:'exercise',
+      provider:'CODEX', reason:'CHAT', intent:'CHAT'})!;
+    await observeProvider(call, () => provider.decide(context, signal));
+    call.finish('DELIVERED');
+    const sent = await f.read();
+    assert.equal(sent.argv.includes('resume'), turn > 0);
+    for (const flag of ['features.multi_agent_v2=false', 'features.goals=false', 'features.fast_mode=false',
+      'features.shell_tool=false', 'features.unified_exec=false', 'features.apps=false', 'features.sleep_tool=false'])
+      assert.ok(sent.argv.includes(flag), flag);
+  }
+  assert.deepEqual(telemetry.calls().map(call => [call.turnMode, call.threadResetReason, call.threadTurnIndex]),
+    [['fresh','INITIAL',1], ...Array.from({length:7}, (_, index) => ['resume','RESUME_OK',index+2])]);
+  // Every resume consumes two windows. Billing retains both receipts.
+  assert.ok(telemetry.calls().slice(1).every(call => call.tokens.input === 24000 && call.tokens.cachedInput === 20000));
+});
+
+test('a window above the hard limit uses a fresh thread even with unknown cache usage', async t => {
+  const f = await fake(t, success.replace('input_tokens:1,output_tokens:1', 'input_tokens:28001,output_tokens:1'));
+  const signal = new AbortController().signal;
+  await f.provider.decide(context, signal);
+  await f.provider.decide(context, signal);
+  assert.equal((await f.read()).argv.includes('resume'), false);
+});
+
+test('legacy exercise checkpoints remain valid without window growth', () => {
+  const legacy = {id:'11111111-1111-4111-8111-111111111111', turns:2, inputTokens:20000, runId:null, sent:[], observed:[]};
+  assert.ok(validExerciseCheckpoint(legacy));
+  assert.ok(validExerciseCheckpoint({...legacy,lastInputTokens:12000,lastInputGrowth:4000}));
+  assert.ok(!validExerciseCheckpoint({...legacy,lastInputGrowth:-1}));
 });
 
 test('a costly last turn rotates the thread after reopen even if its historical average fits', async t => {
@@ -607,7 +658,9 @@ test('Codex receives instructions and choices matching its compact chat contract
   assert.match(instructions+fields.applicationTurnRules,/snapshotIndex/);
   assert.doesNotMatch(instructions+fields.applicationTurnRules,/availableSnapshots|allowedEvidenceIds|trigger\.messageId|sourceUserMessageId/);
   const branch = schema.properties.decision.anyOf.find((entry:{properties:{kind:{const:string}}}) => entry.properties.kind.const==='PROPOSE');
-  assert.deepEqual(branch.properties.proposalKind.enum,['RESTORE_SNAPSHOT']);
+  assert.deepEqual(branch.properties.proposalKind.enum,['RETRY_FROM_SNAPSHOT','RESTORE_SNAPSHOT','FINISH_EXERCISE']);
+  assert.deepEqual(fields.allowedProposalKinds,['RESTORE_SNAPSHOT']);
+  assert.ok(fields.allowedDecisions.includes('PROPOSE'));
   assert.deepEqual(decision,{kind:'PROPOSE',proposalKind:'RESTORE_SNAPSHOT',questionText:proposal.text,
     snapshotId:snapshot.snapshotId,paths:snapshot.paths,resetTimer:false});
 });
@@ -627,7 +680,7 @@ test('Codex receives locale, project memory, history and the current chat or edi
   assert.match(chatInput.applicationTurnRules, /When EDIT is available.*requested comment.*preserve the code/);
   assert.doesNotMatch(chatInput.applicationTurnRules, /avoid repeating answers/i);
   assert.match(chatInput.applicationTurnRules, /different inputs can give the same answer/i);
-  assert.deepEqual(Object.keys(chatInput).slice(-3), ['recentChat', 'request', 'applicationTurnRules']);
+  assert.deepEqual(Object.keys(chatInput).slice(-4), ['recentChat', 'request', 'allowedDecisions', 'applicationTurnRules']);
   assert.match(chatInput.applicationTurnRules, /selected ENGLISH/);
   assert.match(chat.instructions, /memoryNote/);
   assert.doesNotMatch(chatInput.applicationTurnRules, /HISTORY_APPLY|HISTORY_READ/);
@@ -641,9 +694,8 @@ test('Codex receives locale, project memory, history and the current chat or edi
       trigger:{reason:'CHAT',messageId:'student-1'}, fileHistory,
       messages:[{ ...context.messages[0], text }] }, signal);
     const history = await fakeProcess.read();
-    assert.ok(history.schema.properties.decision.anyOf.some(
-      (branch: {properties:{kind:{const:string}}}) => branch.properties.kind.const === kind));
     const input = JSON.parse(history.input);
+    assert.ok(input.allowedDecisions.includes(kind));
     assert.match(input.applicationTurnRules, new RegExp(kind));
     assert.deepEqual(input.fileHistory, fileHistory);
   }
@@ -938,7 +990,7 @@ test('chat and editor share a managed Codex home and thread across tab switches,
   assert.ok(one.argv.includes('skills.include_instructions=false'));
   assert.ok(one.argv.includes('model_reasoning_effort="low"'));
   assert.ok(one.argv.some((arg:string)=>arg.startsWith('model_instructions_file=')));
-  assert.deepEqual(one.schema.properties.decision.anyOf.map((item:any)=>item.properties.kind.const).sort(),['HINT','REPLY']);
+  assert.deepEqual(JSON.parse(one.input).allowedDecisions,['REPLY','HINT']);
   await provider.decide(request(first+'# second\n'),signal);
   const two=await f.read();
   assert.ok(two.argv.includes('resume'));assert.equal(two.env.CODEX_HOME,one.env.CODEX_HOME);
@@ -974,12 +1026,23 @@ test('Codex schema preserves original Ajv oracle and explicit provider selection
   await assert.rejects(new CodexCoachProvider('relative.cmd').decide(context,new AbortController().signal),{message:'COACH_CODEX_ABSOLUTE_EXE_REQUIRED'});
 });
 
-test('Codex projection types all constant discriminators without changing the Ajv decision oracle',()=>{
+test('the compact wire schema closes every object and keeps both EDIT alternatives disjoint',()=>{
   const variants=CODEX_COACH_SCHEMA.properties.decision.anyOf;
   assert.deepEqual(variants.map((branch:any)=>branch.properties.kind),
-    ['SILENT','HISTORY_APPLY','HISTORY_READ','HINT','EDIT','PROPOSE','REPLY','MUTE'].map(kind=>({type:'string',const:kind})));
-  assert.deepEqual(variants.find((branch:any)=>branch.properties.kind.const==='PROPOSE').properties.resetTimer,
-    {type:'boolean',const:false});
+    ['REPLY','HINT','EDIT','EDIT','SILENT','PROPOSE','MUTE','HISTORY_APPLY','HISTORY_READ'].map(kind=>({type:'string',const:kind})));
+  assert.deepEqual(variants.filter((branch:any)=>branch.properties.kind.const==='EDIT').map((branch:any)=>branch.required),
+    [['kind','steps'],['kind','comments']]);
+  function checkObjects(value: unknown) {
+    if (!value || typeof value !== 'object') return;
+    if ('properties' in value) {
+      assert.ok('type' in value && value.type === 'object');
+      assert.ok('additionalProperties' in value && value.additionalProperties === false);
+      assert.ok('required' in value);
+      assert.deepEqual(value.required, Object.keys(value.properties as object));
+    }
+    for (const child of Object.values(value)) checkObjects(child);
+  }
+  checkObjects(CODEX_COACH_SCHEMA);
   const original=(COACH_DECISION_SCHEMA.oneOf as any[]);
   assert.deepEqual(original[0].properties.kind,{const:'SILENT'});
   assert.deepEqual(original.find(branch=>branch.properties.kind.const==='PROPOSE').properties.resetTimer,{const:false});
@@ -1324,10 +1387,10 @@ test('plain saves skip Codex, an editor question produces a bubble, and chat ope
   const first=await f.read();
   assert.equal(first.argv.includes('resume'),false);
   assert.deepEqual(first.schema.required,['decision','memoryNote']);
-  assert.deepEqual(first.schema.properties.decision.anyOf.map((branch:any)=>branch.properties.kind.const).sort(),['HINT','REPLY']);
   assert.equal(first.argv.includes('--ephemeral'),false);
   assert.equal((await savedState()).nativeSessions['default:exercise:latest'],thread);
   const editorInput=JSON.parse(first.input);
+  assert.deepEqual(editorInput.allowedDecisions,['REPLY','HINT']);
   const projection=editorInput.request;
   assert.equal(projection.intent,'HINT');
   assert.equal(projection.text,'Please give me a brief hint.');
@@ -1347,10 +1410,11 @@ test('plain saves skip Codex, an editor question produces a bubble, and chat ope
   assert.equal(second.argv.includes('resume'),false);
   assert.equal(second.argv[second.argv.indexOf('--model')+1],'gpt-6.1-sol');
   assert.deepEqual(second.schema.required,['decision','memoryNote']);
-  assert.equal(second.schema.properties.decision.anyOf.some((branch:any)=>branch.properties.kind.const==='SILENT'),false);
+  assert.deepEqual(first.schema,second.schema);
   assert.equal(first.instructions,second.instructions);
   assert.match(second.input,/Which line indexes the collection/);
   const chatInput=JSON.parse(second.input);
+  assert.ok(!chatInput.allowedDecisions.includes('SILENT'));
   assert.match(chatInput.applicationTurnRules,/MUTE requires an explicit current request/);
   assert.doesNotMatch(editorInput.applicationTurnRules,/MUTE requires an explicit current request/);
   assert.equal(chatInput.view.selectedText,'return');
@@ -1371,7 +1435,6 @@ for(const [label,decision,memory,reason] of [
   await assert.rejects(f.provider.decide(turn,new AbortController().signal),{message:'COACH_CODEX_INVALID_RESPONSE'});
 });
 
-import { CoachTelemetry, hash12, observeProvider } from '../../src/server/coach/CoachTelemetry';
 test('observability on a fake Codex subprocess measures exact schema, instruction and resume independently of the answer', async t => {
   const script=success.replace("usage:{input_tokens:1,output_tokens:1}", "model:'gpt-6-luna',request_id:'fixture-req',usage:{input_tokens:10,cached_input_tokens:8,output_tokens:2}");
   const fixture=await fake(t,`
@@ -1417,4 +1480,90 @@ test('observability on a fake Codex subprocess measures exact schema, instructio
   assert.equal(resume.measurementStatus,'MEASURED');
   assert.equal(resume.tokens.total,28);
   assert.equal(resume.tokens.cachedInput,null);
+});
+
+test('exercise prefixes stay byte-identical across intents and providers', async t => {
+  const f = await fake(t, `
+    const fields = JSON.parse(input);
+    const schema = JSON.parse(fs.readFileSync(argv[argv.indexOf('--output-schema')+1],'utf8'));
+    const kind = fields.allowedDecisions[0];
+    const decision = kind === 'EDIT_STEPS' ? {kind:'EDIT',steps:[{startLine:2,deleteLines:1,insertText:'    return a + b'}]}
+      : kind === 'EDIT_COMMENTS' ? {kind:'EDIT',comments:[{line:2,text:'Adds both operands.'}]}
+      : {kind:'REPLY',text:'Exercise response.'};
+    emit({type:'thread.started',thread_id:'synthetic'});
+    emit({type:'turn.started'});
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(
+      {decision,...(schema.required.includes('memoryNote') && {memoryNote:''})})}});
+    emit({type:'turn.completed',usage:{input_tokens:12000,cached_input_tokens:10000,output_tokens:20}});
+  `);
+  const native = new CodexCoachProvider(path.join(f.base, 'fake codex.cjs'), 5000, undefined, undefined,
+    () => ({started() {}, remember() {}}));
+  const http = new OpenAiUrlCoachProvider({url:'https://test.invalid/v1/responses',key:'synthetic-key',model:'gpt-test'},
+    undefined, async (_url, init) => {
+      const {input, instructions, text} = JSON.parse(String(init?.body));
+      const kind = JSON.parse(input).allowedDecisions[0];
+      const decision = kind === 'EDIT_STEPS' ? {kind:'EDIT',steps:[{startLine:2,deleteLines:1,insertText:'    return a + b'}]}
+        : kind === 'EDIT_COMMENTS' ? {kind:'EDIT',comments:[{line:2,text:'Adds both operands.'}]}
+        : {kind:'REPLY',text:'Exercise response.'};
+      await fs.writeFile(f.record,JSON.stringify({input, instructions, schema:text.format.schema}));
+      return Response.json({status:'completed',output:[{type:'message',role:'assistant',
+        content:[{type:'output_text',text:JSON.stringify({decision})}]}]});
+    });
+  const telemetry = new CoachTelemetry(path.join(f.base, 'telemetry'));
+  f.closeBeforeCleanup(() => telemetry.close());
+  const chat: CoachContext = {...context,trigger:{reason:'CHAT',messageId:'student-1'},
+    documents:[{path:'task.md', version:1, content:'Implement the requested sum.'}, ...context.documents],
+    durableProject:{projectId:'project',rules:['Prefer short explanations'],notes:[],observations:[],transitions:[]}};
+  const sprint: NonNullable<CoachContext['sprint']> = {
+    sprintId:'sprint',attemptId:'attempt',task:{id:'task',topicId:'arrays',difficulty:2,title:'Compute the sum'},
+    runs:[],candidates:[],selfAssessment:null,help:false,sources:[],
+  };
+  const editor = (intent: 'HINT' | 'EDIT' | 'COMMENT', text: string): CoachContext => ({
+    ...chat,sprint,trigger:{reason:'EDITOR_REQUEST',messageId:null},
+    editorRequest:{intent,path:'main.py',documentVersion:2,line:2,text},
+  });
+  const edit = editor('EDIT','Change return to a + b');
+  edit.documents = [chat.documents[0],{...context.documents[0],version:3,content:'def preview_sum(a,b):\n    return a*b\n'}];
+  edit.editorRequest!.documentVersion = 3;
+  const turns: {context: CoachContext; intent: CoachIntent; allowed: string[]}[] = [
+    {context:chat,intent:'CHAT',allowed:['REPLY','HINT','EDIT_STEPS']},
+    {context:editor('HINT','How does the expression work?'),intent:'HINT',allowed:['REPLY','HINT']},
+    {context:edit,intent:'EDIT',allowed:['EDIT_STEPS']},
+    {context:editor('COMMENT','Add a short explanatory comment'),intent:'COMMENT',allowed:['REPLY']},
+    {context:editor('EDIT','dodaj do kazdej lini komentarz w pliku o co chozdi'),intent:'ANNOTATE',allowed:['EDIT_COMMENTS']},
+    {context:{...chat,messages:[{...chat.messages[0],text:'Undo the last change'}],
+      fileHistory:{path:'main.py',documentVersion:2,undo:1,redo:0}},intent:'CHAT',allowed:['REPLY','HINT','EDIT_STEPS','HISTORY_APPLY']},
+  ];
+  const signal = new AbortController().signal;
+  const prefixByMode = new Map<string, {instructions:string;schema:unknown}>();
+  const httpInputs: string[] = [];
+  for (const [mode, provider] of [['subscription',native], ['codex',f.provider], ['http',http]] as const) {
+    for (const turn of turns) {
+      const call = telemetry.begin({sessionId:mode,projectId:'project',exerciseId:'exercise',
+        provider:provider.mode,reason:turn.intent==='CHAT'?'CHAT':'EDITOR',intent:turn.intent})!;
+      await observeProvider(call, () => provider.decide(turn.context, signal));
+      call.finish('DELIVERED');
+      const { input, instructions, schema } = await f.read();
+      const fields = JSON.parse(input);
+      assert.deepEqual(fields.allowedDecisions,turn.allowed);
+      if (fields.fileHistory) assert.deepEqual(fields.allowedHistoryActions,['UNDO']);
+      assert.deepEqual(Object.keys(fields).slice(-2), ['allowedDecisions','applicationTurnRules']);
+      assert.ok(instructions.includes('Nie twórz planu ani listy zadań'));
+      assert.equal(schema.required.includes('memoryNote'),mode==='subscription');
+      if (!prefixByMode.has(mode)) prefixByMode.set(mode, {instructions,schema});
+      assert.deepEqual({instructions,schema},prefixByMode.get(mode));
+      const record = telemetry.calls().at(-1)!;
+      assert.equal(record.instructionHash12,hash12(instructions));
+      assert.equal(record.schemaHash12,hash12(JSON.stringify(schema)));
+      if (mode==='http') httpInputs.push(input);
+    }
+  }
+  assert.deepEqual(prefixByMode.get('http'), prefixByMode.get('codex'));
+  const [hint, changed] = httpInputs.slice(1,3);
+  const staticPrefix = hint.slice(0,hint.indexOf('"documents"'));
+  assert.ok(changed.startsWith(staticPrefix + '"documents"'));
+  assert.deepEqual(Object.keys(JSON.parse(staticPrefix.slice(0,-1)+'}')),
+    ['locale','taskMode','taskFilePath','workspaceFiles','taskExcerpt','durableProject','sprint']);
+  assert.match(staticPrefix,/Implement the requested sum/);
+  assert.notDeepEqual(JSON.parse(hint).documents,JSON.parse(changed).documents);
 });

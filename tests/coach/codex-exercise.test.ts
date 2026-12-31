@@ -708,7 +708,9 @@ test('a fresh editor turn keeps a small useful file inventory even when saved pa
 
 test('resumed turns refresh stale file names without resending the unchanged inventory', () => {
   const first = exerciseTurn(context);
-  const reordered = exerciseTurn({ ...context, documents: [...context.documents].reverse() }, first.state);
+  const changedOrder = { ...context, documents: [...context.documents].reverse() };
+  assert.deepEqual(exerciseTurn(changedOrder).input.workspaceFiles, first.input.workspaceFiles);
+  const reordered = exerciseTurn(changedOrder, first.state);
   assert.equal(reordered.input.workspaceFiles, undefined);
 
   const renamed = { ...context, documents: context.documents.map(document => document.path === 'tests/test_main.py'
@@ -770,8 +772,10 @@ test('rollout sums unique current-turn receipts and ignores replayed totals rega
   const { size, dev, ino } = await stat(file);
   const captured = { file, size, dev, ino };
   await appendFile(file, line({type:'task_started'}) + receipt(22000, 21778));
-  assert.deepEqual(await readTurnUsage(captured, Buffer.byteLength(earlier)),
-    {inputTokens:222,cachedInputTokens:128,outputTokens:18,reasoningTokens:4});
+  assert.deepEqual(await readTurnUsage(captured, Buffer.byteLength(earlier)), {
+    total:{inputTokens:222,cachedInputTokens:128,outputTokens:18,reasoningTokens:4},
+    last:{inputTokens:111,cachedInputTokens:64,outputTokens:9,reasoningTokens:2},
+  });
   await rename(file, path.join(root, 'rotated.jsonl'));
   await writeFile(file, line({type:'task_started'}) + receipt(250000, 250000).repeat(10));
   assert.equal(await readTurnUsage(captured, Buffer.byteLength(earlier)), undefined);
@@ -793,7 +797,8 @@ test('a resumed invocation excludes earlier receipts and keeps charges across a 
   await writeFile(file, previous + started + old + newReceipt + started + old + receipt(1300, 200, 50));
   const {size,dev,ino} = await stat(file);
   assert.deepEqual(await readTurnUsage({file,size,dev,ino},Buffer.byteLength(previous)), {
-    inputTokens:300,cachedInputTokens:75,outputTokens:30,reasoningTokens:undefined,
+    total:{inputTokens:300,cachedInputTokens:75,outputTokens:30,reasoningTokens:undefined},
+    last:{inputTokens:200,cachedInputTokens:50,outputTokens:20,reasoningTokens:undefined},
   });
 });
 

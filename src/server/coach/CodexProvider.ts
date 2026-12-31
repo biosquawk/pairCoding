@@ -14,10 +14,10 @@ import {coachTokenReason, type ModelBudget} from './ModelBudget';
 import type {TokenUsageReason} from '../../shared/token-usage';
 import {coachFailureCodes, type CoachFailure, type CoachFailureCode} from '../../shared/coachFailure';
 import type {CoachModelTier} from '../../shared/coachModel';
-import { nativeUsage, locateRollout, readInvocationUsage, type NativeUsage } from './CodexUsage';
+import { nativeUsage, locateRollout, readInvocationUsage, type InvocationUsage, type NativeUsage } from './CodexUsage';
 import { journalCodexCall } from './CodexCallJournal';
 import { exerciseTurn, freshTurnsAfterCacheMiss, type ExerciseCheckpoint, type ExerciseContext } from './exerciseContext';
-import {COACH_DECISION_SCHEMA, codexDecisionContract} from './schema';
+import {COMPACT_EXERCISE_SCHEMA, codexDecisionContract} from './schema';
 import {APPLICATION_TURN_POLICY,COACH_SYSTEM_PROMPT,DURABLE_COACH_RULES,coachLocaleInstruction,coachTurnRules,SPRINT_COACH_RULES} from './prompt';
 import {loadCharacter,type CharacterPackage} from './character';
 
@@ -38,15 +38,19 @@ function providerSchema(value: unknown): any {
     projected.type = typeof node.const;
   return projected;
 }
-export const CODEX_COACH_SCHEMA={type:'object',properties:{decision:providerSchema(COACH_DECISION_SCHEMA)},required:['decision'],additionalProperties:false};
-const OUTPUT_INSTRUCTION = '\nZwróć wyłącznie JSON zgodny z output-schema. Nie uruchamiaj narzędzi, sieci, aplikacji ani powłoki.';
+export const CODEX_COACH_SCHEMA = { type: 'object', properties: { decision: providerSchema(COMPACT_EXERCISE_SCHEMA) },
+  required: ['decision'], additionalProperties: false };
+const NATIVE_COACH_SCHEMA = { ...CODEX_COACH_SCHEMA,
+  properties: { ...CODEX_COACH_SCHEMA.properties, memoryNote: { type: 'string', maxLength: 2000 } },
+  required: ['decision', 'memoryNote'] };
+const OUTPUT_INSTRUCTION = '\nZwróć wyłącznie JSON zgodny z output-schema. Decyzja musi należeć do allowedDecisions bieżącej tury. EDIT_STEPS oznacza EDIT z steps, a EDIT_COMMENTS oznacza EDIT z comments. Dla PROPOSE i HISTORY_APPLY użyj odpowiednio allowedProposalKinds lub allowedHistoryActions. Nie twórz planu ani listy zadań przed odpowiedzią. Nie uruchamiaj narzędzi, sieci, aplikacji ani powłoki.';
 const COMPACT_EVIDENCE_INSTRUCTION = '\nFor HINT citations, evidence.source names the field, and evidence.offset selects its zero-based entry. Return only matching evidence.index values in evidenceIndices. Use null when no citation is needed.';
 const COMPACT_RUN_INSTRUCTION = '\nWhen lastRunMatchesWorkspace is present, use the supplied lastRun or the previously supplied result. False means it describes an earlier workspace. A null lastRun clears the result. Distinguish current source, verified edits and measured test outcomes.';
 const COMPACT_CHAT_INSTRUCTION = '\nAnswer only request.text. Use history for context. When EDIT is available, use it for an explicit request to change the active file. For a requested comment, insert only that comment and preserve the code. Task constraints on solutions still allow annotations. For follow-up examples apply the requested changes and check task rules and boundary cases. Different inputs can give the same answer. Skip repeated greetings. Attribute only committed recentCoachEdits to the coach. Spans may include unchanged lines. current=false means an older version. MUTE requires an explicit current request. Explain missing exercise backups in REPLY. File history is separate. The app confirms changes.';
 const COMPACT_SNAPSHOT_INSTRUCTION = '\nUse the latest snapshots array for zero-based snapshotIndex. Omission retains the previously supplied array and [] clears it. pathCount counts the permitted files. If paths is shorter it shows examples. The app resolves restore paths and asks for user approval.';
 const COMPACT_SELECTION_INSTRUCTION = '\nFor view.selectionFromActiveFile, read view.selection from the current activeFilePath source using one-based UTF-16 columns and an exclusive end.';
 const COMPACT_MEMORY_INSTRUCTION = '\nWhen durableProjectChanges is present, replace only its named fields in the previously supplied durableProject. An empty array clears that field.';
-const SOURCE_AVAILABILITY_INSTRUCTION = '\nA workspace change with unavailable:true marks known source as historical until a new source diff or unavailable:false restores it. taskFilePath identifies the exercise instructions, which may be excerpted.';
+const SOURCE_AVAILABILITY_INSTRUCTION = '\nA workspace change with unavailable:true marks known source as historical until a new source diff or unavailable:false restores it. taskFilePath identifies the exercise instructions. taskExcerpt contains their excerpt. On resume, changes may update that text.';
 export function codexCoachArgs(schemaPath:string,instructionsPath:string,configuration:Readonly<CodexConfig>=loadCodexConfig(), session?: {id?:string}):string[] {
   const config=[
     'mcp_servers={}', 'web_search="disabled"', 'cli_auth_credentials_store="file"', 'project_doc_max_bytes=0',
@@ -54,7 +58,8 @@ export function codexCoachArgs(schemaPath:string,instructionsPath:string,configu
     'features.shell_tool=false', 'features.unified_exec=false', 'features.apply_patch_freeform=false', 'features.apply_patch_streaming_events=false', 'features.shell_snapshot=false', 'features.apps=false',
     'features.plugins=false', 'features.hooks=false', 'features.remote_plugin=false', 'features.skill_search=false', 'features.skill_mcp_dependency_install=false',
     'features.browser_use=false', 'features.computer_use=false', 'features.image_generation=false',
-    'features.view_image=false', 'features.multi_agent=false', 'features.memories=false', 'features.sleep_tool=false',
+    'features.view_image=false', 'features.multi_agent=false', 'features.multi_agent_v2=false',
+    'features.memories=false', 'features.goals=false', 'features.sleep_tool=false', 'features.fast_mode=false',
     // PairCoach applies edits from structured decisions, so the coach needs no agent or code-mode tools.
     'agents.enabled=false', 'features.code_mode.excluded_tool_namespaces=["functions","collaboration"]',
     'model_reasoning_effort='+JSON.stringify(configuration.reasoning_effort), 'shell_environment_policy.inherit="none"',
@@ -102,6 +107,7 @@ type ExerciseThread = {
   turns: number;
   inputTokens: number;
   lastInputTokens?: number;
+  lastInputGrowth?: number;
   lastUsedAtMs?: number;
   freshTurnsRemaining?: number;
 };
@@ -116,12 +122,12 @@ function canResume(thread: ExerciseThread): boolean {
   // Old checkpoints remain readable. Without a recent turn, send fresh context
   // instead of paying to replay an idle thread's accumulated history.
   if (idleMs < 0 || idleMs >= exerciseResumeIdleMs) return false;
-  // Resume resends native history. A recent spike can outweigh the
-  // historical average when estimating the next turn.
-  const average = Math.ceil(thread.inputTokens / Math.max(1, thread.turns));
-  const nextTurn = Math.max(average, thread.lastInputTokens ?? 0);
-  return !thread.freshTurnsRemaining && thread.inputTokens > 0 && thread.turns < 15 &&
-    thread.inputTokens + nextTurn <= exerciseInputBudget;
+  // Each receipt already includes the replayed history. The raw cumulative
+  // counter remains in checkpoints. It is an upper bound for legacy records
+  // that lack a measurement of the latest window.
+  const lastWindow = thread.lastInputTokens ?? thread.inputTokens;
+  const nextWindow = lastWindow + (thread.lastInputGrowth ?? 0);
+  return !thread.freshTurnsRemaining && lastWindow > 0 && thread.turns < 15 && nextWindow <= exerciseInputBudget;
 }
 
 function nextExerciseThread(model: string, previous?: ExerciseThread): ExerciseThread {
@@ -130,32 +136,33 @@ function nextExerciseThread(model: string, previous?: ExerciseThread): ExerciseT
   return { model, turns: 0, inputTokens: 0, freshTurnsRemaining };
 }
 
-function prepareExerciseRequest(context: Readonly<CoachContext>, thread: ExerciseThread, native: boolean) {
+function prepareExerciseRequest(context: Readonly<CoachContext>, native: boolean) {
   const editor = !!context.editorRequest;
   const contract = codexDecisionContract(context);
   const turnContext = context.fileHistory && !contract.usesFileHistory ? { ...context, fileHistory: undefined } : context;
-  const baseSchema = { ...CODEX_COACH_SCHEMA, properties: { decision: providerSchema(contract.schema) } };
-  const schema = native ? {
-    ...baseSchema, properties: { ...baseSchema.properties, memoryNote: { type: 'string', maxLength: 2000 } },
-    required: ['decision', 'memoryNote'],
-  } : baseSchema;
+  const schema = native ? NATIVE_COACH_SCHEMA : CODEX_COACH_SCHEMA;
   const instruction = COACH_SYSTEM_PROMPT + COMPACT_EVIDENCE_INSTRUCTION + COMPACT_RUN_INSTRUCTION +
     APPLICATION_TURN_POLICY + DURABLE_COACH_RULES + COMPACT_MEMORY_INSTRUCTION + SOURCE_AVAILABILITY_INSTRUCTION + OUTPUT_INSTRUCTION +
-    (context.sprint || thread.context?.sprintFingerprint ? SPRINT_COACH_RULES : '') +
-    '\nWhen present, workspaceFiles replaces the earlier inventory. workspaceFileCount gives the total when the list is partial. Workspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
+    SPRINT_COACH_RULES +
+    '\nWhen present, workspaceFiles replaces the earlier inventory. workspaceFileCount gives the total when the list is partial. Workspace changes replace deleteLines at startLine with insertLines. activeFileLines contains the full numbered file or an excerpt anchored in its full source from documents, taskExcerpt or changes. If activeFileLinesUnchanged is true, the last numbered view for activeFilePath is current. For EDIT steps, replace deleteLines whole lines at the one-based startLine with insertText. Use deleteLines=0 for insertion before startLine and insertText="" for deletion. Do not copy line numbers or add separator newlines. Each step uses the file produced by the preceding step.';
   const applicationTurnRules = coachLocaleInstruction(context.locale) + (editor ? '' : COMPACT_CHAT_INSTRUCTION) + coachTurnRules(turnContext, 'lines') +
     (context.allowedProposalKinds?.length ? COMPACT_SNAPSHOT_INSTRUCTION : '');
   return { editor, contract, turnContext, schema, instruction, applicationTurnRules };
 }
 
-export function statelessExercise(context: Readonly<CoachContext>, model: string) {
-  const { contract, turnContext, schema, instruction, applicationTurnRules } =
-    prepareExerciseRequest(context, nextExerciseThread(model), false);
-  const turn = exerciseTurn(turnContext);
+function serializeExerciseTurn(turn: ReturnType<typeof exerciseTurn>, contract: ReturnType<typeof codexDecisionContract>,
+  applicationTurnRules: string) {
   const rules = applicationTurnRules + (turn.input.view?.selectionFromActiveFile ? COMPACT_SELECTION_INSTRUCTION : '');
+  const { allowedProposalKinds, allowedHistoryActions, allowedDecisions } = contract;
+  return JSON.stringify({ ...turn.input, allowedProposalKinds, allowedHistoryActions, allowedDecisions, applicationTurnRules: rules });
+}
+
+export function statelessExercise(context: Readonly<CoachContext>) {
+  const { contract, turnContext, schema, instruction, applicationTurnRules } = prepareExerciseRequest(context, false);
+  const turn = exerciseTurn(turnContext);
   const visibleEvidence = new Set(turn.input.evidence?.map(item => item.index));
   return {
-    input: JSON.stringify({ ...turn.input, applicationTurnRules: rules }),
+    input: serializeExerciseTurn(turn, contract, applicationTurnRules),
     instructions: instruction,
     schema,
     parse(wrapper: unknown) {
@@ -273,6 +280,7 @@ export class CodexCoachProvider implements CoachProvider {
     else if (saved && saved.contextScopeFingerprint !== contextScopeFingerprint) mismatch?.('SCOPE_CHANGED');
     if (!saved || saved.model !== model || saved.contextScopeFingerprint !== contextScopeFingerprint) return;
     return { id: saved.id, model, turns: saved.turns, inputTokens: saved.inputTokens, lastInputTokens: saved.lastInputTokens,
+      lastInputGrowth: saved.lastInputGrowth,
       lastUsedAtMs: saved.lastUsedAtMs, freshTurnsRemaining: saved.freshTurnsRemaining,
       context: { runId: saved.runId, runSummaryOnly: saved.runSummaryOnly,
         projectFingerprint: saved.projectFingerprint, projectMemoryFingerprints: saved.projectMemoryFingerprints, sprintFingerprint: saved.sprintFingerprint,
@@ -283,7 +291,7 @@ export class CodexCoachProvider implements CoachProvider {
   }
 
   private recordExerciseTurn(native: NativeCoachSession | undefined, thread: ExerciseThread, state: ExerciseContext,
-    resuming: boolean, usage: NativeUsage | undefined): void {
+    resuming: boolean, usage: InvocationUsage | undefined): void {
     if (!usage) {
       // An unmeasured turn cannot support an estimate of the next resume.
       this.exerciseThread = undefined;
@@ -291,15 +299,17 @@ export class CodexCoachProvider implements CoachProvider {
       return;
     }
     // Sample reuse again after a few fresh turns as provider cache state changes.
-    if (resuming && costlyResume(thread, usage)) thread.freshTurnsRemaining = freshTurnsAfterCacheMiss;
-    thread.inputTokens += usage.inputTokens;
-    thread.lastInputTokens = usage.inputTokens;
+    if (resuming && costlyResume(thread, usage.total)) thread.freshTurnsRemaining = freshTurnsAfterCacheMiss;
+    thread.inputTokens += usage.total.inputTokens;
+    const last = usage.last;
+    thread.lastInputGrowth = Math.max(last.outputTokens, last.inputTokens - (thread.lastInputTokens ?? last.inputTokens));
+    thread.lastInputTokens = last.inputTokens;
     thread.lastUsedAtMs = Date.now();
     thread.context = state;
     thread.turns++;
     this.exerciseThread = thread;
     if (thread.id) native?.checkpointExercise?.({ id: thread.id, model: thread.model, turns: thread.turns, inputTokens: thread.inputTokens,
-      lastInputTokens: thread.lastInputTokens, lastUsedAtMs: thread.lastUsedAtMs, runId: state.runId,
+      lastInputTokens: thread.lastInputTokens, lastInputGrowth: thread.lastInputGrowth, lastUsedAtMs: thread.lastUsedAtMs, runId: state.runId,
       ...(state.runSummaryOnly && { runSummaryOnly: state.runSummaryOnly }),
       ...(state.projectMemoryFingerprints && { projectMemoryFingerprints: state.projectMemoryFingerprints }),
       ...(state.sprintFingerprint !== undefined && { sprintFingerprint: state.sprintFingerprint }),
@@ -331,17 +341,16 @@ export class CodexCoachProvider implements CoachProvider {
       mode:thread.id ? 'resume' : 'fresh', index:thread.turns+1, reset:thread.id ? 'RESUME_OK' : reset});
     const generation = this.exerciseGeneration;
     const { editor, contract, turnContext, schema, instruction, applicationTurnRules } =
-      prepareExerciseRequest(context, thread, !!native);
+      prepareExerciseRequest(context, !!native);
     this.exerciseBusy = true;
     try {
       let retriedAuth = false;
       for (;;) {
         const resuming = !!thread.id;
         const turn = exerciseTurn(turnContext, thread.context);
-        const rules = applicationTurnRules + (turn.input.view?.selectionFromActiveFile ? COMPACT_SELECTION_INSTRUCTION : '');
         const visibleEvidence = new Set(turn.input.evidence?.map(item => item.index));
         try {
-          return await this.invoke(JSON.stringify({ ...turn.input, applicationTurnRules: rules }), schema, instruction, wrapper => {
+          return await this.invoke(serializeExerciseTurn(turn, contract, applicationTurnRules), schema, instruction, wrapper => {
             const decision = contract.parse(unwrapExerciseDecision(wrapper, !!native), visibleEvidence);
             if (context.trigger?.reason === 'CHAT' && decision.kind === 'SILENT') throw Error();
             return decision;
@@ -396,7 +405,7 @@ export class CodexCoachProvider implements CoachProvider {
 
   private async invoke(input: string, schema: unknown, instruction: string, parse: (wrapper:any)=>unknown, signal: AbortSignal,
     native: NativeCoachSession | undefined, purpose: 'COACH' | 'EDITOR' | 'REPORT', reason: TokenUsageReason, measurementId?: string,
-    thread?: ExerciseThread, checkpoint?: (usage: NativeUsage | undefined) => void, route = this.configuration): Promise<unknown> {
+    thread?: ExerciseThread, checkpoint?: (usage: InvocationUsage | undefined) => void, route = this.configuration): Promise<unknown> {
     signal.throwIfAborted();
     if(!this.validExecutablePath())
       throw new CodexFailure('COACH_CODEX_ABSOLUTE_EXE_REQUIRED');
@@ -475,7 +484,7 @@ export class CodexCoachProvider implements CoachProvider {
         const handleItem = (type: string, item: { type?: string; text?: unknown; message?: unknown } | undefined) => {
           switch (item?.type) {
             case 'error': diagnostic ??= classifyCodexFailure(item.message); return;
-            case 'todo_list': return;
+            case 'todo_list': return; // Some CLI versions still expose planning.
             case 'reasoning': dispatched(); return;
             case 'agent_message':
               dispatched();
@@ -551,13 +560,14 @@ export class CodexCoachProvider implements CoachProvider {
         running.stdin.on('error',()=>stop('COACH_CODEX_STDIN_FAILED'));
         running.once('error',()=>{failure??='COACH_CODEX_START_FAILED';});
 
-        const recordTurnUsage = async (): Promise<NativeUsage | undefined> => {
+        const recordTurnUsage = async (): Promise<InvocationUsage | undefined> => {
           const measured = await readInvocationUsage({ home: codexHome, threadId, resumeId, previousRollout, completed, stdoutUsage });
           if (measured || completed) dispatched();
           if (measured) {
-            recordUsage?.complete(measured);
-            audit?.measured({ ...measured, totalTokens: measured.inputTokens + measured.outputTokens,
-              cachedInputTokens: measured.cachedInputTokens ?? null });
+            const total = measured.total;
+            recordUsage?.complete(total);
+            audit?.measured({ ...total, totalTokens: total.inputTokens + total.outputTokens,
+              cachedInputTokens: total.cachedInputTokens ?? null });
           } else if (completed) recordUsage?.complete();
           return measured;
         };

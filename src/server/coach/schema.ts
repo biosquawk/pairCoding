@@ -2,11 +2,11 @@ import { commentBody, requestsAnnotations, type SourceRequest } from './editorRe
 import Ajv2020 from 'ajv/dist/2020.js';
 import { CoachResponseRejected, hasDirectMuteRequest } from './authorization';
 import type { CoachDecision, TextEdit } from '../../shared/protocol';
-import { isCoachWriteAllowed, type CoachContext } from './context';
+import { ALLOWED_PROPOSAL_KINDS, isCoachWriteAllowed, type CoachContext } from './context';
 import { applyTextEdit, isOrderedRange } from './edits';
 import { requestedHistoryAction, requestsFileHistory } from './historyIntent';
 
-// One schema for provider constraints AND application-side validation. No coercion.
+// Shared branch definitions for the wire schema and per-turn validation. No coercion.
 type Schema = {
   type?: string; enum?: readonly unknown[]; const?: unknown;
   anyOf?: Schema[]; oneOf?: Schema[];
@@ -57,7 +57,7 @@ const annotations = object({ kind: { const: 'EDIT' }, comments: array(object({
   line: integer(1), text: str(220),
 }), 100, 1) });
 const compactMute = object({ kind: { const: 'MUTE' }, durationSeconds: nullable(integer(1, 86400)) });
-const compactProposal = (kinds: NonNullable<CoachContext['allowedProposalKinds']>) => object({ kind: { const: 'PROPOSE' }, proposalKind: choices(...kinds),
+const compactProposal = (kinds: Readonly<NonNullable<CoachContext['allowedProposalKinds']>>) => object({ kind: { const: 'PROPOSE' }, proposalKind: choices(...kinds),
   text: str(600), snapshotIndex: nullable(integer(0)) });
 const compactAjv = new Ajv2020({ strict: true });
 const compactValidators = new Map<string, ReturnType<typeof compactAjv.compile>>();
@@ -105,6 +105,11 @@ function linePatch(content: string, patch: LinePatch): TextEdit {
 function decisionBranch(kind: string): Schema {
   return COACH_DECISION_SCHEMA.oneOf!.find(branch => branch.properties?.kind.const === kind)!;
 }
+
+export const COMPACT_EXERCISE_SCHEMA: Schema = {
+  oneOf: [COACH_REPLY_SCHEMA, compactHint, compactEdit, annotations, decisionBranch('SILENT'),
+    compactProposal(ALLOWED_PROPOSAL_KINDS), compactMute, decisionBranch('HISTORY_APPLY'), decisionBranch('HISTORY_READ')],
+};
 
 function historyBranches(history: CoachContext['fileHistory'], text: string): Schema[] {
   if (!history || (!history.undo && !history.redo)) return [];
@@ -202,7 +207,13 @@ export function codexDecisionContract(context: Readonly<CoachContext>) {
     validateCompact = compactAjv.compile(schema);
     compactValidators.set(key, validateCompact);
   }
-  return { schema, usesFileHistory, parse(value: any, visibleEvidence?: ReadonlySet<number>): CoachDecision {
+  const allowedDecisions = schema.oneOf
+    .map(branch => branch === compactEdit ? 'EDIT_STEPS' : branch === annotations ? 'EDIT_COMMENTS' : branch.properties!.kind.const)
+    .filter(kind => kind !== 'SILENT' || context.trigger?.reason !== 'CHAT');
+  const proposal = schema.oneOf.find(branch => branch.properties?.kind.const === 'PROPOSE');
+  const historyApply = schema.oneOf.find(branch => branch.properties?.kind.const === 'HISTORY_APPLY');
+  return { schema, usesFileHistory, allowedDecisions, allowedProposalKinds: proposal?.properties?.proposalKind.enum,
+    allowedHistoryActions: historyApply?.properties?.action.enum, parse(value: any, visibleEvidence?: ReadonlySet<number>): CoachDecision {
     if (!validateCompact(value)) throw Error('COACH_INVALID_COMPACT_DECISION');
     if (value.kind === 'HINT') return resolveHint(context, value.text, value.evidenceIndices, visibleEvidence);
     if (value.kind === 'EDIT' && document) {
