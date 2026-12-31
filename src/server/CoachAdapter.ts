@@ -16,7 +16,7 @@ import { AppError } from './errors';
 import { patchBetween } from './EditHistory';
 import { buildContext, CoachContextTooLarge, CONTEXT_DOCUMENT_BYTES, contextFingerprint, isContextPathAllowed, isCoachWriteAllowed, matchesContextPattern, recentCoachMessages, redactSecrets } from './coach/context';
 import type { CoachContext, EditorRequest } from './coach/context';
-import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, editorRequestMatches, repeatsCommentRequest, requestedCommentText } from './coach/editorRequest';
+import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, editorRequestMatches, repeatsCommentRequest, requestedCommentText, sameEditorRequest } from './coach/editorRequest';
 import { applyTextEdit } from './coach/edits';
 import { chatTarget, CoachResponseRejected, hasDirectMuteRequest } from './coach/authorization';
 import { parseCoachDecision } from './coach/schema';
@@ -221,12 +221,15 @@ export class CoachAdapter {
     const safe = redactSecrets(content, this.sensitive);
     const active = this.activeRequest?.editorRequest;
     const python = /\.py$/i.test(path);
-    const previous = pending?.path === path ? pending.text : undefined;
-    const request = committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous, python, pasted);
-    if (active?.path === path && !editorRequestMatches(safe, active.text, python).length &&
-        (request || active.intent !== 'EDIT')) {
-      if (!request && ordinarySave === 'KEEP_DEADLINE') this.cancelAnalysis({ keepEditorDebounce: true });
-      else this.abort();
+    const previous = pending?.path === path ? pending : undefined;
+    const request = committedEditorRequest(redactSecrets(previousContent, this.sensitive), safe, previous?.text, python, pasted);
+    if (active?.path === path) {
+      const superseded = active.intent !== 'EDIT' && request && !sameEditorRequest(active, request);
+      const lostAnchor = (request || active.intent !== 'EDIT') &&
+        !editorRequestMatches(safe, active.text, python).some(match => sameEditorRequest(active, match));
+      // The newest cue can replace a hint while both comment lines still exist.
+      // Cancel its effects synchronously while preserving queued editor work.
+      if (superseded || lostAnchor) this.cancelAnalysis({ keepEditorDebounce: true });
     }
     if (!request) {
       if (previous !== undefined) this.clearDeferredEditorRequest();
@@ -239,8 +242,8 @@ export class CoachAdapter {
       this.reportEditorContextLimit(document, editorRequest);
       return 'CONTEXT_LIMIT';
     }
-    // Re-anchor an unchanged question without restarting its debounce on every save.
-    const keepDeadline = this.editTimer && request.text === previous;
+    // Keep the deadline on ordinary saves. Changed cue text or intent restarts it.
+    const keepDeadline = this.editTimer && request.text === previous?.text && request.intent === previous.intent;
     this.editorRequest = editorRequest;
     session.noteNewFact('EDITOR');
     return keepDeadline ? 'KEEP_DEADLINE' : 'SCHEDULE';

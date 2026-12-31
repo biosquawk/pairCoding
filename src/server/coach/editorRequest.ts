@@ -6,9 +6,20 @@ const polite = /(?:^|[\s,:.!?])(?:czy (?:możesz|mozesz|mógłbyś|moglbys|mogł
 const question = /(?:^|[\s,:.!?])(?:(?:co (?:mam zrobi[ćc]|dalej)|jak (?:mam|mog[ęe]|to|dzia[łl]a|\p{L}{2,}ć)|dlaczego),?|how (?:do i|can i|should i|does|would)|what (?:should i|do i|is the next)|why (?:does|is|did))\s+[^?]+\?/iu;
 const nextStep = /^(?:co (?:\p{L}{2,}[ćc] )?dalej(?:,?\s+[^?]+)?|what(?:'s| is) next)\s*\?+$/iu;
 const presenceQuestion = /(?:^|\s)(?:(?:jeste[śs](?:\s+tam)?|are\s+you\s+(?:still\s+)?(?:there|here))\s*\?+|daj zna[ćc],?\s+[żz]e jeste[śs](?!\p{L}))/iu;
-const commentAction = /(?:^|[\s,:.!?])(?:napisz|dopisz|dodaj|wstaw|umieść|write|add|insert)\s+(?:(?:mi|proszę|krótk\p{L}*|zwięz\p{L}*|jeden|tu|tutaj|poni[żz]ej|powy[żz]ej|w kodzie|me|a|an|one|short|brief|new|here|below|above)\s+){0,4}(?:komentarz|comment)(?![\p{L}])/iu;
-const editAction = /^(?:(?:ai|todo)\s*:\s*)?(?:(?:prosz[ęe]|please)\s+)?(?:napisz|dopisz|dodaj|wstaw|zmie[ńn]|popraw|zamie[ńn]|uzupe[łl]nij|przepisz|usu[ńn]|zrefaktoruj|upro[śs][ćc]|zaimplementuj|write|add|insert|change|fix|replace|rewrite|remove|delete|refactor|simplify|implement)\s+/iu;
-const editTarget = /(?:^|[^\p{L}])(?:operator\p{L}*|return|warun\p{L}*|zmienn\p{L}*|nazw\p{L}*|kod\p{L}*|metod\p{L}*|funkcj\p{L}*|test\p{L}*|klas\p{L}*|konstruktor\p{L}*|getter\p{L}*|setter\p{L}*|walidacj\p{L}*|obs[łl]ug\p{L}*|import\p{L}*|p[ęe]t[łl]\p{L}*|javadoc|adnotacj\p{L}*|@\p{L}+|code|class(?:es)?|validation|handling|(?:method|function|field|constructor|loop|annotation|condition|variable|comparison|identifier)s?)(?!\p{L})/iu;
+const requestMarker = /^(?:ai|todo)\s*:\s*/iu;
+const leadingPresence = /^(?:todo\s*[!?]\s*)?(?:jeste[śs](?:\s+tam)?|are you (?:still )?(?:there|here))\s*\?+\s*/iu;
+const politeLead = /^(?:(?:czy\s+)?(?:mo[żz]esz|m[oó]g[łl]by[śs]|mog[łl]aby[śs])|prosz[ęe]|(?:can|could|would)\s+you(?:\s+please)?|please)[,!]?\s+/iu;
+const modifiers = String.raw`tu|tutaj|poni[żz]ej|powy[żz]ej|teraz|mi|here|below|above|now|me`;
+const modifierLead = new RegExp(String.raw`^(?:(?:${modifiers})\s+)+`, 'iu');
+const insertionCommands = String.raw`napisz|dopisz|dodaj|wstaw|umie[śs][ćc]|write|add|insert`;
+const insertionInfinitives = String.raw`(?:na|do)pisa[ćc]|doda[ćc]|wstawi[ćc]|umie[sś]ci[ćc]`;
+const editCommands = String.raw`${insertionCommands}|zmie[ńn]|popraw|zamie[ńn]|uzupe[łl]nij|przepisz|usu[ńn]|zrefaktoruj|upro[śs][ćc]|zaimplementuj|change|fix|replace|rewrite|remove|delete|refactor|simplify|implement`;
+const editInfinitives = String.raw`${insertionInfinitives}|zmieni[ćc]|poprawi[ćc]|zamieni[ćc]|uzupe[łl]ni[ćc]|przepisa[ćc]|usun[ąa][ćc]|zrefaktorowa[ćc]|upro[sś]ci[ćc]|zaimplementowa[ćc]`;
+const editAction = new RegExp(String.raw`^(?:${editCommands})(?=\s|[,.:!?]|$)`, 'iu');
+const politeEditAction = new RegExp(String.raw`^(?:${editCommands}|${editInfinitives})(?=\s|[,.:!?]|$)`, 'iu');
+const commentVerb = new RegExp(String.raw`^(?:${insertionCommands}|${insertionInfinitives})$`, 'iu');
+const commentTarget = /^(?:(?:mi|prosz[ęe]|kr[óo]tk\p{L}*|zwi[ęe]z\p{L}*|jeden|tu|tutaj|poni[żz]ej|powy[żz]ej|teraz|w kodzie|me|a|an|one|short|brief|new|here|below|above|now)[,-]?\s+){0,6}(?:komentarz|comment)(?![\p{L}\p{N}_])/iu;
+const editTarget = /(?:^|[^\p{L}])(?:operator\p{L}*|return|warun\p{L}*|zmienn\p{L}*|nazw\p{L}*|kod\p{L}*|metod\p{L}*|funkcj\p{L}*|test\p{L}*|klas\p{L}*|konstruktor\p{L}*|getter\p{L}*|setter\p{L}*|walidacj\p{L}*|obs[łl]ug\p{L}*|import\p{L}*|p[ęe]t[łl]\p{L}*|javadoc|adnotacj\p{L}*|@\p{L}+|implementacj\p{L}*|cia[łl]\p{L}*|wyj[ąa]t\p{L}*|asercj\p{L}*|sprawdzeni\p{L}*|logik\p{L}*|interfejs\p{L}*|typ\p{L}*|pol[ea]|pól|parametr\p{L}*|argument\p{L}*|docstring\p{L}*|przypad\p{L}*|code|class(?:es)?|validation|handling|body|logic|implementation|edge cases?|(?:method|function|field|constructor|loop|annotation|condition|variable|comparison|identifier|exception|assertion|check|interface|type|parameter|argument|docstring)s?)(?!\p{L})/iu;
 const negatedEdit = /(?:^|[\s,:.!?])(?:nie\s+(?:pisz|dopisuj|dodawaj|zmieniaj|poprawiaj|wstawiaj)|(?:do not|don't)\s+(?:write|add|insert|change|fix|replace|edit))\b/iu;
 
 const giveUp = /^(?:poddaje sie|rzucam (?:bialy )?recznik(?: na ring)?|i give up|i surrender)(?=[.!?,:\s]|$)/;
@@ -24,18 +35,20 @@ export function requestsFullSolution(text: string): boolean {
 }
 
 export type SourceRequest = { text: string; line: number; intent: 'COMMENT' | 'EDIT' | 'HINT'; fullSolution?: true };
-const javadocAction = /(?:^|[.!?:]\s*)(?:napisz|dopisz|dodaj|wstaw|uzupe[lł]nij|write|add|insert)\s+(?:[\p{L}]+\s+){0,8}javadoc(?![\p{L}\p{N}_])/iu;
-const javadocTarget = /(?:^|[^\p{L}\p{N}_])javadoc(?![\p{L}\p{N}_])/iu;
+const javadocTarget = /^(?:[\p{L}\p{N}_@(),-]+\s+){0,8}(?:javadoc|docstring)(?![\p{L}\p{N}_])/iu;
 const problemQuestion = /^co\s+(?:tu|tutaj)\s+jest\s+(?:[źz]le|nie tak)\s*\?/iu;
 // A direct question in a comment can use ordinary language without an AI: prefix.
 const directQuestion = /^(?!(?:todo|fixme|note|notatka|uwaga)\b)[\p{L}\p{N}_][^?]*\s+[\p{L}\p{N}_][^?]*\?+[!?.]*$/iu;
-const addAnnotation = /\b(?:napisz|dopisz|dodaj|wstaw|write|add|insert)\s/iu;
 const annotationTarget = /(?:^|\s)(?:komentarze?|comments?)(?!\p{L})/iu;
 const multipleLines = /\b(?:ka[zż]d\p{L}*|wszystki\p{L}*|each|every|all)\s+(?:lini\p{L}*|wiersz\p{L}*|lines?)/iu;
+const hintOnly = /(?:^|[\s,;.!?])(?:tylko (?:podpowiedz|(?:o )?wskaz[oó]wk\p{L}*)|only (?:give (?:me )?)?(?:a )?hint)(?!\p{L})/iu;
+const guidanceTarget = /^(?:(?:mi|me|a|an|kr[óo]tk\p{L}*|short|brief)\s+)*(?:jak|how|dlaczego|why|czy|podpowied[źz]\p{L}*|wskaz[oó]wk\p{L}*|hint|wyja[sś]nieni\p{L}*|explanation)(?!\p{L})/iu;
 
 export function requestsAnnotations(request: SourceRequest): boolean {
-  return request.intent === 'EDIT' && !request.fullSolution && addAnnotation.test(request.text) && annotationTarget.test(request.text) &&
-    (multipleLines.test(request.text) || /(?:komentarze|comments)\b/iu.test(request.text));
+  if (request.intent !== 'EDIT' || request.fullSolution) return false;
+  const command = editCommand(request.text);
+  return !!command && commentVerb.test(command.verb) && annotationTarget.test(command.target) &&
+    (multipleLines.test(command.target) || /(?:komentarze|comments)\b/iu.test(command.target));
 }
 
 export function canRequestCoachFromEdit(editKind?: string): boolean {
@@ -44,6 +57,10 @@ export function canRequestCoachFromEdit(editKind?: string): boolean {
 
 const normalizedComment = (text: string) => text.normalize('NFC').trim().replace(/\s+/gu, ' ');
 const requestLineText = (line: string) => line.replace(/^\s*\* ?/, '').trim();
+
+export function sameEditorRequest(first: SourceRequest, second: SourceRequest): boolean {
+  return first.intent === second.intent && normalizedComment(first.text) === normalizedComment(second.text);
+}
 
 // A text block can contain comment delimiters as data. Match it before
 // single-line strings so an internal // or # never becomes a source comment.
@@ -54,26 +71,53 @@ const pythonTokens = new RegExp([doubleTextBlock, singleTextBlock, /#[^\n]*/, co
 const sourceTokens = new RegExp([doubleTextBlock, /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/,
   commonLiterals, /`(?:[^`\\]|\\[\s\S])*`?/].map(p => p.source).join('|'), 'g');
 
-function commandIntent(text: string): SourceRequest['intent'] | undefined {
-  if (javadocAction.test(text)) return 'EDIT';
-  const command = editAction.exec(text);
-  const target = command ? text.slice(command[0].length) : '';
-  const javadoc = javadocTarget.test(target);
-  const edit = editTarget.test(target);
-  if (command && addAnnotation.test(command[0]) && annotationTarget.test(target) && (multipleLines.test(target) || !commentAction.test(text))) return 'EDIT';
-  if (edit && javadoc) return 'EDIT';
-  if (commentAction.test(text)) return 'COMMENT';
-  if (edit) return 'EDIT';
+function commandLead(text: string) {
+  const body = text.replace(requestMarker, '').replace(leadingPresence, '').replace(modifierLead, '');
+  const polite = politeLead.exec(body);
+  return { body: polite ? body.slice(polite[0].length).replace(modifierLead, '') : body, polite: !!polite };
+}
+
+function editCommand(text: string) {
+  const lead = commandLead(text);
+  const verb = (lead.polite ? politeEditAction : editAction).exec(lead.body)?.[0];
+  if (verb) return { verb, target: lead.body.slice(verb.length).replace(/^[,\s]+/u, '') };
+}
+
+function commandIntent(text: string, command: ReturnType<typeof editCommand>): SourceRequest['intent'] | undefined {
+  if (!command || hintOnly.test(text) || guidanceTarget.test(command.target)) return;
+  const { verb, target } = command;
+  if (javadocTarget.test(target)) return 'EDIT';
+  if (commentVerb.test(verb) && annotationTarget.test(target))
+    return multipleLines.test(target) || !commentTarget.test(target) ? 'EDIT' : 'COMMENT';
+  if (editTarget.test(target)) return 'EDIT';
 }
 
 // A learner can pause for minutes after starting a question. Duration alone
 // cannot distinguish these fragments from a finished, short prompt like "pomóż".
 const unfinishedCue = /^ai\s*:\s*(?:\p{L}|ja|jak(?:\s+(?:mam|mog[eę]|to))?|co|czy(?:\s+mo[zż]esz)?|prosz[eę]|how(?:\s+(?:do|can|should)(?:\s+i)?)?|can(?:\s+you)?|could(?:\s+you)?|what(?:\s+(?:is|should|do)(?:\s+i)?)?|please)$/iu;
+const incompleteObject = new RegExp(String.raw`^(?:${modifiers}|ten|t[eę]|to|temu|this|that|a|an|the)$`, 'iu');
+const unfinishedExplanation = new RegExp(String.raw`^(?:wyja[sś]nij|wyja[sś]ni[ćc]|wyt[łl]umacz(?:y[ćc])?|explain)(?:\s+(?:${modifiers}))*[.!…]*$`, 'iu');
+const shortHelp = /^(?:pom[oó][żz]|wyja[sś]nij to|show me|what next)[.!?…]*$/iu;
 
-function isHintRequest(text: string): boolean {
-  if (unfinishedCue.test(text)) return false;
+function isUnfinishedAction(text: string, command: ReturnType<typeof editCommand>): boolean {
+  if (text.includes('?')) return false;
+  const marked = requestMarker.test(text);
+  if (command && (marked || commentVerb.test(command.verb))) {
+    const target = command.target.replace(/[.!…,:-]+$/u, '').trim();
+    const words = target.split(/\s+/u).filter(word => word && !incompleteObject.test(word));
+    if (!words.length) return true;
+    // An addressed write command can still be mid-word after "napisz tutaj".
+    // Fall back to a hint only if it actually asks for teaching.
+    if (marked && !guidanceTarget.test(target) && !hintOnly.test(text) && !topic.test(words.join(' '))) return true;
+  }
+  return marked && unfinishedExplanation.test(commandLead(text).body);
+}
+
+function isHintRequest(text: string, command: ReturnType<typeof editCommand>): boolean {
+  if (unfinishedCue.test(text) || isUnfinishedAction(text, command)) return false;
   if (presenceQuestion.test(text) || /^ai\s*:\s*\S/iu.test(text)) return true;
-  return directQuestion.test(text) || problemQuestion.test(text) || nextStep.test(text) || polite.test(text) ||
+  return shortHelp.test(text) || hintOnly.test(text) || !!command && guidanceTarget.test(command.target) ||
+    directQuestion.test(text) || problemQuestion.test(text) || nextStep.test(text) || polite.test(text) ||
     question.test(text) || action.test(text) && topic.test(text);
 }
 
@@ -81,7 +125,7 @@ function isHintRequest(text: string): boolean {
 // Only direct requests for teaching or a comment belong there, never code edits.
 function literalRequest(text: string, closed: boolean): Pick<SourceRequest, 'intent'> | undefined {
   const addressed = /^(?:ai\s*:|please\s+|prosz[ęe]\s+|(?:can|could) you\s+)/iu.test(text);
-  if (closed && commentAction.test(text) && !negatedEdit.test(text) && (addressed || presenceQuestion.test(text)))
+  if (closed && commentSuffix(text) !== undefined && !negatedEdit.test(text) && !hintOnly.test(text) && (addressed || presenceQuestion.test(text)))
     return { intent:'COMMENT' };
   if (polite.test(text) || /^(?:(?:can|could) you (?:explain|help|show)|(?:napisz|daj|podaj) (?:mi )?(?:podpowied[źz]|wskaz[oó]wk[ęe]))(?!\p{L})/iu.test(text))
     return { intent:'HINT' };
@@ -90,12 +134,13 @@ function literalRequest(text: string, closed: boolean): Pick<SourceRequest, 'int
 function classifyRequest(text: string, inComment: boolean, closed: boolean): Pick<SourceRequest, 'intent' | 'fullSolution'> | undefined {
   if (text.length > 600 || editorCommentLiteral(text) === null) return;
   if (!inComment) return literalRequest(text, closed);
+  const command = editCommand(text);
   if (closed && !negatedEdit.test(text)) {
     if (requestsFullSolution(text)) return { intent: 'EDIT', fullSolution: true };
-    const intent = commandIntent(text);
+    const intent = commandIntent(text, command);
     if (intent) return { intent };
   }
-  if (isHintRequest(text)) return { intent: 'HINT' };
+  if (isHintRequest(text, command)) return { intent: 'HINT' };
 }
 
 function requestSpan(token: string): { text: string; kind: 'LINE' | 'BLOCK' | 'LITERAL'; closed: boolean } {
@@ -207,14 +252,18 @@ const commentQuoteClosers = new Map([
   ['"', /"/u], ["'", /'/u], ['„', /[”"]/u], ['“', /”/u], ['`', /`/u],
 ]);
 
+function commentSuffix(request: string): string | undefined {
+  const command = editCommand(request);
+  if (!command || !commentVerb.test(command.verb)) return;
+  const target = commentTarget.exec(command.target);
+  if (target) return command.target.slice(target[0].length);
+}
+
 // null indicates a saved draft with no complete literal to insert yet.
 function editorCommentLiteral(request: string): string | null | undefined {
-  const action = commentAction.exec(request);
-  if (!action) return;
-  const suffix = request.slice(action.index + action[0].length);
+  const suffix = commentSuffix(request);
+  if (suffix === undefined) return;
   const introduction = /^\s+(?:z tekstem|o treści|with (?:the )?text|that says)(?=\s|:|$)(?:\s*:\s*|\s*)/iu.exec(suffix);
-  const prefix = request.slice(0, action.index).trim();
-  if (!introduction && !/^(?:(?:ai|todo)\s*[:!?]\s*)?(?:(?:prosz[ęe]|please)[,!]?\s*)?$/iu.test(prefix)) return;
   const literal = introduction ? suffix.slice(introduction[0].length).trim() : suffix.trim().replace(/^:\s*/, '');
   if (!literal && (introduction || suffix.trimStart().startsWith(':'))) return null;
   const closer = commentQuoteClosers.get(literal[0]);
