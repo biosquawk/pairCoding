@@ -3508,7 +3508,14 @@
                 "type": "object", "additionalProperties": false, "required": ["id", "label"],
                 "properties": {
                   "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
-                  "label": { "type": "string", "minLength": 1, "maxLength": 100 }
+                  "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+                  "highlight": {
+                    "type": "object", "additionalProperties": false, "required": ["pl", "en"],
+                    "properties": {
+                      "pl": { "type": "string", "minLength": 1, "maxLength": 120 },
+                      "en": { "type": "string", "minLength": 1, "maxLength": 120 }
+                    }
+                  }
                 }
               }
             },

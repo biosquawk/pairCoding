@@ -49,7 +49,13 @@ function profile(value: unknown): ModelProfile {
       typeof entry.label !== 'string' || !entry.label.trim() || entry.label.length > 100 || /[\x00-\x1f\x7f]/.test(entry.label) ||
       typeof entry.model !== 'string' || !entry.model || entry.model.length > 128 || /[^\x21-\x7e]/.test(entry.model) ||
       (entry.reasoningEffort !== undefined && !isEffort(entry.reasoningEffort))) throw Error('COACH_LLM_PROFILE_INVALID');
-  return { id: entry.id, label: entry.label, model: entry.model, reasoningEffort: entry.reasoningEffort };
+  const highlight = asConfig(entry.highlight);
+  const line = (text: unknown): text is string => typeof text === 'string' && !!text.trim() &&
+    text.length <= 120 && !/[\x00-\x1f\x7f]/.test(text);
+  if (entry.highlight !== undefined && (!line(highlight?.pl) || !line(highlight?.en)))
+    throw Error('COACH_LLM_PROFILE_INVALID');
+  return { id: entry.id, label: entry.label, model: entry.model, reasoningEffort: entry.reasoningEffort,
+    ...(highlight && {highlight:{pl:highlight.pl as string, en:highlight.en as string}}) };
 }
 
 function httpSettings(value: unknown): LlmSettings['http'] {

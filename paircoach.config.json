@@ -3,16 +3,19 @@
     "provider": "codex",
     "defaultProfile": "terra-medium",
     "profiles": [
-      { "id": "terra-medium", "label": "GPT-6.1 Terra medium", "model": "gpt-6.1-terra", "reasoningEffort": "medium" },
-      { "id": "terra-high", "label": "GPT-6.1 Terra high", "model": "gpt-6.1-terra", "reasoningEffort": "high" },
-      { "id": "sol-medium", "label": "GPT-6.2 Sol medium", "model": "gpt-6.2-sol", "reasoningEffort": "medium" },
-      { "id": "sol-high", "label": "GPT-6.2 Sol high", "model": "gpt-6.2-sol", "reasoningEffort": "high" }
+      { "id": "terra-medium", "label": "GPT-6.1 Terra medium", "model": "gpt-6.1-terra", "reasoningEffort": "medium", "highlight": { "pl": "Domyślny · 118/120 w benchmarku", "en": "Default · 118/120 in the benchmark" } },
+      { "id": "terra-high", "label": "GPT-6.1 Terra high", "model": "gpt-6.1-terra", "reasoningEffort": "high", "highlight": { "pl": "Więcej rozumowania przy trudnych poprawkach", "en": "More reasoning for difficult fixes" } },
+      { "id": "sol-medium", "label": "GPT-6.2 Sol medium", "model": "gpt-6.2-sol", "reasoningEffort": "medium", "highlight": { "pl": "Szacunek · ok. 2× tyle tokenów co Terra", "en": "Estimate · about 2× Terra’s tokens" } },
+      { "id": "sol-high", "label": "GPT-6.2 Sol high", "model": "gpt-6.2-sol", "reasoningEffort": "high", "highlight": { "pl": "Większy wysiłek · ok. 2× tokenów Terry (szacunek)", "en": "Higher effort · about 2× Terra’s tokens (estimate)" } }
     ],
     "claude": {
       "defaultProfile": "sonnet-medium",
       "profiles": [
-        { "id": "sonnet-medium", "label": "Sonnet medium", "model": "sonnet", "reasoningEffort": "medium" },
-        { "id": "sonnet-high", "label": "Sonnet high", "model": "sonnet", "reasoningEffort": "high" }
+        { "id": "sonnet-medium", "label": "Sonnet 5.6 medium", "model": "claude-sonnet-5-6", "reasoningEffort": "medium", "highlight": { "pl": "Trudne zadania · 40/40, mediana 5,94 s", "en": "Hard tasks · 40/40, 5.94 s median" } },
+        { "id": "sonnet-low", "label": "Sonnet 5.6 low", "model": "claude-sonnet-5-6", "reasoningEffort": "low", "highlight": { "pl": "Najszybszy w próbach · 3,56 s i 111/120", "en": "Fastest in the benchmark · 3.56 s and 111/120" } },
+        { "id": "sonnet-high", "label": "Sonnet 5.6 high", "model": "claude-sonnet-5-6", "reasoningEffort": "high", "highlight": { "pl": "Więcej rozumowania przy złożonym kodzie", "en": "More reasoning for complex code" } },
+        { "id": "haiku-55-medium", "label": "Haiku 5.5 medium", "model": "claude-haiku-5-5", "reasoningEffort": "medium", "highlight": { "pl": "Szybszy niż Haiku high · 6,11 s i 97/120", "en": "Faster than Haiku high · 6.11 s and 97/120" } },
+        { "id": "haiku-55-high", "label": "Haiku 5.5 high", "model": "claude-haiku-5-5", "reasoningEffort": "high", "highlight": { "pl": "110/120 · więcej tokenów niż Haiku medium", "en": "110/120 · more tokens than Haiku medium" } }
       ]
     },
     "http": {

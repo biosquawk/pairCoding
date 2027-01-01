@@ -10,6 +10,7 @@ import { coachModelTiers, isLegacyCoachModelTier, type CoachModelOption, type Co
 import React from 'react';
 import { CoachStatusBadge, coachStatusDetails, type CoachStatusContext } from './CoachStatusBadge';
 import { TokenUsageMeter } from './TokenUsageMeter';
+import { CoachModelPicker } from './CoachModelPicker';
 import {
   AiStatus,
   Capabilities,
@@ -208,7 +209,6 @@ function CoachIndicators({coachMode, aiStatus, sessionStatus, locale, coachStatu
   const visibleProfile = models.some(model => model.id === coachModelTier);
   const legacyProfile = isLegacyCoachModelTier(coachModelTier) && coachModelTier !== 'auto';
   const selectedModel = (!coachModelOptions || visibleProfile || legacyProfile ? coachModelTier : undefined) ?? models[0]?.id;
-  const previousModel = selectedModel && !models.some(model => model.id === selectedModel);
   const coachBadge = details?.off ? { label: stateText('OFF'), color: 'bg-zinc-900 text-zinc-400 border-zinc-700' }
     : getCoachModeBadge(coachMode, aiStatus, sessionStatus, coachStatusContext);
   return <>
@@ -223,13 +223,8 @@ function CoachIndicators({coachMode, aiStatus, sessionStatus, locale, coachStatu
         {visibleAiStatus === 'FAILED' && coachStatusContext?.diagnostic &&
           <span className="hidden max-w-36 truncate xl:inline">{coachStatusContext.diagnostic.code}</span>}
       </CoachStatusBadge>
-      {onCoachModelTier && models.length > 0 && <select aria-label={t('Model trenera', {}, locale)}
-        value={selectedModel} disabled={coachStatusContext?.offline || coachModelPending}
-        onChange={event => onCoachModelTier(event.target.value)}
-        className="rounded border border-zinc-800 bg-zinc-900 px-1 text-[11px]">
-        {previousModel && <option value={selectedModel} disabled>{selectedModel}</option>}
-        {models.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
-      </select>}
+      {onCoachModelTier && models.length > 0 && <CoachModelPicker models={models} selected={selectedModel}
+        disabled={coachStatusContext?.offline || coachModelPending} locale={locale} onSelect={onCoachModelTier} />}
       {onOpenCoachSettings && <button type="button" onClick={onOpenCoachSettings}
         className="px-2 py-1 text-xs underline rounded focus-visible:outline focus-visible:outline-2">{t("Ustawienia AI")}</button>}
     {coachMode === 'MUTED_MANUAL' && onUnmuteCoach && <button type="button" onClick={onUnmuteCoach} disabled={coachStatusContext?.offline}

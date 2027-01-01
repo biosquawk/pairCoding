@@ -1,10 +1,16 @@
 # PairCoach
 
-> Bieżąca linia rozwojowa zawiera kompaktowy GUI, domyślną Darculę i dwa motywy Solarized, przełącznik PL/EN, trwałe projekty treningowe oraz natywnego trenera Codex z kartami/skilami i wykonanie zadań w Dockerze. [Aktualny zakres i wyniki kontroli](docs/development-20261113.md) rozdzielają sprawdzone funkcje od niezaliczonej pełnej bramki i odbioru całego Zadania 9.
+> Bieżąca linia rozwojowa zawiera kompaktowy GUI, domyślną Darculę i dwa motywy Solarized, przełącznik PL/EN, trwałe projekty treningowe oraz trenera z adapterami Codex CLI, Claude CLI i URL API i wykonanie zadań w Dockerze. [Aktualny zakres i wyniki kontroli](docs/development-20261113.md) rozdzielają sprawdzone funkcje od niezaliczonej pełnej bramki i odbioru całego Zadania 9.
 
 Lokalny trener programowania: edytor Monaco, czat z AI, uruchamianie programu i testów, snapshoty oraz raport końcowy. Interfejs i backend znajdują się w tym repozytorium.
 
 **Java w WSL** · [Jak uruchomić test w IntelliJ i rozpoznać błędy JUnit](#junit-w-intellij-na-wsl)
+
+## Połączenia i modele trenera
+
+W górnym pasku wybierz **Połączenie z modelem** i jeden z adapterów **Codex CLI**, **Claude CLI** lub **URL API**. Menu **Model trenera** pokazuje dostępne profile. Każdy profil ma nazwę i krótki opis w jednym klikalnym wierszu. Domyślne połączenie nadal używa Codex CLI z profilem **GPT-6.1 Terra medium**.
+
+Konfiguracja obejmuje Terra i Sol w trybach medium/high, Sonnet 5.6 w trybach low/medium/high oraz Haiku 5.5 w trybach medium/high. Opisy i parametry zmienisz w [paircoach.config.json](paircoach.config.json). Zobacz [instrukcję konfiguracji](docs/coach-observability.md#wybór-połączenia-w-ide), [pełne wyniki benchmarku modeli](docs/coach-model-benchmark-3.0.1.md) i [historię wydań](CHANGELOG.md).
 
 ## Charakter nauczyciela: AGENTS.md i skille
 

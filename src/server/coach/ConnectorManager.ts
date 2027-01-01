@@ -27,7 +27,7 @@ export class ConnectorManager {
   activeModels() {
     const catalog = this.selected === 'claude' ? this.models?.claude ?? defaultClaudeModels : this.models;
     if (!catalog) return;
-    const profiles = catalog.profiles.map(({id, label}) => ({id, label}));
+    const profiles = catalog.profiles.map(({id, label, highlight}) => ({id, label, ...(highlight && {highlight})}));
     profiles.sort((a,b) => Number(b.id === catalog.defaultProfile) - Number(a.id === catalog.defaultProfile));
     return {defaultProfile:catalog.defaultProfile, profiles};
   }

@@ -158,6 +158,9 @@ Podczas sprawdzenia lokalnego logowania CLI lub przygotowania konfiguracji URL w
 
 Claude CLI korzysta z lokalnej instalacji zalogowanej do Claude. PairCoach szuka programu w `~/.local/bin` i w `PATH`. Możesz podać jego pełną ścieżkę w `PAIRCOACH_CLAUDE_EXE`. Wybór uruchamia `claude auth status`, a pierwszą turę modelu wyzwala dopiero prośba do trenera. Adapter działa bezstanowo z ustrukturyzowanym wyjściem, wyłączonymi narzędziami sesji i lokalną walidacją decyzji PairCoach. [Dokumentacja Claude CLI](https://code.claude.com/docs/en/cli-reference)
 
-Sekcja `llm.claude` w `paircoach.config.json` definiuje profile Claude i profil domyślny. Domyślna konfiguracja zawiera **Sonnet medium** i **Sonnet high**. W menu **Model trenera** są widoczne profile aktywnego połączenia. Projekt pamięta profil Claude niezależnie od profilu Codex CLI i URL API.
+Sekcja `llm.claude` w `paircoach.config.json` definiuje profile Claude i profil domyślny. Domyślna konfiguracja zawiera **Sonnet 5.6 low**, **medium** i **high** oraz **Haiku 5.5 medium** i **high**. W menu **Model trenera** są widoczne profile aktywnego połączenia. Projekt pamięta profil Claude niezależnie od profilu Codex CLI i URL API.
 
 Pomiar rozróżnia odczyt z cache i koszt utworzenia cache. Tokeny zapisu do cache wchodzą do świeżego wejścia. Licznik kredytów PairCoach ma stawki dla Codex CLI. Dla Claude dostępna jest telemetria czasu i tokenów.
+
+
+Opcjonalne pole `highlight` ma postać `{"pl":"Krótki opis po polsku", "en":"Short English description"}`. Działa w obu katalogach profili. Każda wersja językowa mieści do 120 znaków. Starsze konfiguracje pokazują samą nazwę. Przy Solu wartość około 2× względem Terry jest szacunkiem, a pomiary w [benchmarku 3.0.1](coach-model-benchmark-3.0.1.md) obejmują wyłącznie profile wskazane w tabeli.

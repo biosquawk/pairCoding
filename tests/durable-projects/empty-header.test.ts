@@ -83,19 +83,22 @@ test('session commands wait for exercise synchronization while emergency veto st
   }
 });
 
-test('model picker uses labels and IDs received from the server with the selected profile', () => {
+test('model picker puts the title and localized highlight in the same button', () => {
   const html = renderToStaticMarkup(createElement(HeaderBar, {...base, locale:'en', coachModelTier:'local-35b',
-    coachModelOptions:[{id:'terra-medium',label:'GPT-6.1 Terra medium'},{id:'local-35b',label:'Local 35B'}],
+    coachModelOptions:[{id:'terra-medium',label:'GPT-6.1 Terra medium',highlight:{pl:'Domyślny',en:'Default profile'}},
+      {id:'local-35b',label:'Local 35B'}],
     onCoachModelTier:() => undefined}));
-  assert.match(html, /<option value="terra-medium">GPT-6.1 Terra medium<\/option>/);
-  assert.match(html, /<option value="local-35b" selected="">Local 35B<\/option>/);
-  assert.doesNotMatch(html, /<option value="sol"/);
+  assert.match(html, /aria-label="Coach model"[^>]*><span[^>]*>Local 35B<\/span>/);
+  assert.match(html, /<button[^>]*aria-pressed="false"[^>]*>[^]*?<span[^>]*>GPT-6.1 Terra medium<\/span><span[^>]*>Default profile<\/span>[^]*?<\/button>/);
+  assert.match(html, /aria-pressed="true"[^>]*>[^]*?<span[^>]*>Local 35B<\/span>/);
+  assert.doesNotMatch(html, /Domyślny|GPT-6.2 Sol/);
 });
 
 test('legacy Auto displays the configured default profile', () => {
   const html = renderToStaticMarkup(createElement(HeaderBar, {...base, locale:'en', coachModelTier:'auto',
     coachModelOptions:[{id:'local-35b',label:'Local 35B'},{id:'terra-medium',label:'GPT-6.1 Terra medium'}],
     onCoachModelTier:() => undefined}));
-  assert.match(html, /<option value="local-35b" selected="">Local 35B<\/option>/);
-  assert.doesNotMatch(html, /<option value="auto"/);
+  assert.match(html, /aria-label="Coach model"[^>]*><span[^>]*>Local 35B<\/span>/);
+  assert.match(html, /aria-pressed="true"[^>]*>[^]*?<span[^>]*>Local 35B<\/span>/);
+  assert.doesNotMatch(html, /aria-pressed="true"[^>]*>[^<]*>Auto/);
 });

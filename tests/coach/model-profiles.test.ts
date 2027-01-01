@@ -35,7 +35,7 @@ test('root configuration admits new model profiles end to end on keyless loopbac
   assert.ok(bound && typeof bound === 'object');
   const config = path.join(fixture.base,'paircoach.config.json');
   const profiles = [
-    {id:'terra-medium',label:'GPT-6.1 Terra medium',model:'gpt-6.1-terra',reasoningEffort:'medium'},
+    {id:'terra-medium',label:'GPT-6.1 Terra medium',model:'gpt-6.1-terra',reasoningEffort:'medium',highlight:{pl:'Domyślny',en:'Default'}},
     {id:'local-35b',label:'Local 35B',model:'local/35b'},
   ];
   await writeFile(config, JSON.stringify({llm:{provider:'openaiUrl',defaultProfile:profiles[0].id,profiles,http:{
@@ -67,7 +67,7 @@ test('root configuration admits new model profiles end to end on keyless loopbac
   };
   await until(() => live.getReportHistoryScope());
   assert.equal(live.getState().coachModelTier,'terra-medium');
-  assert.deepEqual(live.getState().coachModelOptions,profiles.map(({id,label}) => ({id,label})));
+  assert.deepEqual(live.getState().coachModelOptions,profiles.map(({id,label,highlight}) => ({id,label,...(highlight && {highlight})})));
   assert.equal(await live.setCoachModelTier('unknown-model'), false);
   await live.selectFile('main.py');
   assert.equal(await live.sendChatMessage('Podpowiedz pierwszy krok.'),true);
