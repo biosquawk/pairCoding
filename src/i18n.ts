@@ -9,12 +9,17 @@ export const uiMessages: Readonly<Record<string,string>> = {
   "świeże + wyjście": "fresh + output",
   "świeże wejście": "fresh input",
   "Szacowane kredyty": "Estimated credits",
-  "Zaloguj ponownie Codex CLI na serwerze poleceniem codex login i powtórz prośbę.": "Sign in again on the server with codex login and retry the request.",
+  "Sprawdź poświadczenia wybranego połączenia i ponów prośbę.": "Check credentials for the selected connection and try again.",
   "Sprawdź identyfikator modelu w paircoach.config.json albo wybierz inny model trenera.": "Check the model ID in paircoach.config.json or select another coach model.",
-  "Sprawdź instalację Codex CLI i ścieżkę PAIRCOACH_CODEX_EXE na serwerze.": "Check the Codex CLI installation and the PAIRCOACH_CODEX_EXE path on the server.",
-  "Nie udało się zamknąć katalogu roboczego Codexa. Poproś operatora o sprawdzenie plików stanu i miejsca na dysku.": "Codex could not finish cleaning up its working state. Ask the operator to check the state files and available disk space.",
+  "Sprawdź konfigurację i dostępność wybranego połączenia.": "Check the configuration and availability of the selected connection.",
+  "Nie udało się zamknąć zasobów połączenia. Sprawdź pliki stanu i miejsce na dysku.": "Connector resources could not close. Check state files and available disk space.",
   "Kod wyjścia {0}": "Exit status {0}",
   "Model trenera": "Coach model",
+  "Połączenie z modelem": "Model connection",
+  "Wybierz połączenie": "Choose a connection",
+  "Łączenie z modelem": "Connecting to the model",
+  "Łączenie…": "Connecting…",
+  "Nie udało się zmienić połączenia. Sprawdź konfigurację i poświadczenia.": "The connection could not be changed. Check configuration and credentials.",
   "Pełna odpowiedź w czacie.": "Full answer in Chat.",
   "Zmień motyw": "Change theme",
   "Motyw Vampire": "Vampire theme",
@@ -506,7 +511,7 @@ export function problemText(message:string|null|undefined):string {
   if(message===CHAT_TEXT_TOO_LONG)return t('Przekroczono limit {0} znaków. Tekst zachowano.',{0:CHAT_MESSAGE_MAX_CHARACTERS});
   if(Object.hasOwn(uiMessages,message)||reverseMessages.has(message))return t(message);
   const localized=localizeDiagnostic(message,locale);
-  if(localized!==message)return /^COACH_CODEX_[A-Z_]+:/.test(message)?localized:
+  if(localized!==message)return /^COACH_CONNECTOR_[A-Z_]+:/.test(message)?localized:
     /^[A-Z][A-Z0-9_]+:/.test(message)?localized+' ['+message+']':localized;
   const code=message.match(/\b[A-Z][A-Z_]{3,}\b/g)?.find(code=>Object.hasOwn(problemLabels,code));
   return (code?t(problemLabels[code]):t('Operacja nie powiodła się. Szczegóły diagnostyczne:'))+' '+message;

@@ -1,11 +1,12 @@
 import { coachTraceId } from './coach/CoachOtlpOutbox';
-import { CoachTelemetry, coachMetrics, observedProvider, sessionSummaries } from './coach/CoachTelemetry';
+import { CoachTelemetry, coachMetrics, sessionSummaries } from './coach/CoachTelemetry';
 import { isCoachModelTier, isLegacyCoachModelTier } from '../shared/coachModel';
 import { llmSettings } from './coach/llmConfig';
 import {localizeDiagnostic} from '../shared/localizeDiagnostic';
 import { DurableProjectStore } from './DurableProjectStore';
 import { isLocale, validProjectWorkspace, type Locale, type DurableProjectState } from '../shared/durable-project';
-import { defaultCoachProvider, selectedCoachProvider } from './coach/provider';
+import { providerObservation } from './coach/provider';
+import { ConnectorManager } from './coach/ConnectorManager';
 import { coachLocaleInstruction } from './coach/prompt';
 import { coachApiSecrets } from './coach/credentials';
 import { ModelBudget } from './coach/ModelBudget';
@@ -145,6 +146,7 @@ export interface CoachService {
   updateRun?(run:Run):void;
   presenceChanged?(): void;
   resetExerciseThread?(): void;
+  connectorChanged?(): void;
   resetAttempt?():void;
   controlReady(payload: any): void; stepRendered(payload: any): void; abort(): void; close(): void;
 }
@@ -170,6 +172,8 @@ const httpStopRun = { status: 202, validate: (body: unknown) => validateRequest(
 
 export function createPairCoachServer(options: ServerOptions = {}) {
   const usageStores = new Map<string, WeakRef<TokenUsageStore>>();
+  const connectors = new ConnectorManager();
+  const selectableConnector = options.enableCoach === true && !options.coachProvider && !options.coachFactory;
   const token = options.token || randomBytes(32).toString('hex');
   const sensitiveValues = [token, ...coachApiSecrets()];
   const modelCatalog = (() => { try { return llmSettings(); } catch { return undefined; } })();
@@ -616,7 +620,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     const saved = desk?.snapshot();
     return new CoachAdapter({
       ...boundContext,
-      provider: options.coachProvider ?? defaultCoachProvider(desk ? key => desk.nativeSession(key) : undefined, modelBudget),
+      provider: options.coachProvider ?? connectors.bind(desk ? key => desk.nativeSession(key) : undefined, modelBudget),
       restoredMessages: saved?.chat,
       restoredRun: restoredMeasurement ? saved?.session?.lastCoachRun : undefined,
       locale: () => locale,
@@ -656,7 +660,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       emit(type,payload);
     };
     const boundContext:ServiceContext={...core,emit:publish,onProposal:decision=>{if(active)postProposal(decision);},
-      canAnalyze:()=>active && !transitioning && !closing,
+      canAnalyze:()=>active && !transitioning && !closing && !connectors.switching,
       readContext:async<T>(read:()=>T,signal:AbortSignal):Promise<T>=>{
         const assertBound=()=>{
           if(signal.aborted || !active || disposed || startup!==owner || transitioning || closing)
@@ -723,12 +727,14 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if(options.executionFactory) { boundExecution=options.executionFactory(boundContext); boundReports=boundExecution.reports; }
       else if(options.enableExecution) {
         // Reports are independent from Run availability; NEVER instantiate the legacy host Runner.
+        const reportPort = connectors.bind(undefined, modelBudget);
         boundReports=new ReportService({dataDir:desk ? desk.desk : boundWorkspace.dataDir,projectId:boundWorkspace.projectId,emit:(type,payload)=>{
           if(!persistingFinish)publish(type,payload);
-        },generate:reportGenerator(modelBudget),locale:()=>locale,
+        },get generate() { return reportGenerator(reportPort); },locale:()=>locale,
           observe:(frozen,retry) => telemetry?.begin({sessionId:frozen.session.sessionId,
             projectId:desk?.view().id ?? boundWorkspace.projectId, exerciseId:boundWorkspace.rootPath,
-            provider:reportProvider(), modelTier:frozen.session.coachModelTier,
+            provider:providerObservation(options.reportGenerate || options.coachFactory ? undefined : options.coachProvider ?? reportPort),
+            modelTier:frozen.session.coachModelTier,
             reason:retry ? 'REPORT_RETRY' : 'REPORT',intent:'REPORT'})});
       }
       boundCoach = createBoundCoach(boundContext, desk, modelBudget, restoredMeasurement);
@@ -775,17 +781,12 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     } catch(error) { value.close();return {error}; }
   }, error => ({error}));
   async function ready() { const result=await initialized; if(result.error) throw result.error; }
-  function reportProvider() {
-    if (options.reportGenerate || options.coachProvider || options.coachFactory) return observedProvider(options.coachProvider?.mode);
-    const selected = selectedCoachProvider();
-    return observedProvider(selected === 'openaiurl' ? 'OPENAI_URL' : selected.toUpperCase());
-  }
-  function reportGenerator(modelBudget: ModelBudget):((facts:FrozenFacts,signal:AbortSignal,retry:boolean)=>Promise<string>)|undefined {
+  function reportGenerator(reportPort: CoachProvider):((facts:FrozenFacts,signal:AbortSignal,retry:boolean)=>Promise<string>)|undefined {
     const configured=options.reportGenerate;
     const injected = options.coachProvider?.generateReport?.bind(options.coachProvider);
     const allowEnvironment = options.enableCoach !== false && !options.coachProvider && !options.coachFactory;
-    const provider = allowEnvironment && !configured ? defaultCoachProvider(undefined, modelBudget) : undefined;
-    if (!configured && !injected && !provider?.generateReport) return undefined;
+    const generate = allowEnvironment && !configured ? reportPort.generateReport : undefined;
+    if (!configured && !injected && !generate) return undefined;
 
     return async (frozen,signal,retry)=>{
       const reportLocale=locale;
@@ -822,7 +823,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
       if(injected) return injected(projected,REPORT_SYSTEM_PROMPT,signal,reportLocale);
       const measurementId = typeof frozen.tokenMeasurementId === 'string' ? frozen.tokenMeasurementId : frozen.session.sessionId;
       const reason = retry ? 'REPORT_RETRY' : 'REPORT';
-      return provider!.generateReport!(projected, REPORT_SYSTEM_PROMPT, signal, reportLocale,
+      return generate!(projected, REPORT_SYSTEM_PROMPT, signal, reportLocale,
         reason, measurementId, session.state.coachModelTier);
     };
   }
@@ -915,7 +916,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
     const configuredTier = durableProject?.coachModelTier ?? (startup?.core ? session.state.coachModelTier : undefined);
     const coachModelTier = configuredTier ?? modelCatalog?.defaultProfile ?? 'auto';
     return { durableProject, locale, projectError, ...(modelOptions && {coachModelOptions:modelOptions}),
-      ...(durableProject && {coachModelTier}) };
+      ...(durableProject && {coachModelTier}), ...(selectableConnector && {coachConnectors:connectors.view()}) };
   };
   function persistProject():void {
     clearTimeout(projectSaveTimer);projectSaveTimer=undefined;
@@ -1452,6 +1453,24 @@ export function createPairCoachServer(options: ServerOptions = {}) {
 
   async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL, context: {requestId: string | null}) {
     authorize(req);
+    if (url.pathname === '/api/coach/connectors') {
+      if (!selectableConnector) fail(404,'NOT_FOUND','Connector selection is unavailable.');
+      if (req.method === 'GET') return respond(res,200,connectors.view());
+      if (req.method !== 'POST') fail(405,'METHOD_NOT_ALLOWED','Only GET and POST are supported.');
+      const body = await readBody(req) as {id?:unknown} | null;
+      if (!body || Object.keys(body).length !== 1 || typeof body.id !== 'string')
+        fail(400,'VALIDATION_ERROR','Choose a configured connection.');
+      const selected = await connectors.select(body.id,respondState,() => {
+        coach?.abort();
+        coach?.resetExerciseThread?.();
+      });
+      if (selected === 'changed') coach?.connectorChanged?.();
+      respondState();
+      if (selected === 'unknown') fail(400,'VALIDATION_ERROR','Choose a configured connection.');
+      if (selected === 'busy') fail(409,'COACH_CONNECTOR_SWITCHING','A connection is being prepared.');
+      if (selected === 'failed') fail(503,'COACH_CONNECTOR_UNAVAILABLE','Could not prepare the selected connection.');
+      return respond(res,200,connectors.view());
+    }
     // UNBOUND keeps auth/static/bootstrap available, but never publishes a fictitious project/session.
     if(url.pathname.startsWith('/api/durable-project')) {await durableHttp(req,res,url);return;}
     if(url.pathname!=='/api/project/open' && url.pathname!=='/api/folders') currentCore();
@@ -1657,6 +1676,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   }
 
   function acceptChatMessage(command: ClientMessage): null {
+    if (connectors.switching) fail(409,'COACH_CONNECTOR_SWITCHING','Wait for the connection and send the question again.');
     const entry: ChatEntry = {
       messageId: command.messageId,
       author: 'STUDENT',
@@ -1889,7 +1909,7 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   };
   const close=():Promise<void> => {
     if(closePromise)return closePromise;
-    saveProjectVisible();closing=true;clearInterval(heartbeat);clearTimeout(projectSaveTimer);clearProjectHandoff();
+    saveProjectVisible();closing=true;connectors.close();clearInterval(heartbeat);clearTimeout(projectSaveTimer);clearProjectHandoff();
     return closePromise=(async()=>{
       const result=await initialized;
       await socketAttempt?.catch(()=>{});

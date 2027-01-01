@@ -213,6 +213,10 @@ export class PairCoachClient {
     if (this.transportMode === 'LIVE_BACKEND') this.live.unmuteCoach();
   }
 
+  public setCoachConnector(id: string): Promise<boolean> {
+    return this.transportMode === 'LIVE_BACKEND' ? this.live.setCoachConnector(id) : Promise.resolve(false);
+  }
+
   public async setCoachModelTier(tier: CoachModelTier): Promise<boolean> {
     if (this.transportMode === 'LIVE_BACKEND') return this.live.setCoachModelTier(tier);
     this.mockCoachModelTier = tier;

@@ -167,12 +167,12 @@ test('safe status copy distinguishes provider setup/failure and actual coach blo
 });
 
 
-test('coach failure badge shows the safe code, status and login action', () => {
+test('coach failure badge shows the safe code, status and credential guidance', () => {
   const markup = renderToStaticMarkup(createElement(HeaderBar, { ...header, aiStatus:'FAILED',
-    coachStatusContext:{...context,reason:'PROVIDER_FAILURE',diagnostic:{code:'COACH_CODEX_AUTH_REQUIRED',exitCode:9}} }));
-  assert.match(markup,/COACH_CODEX_AUTH_REQUIRED/);
+    coachStatusContext:{...context,reason:'PROVIDER_FAILURE',diagnostic:{code:'COACH_CONNECTOR_AUTH_REQUIRED',exitCode:9}} }));
+  assert.match(markup,/COACH_CONNECTOR_AUTH_REQUIRED/);
   assert.match(markup,/Kod wyjścia 9/);
-  assert.match(markup,/codex login/);
+  assert.match(markup,/Sprawdź poświadczenia wybranego połączenia/);
 });
 
 test('session blockers take precedence over a previously failed provider turn', () => {
@@ -210,11 +210,11 @@ test('a finished session keeps its elapsed time and exposes no timer actions or 
 });
 
 test('provider diagnostics choose safe recovery copy in the requested language', () => {
-  assert.match(coachFailureDetails(undefined, { code: 'COACH_CODEX_MODEL_UNAVAILABLE' }, 'en'), /paircoach\.config\.json/);
-  assert.match(coachFailureDetails(undefined, { code: 'COACH_CODEX_START_FAILED', exitCode: 0 }, 'en'),
-    /COACH_CODEX_START_FAILED · Exit status 0\n.*PAIRCOACH_CODEX_EXE/);
-  assert.match(coachFailureDetails(undefined, { code: 'COACH_CODEX_CLEANUP_FAILED' }, 'en'),
-    /COACH_CODEX_CLEANUP_FAILED\n.*state files and available disk space/);
+  assert.match(coachFailureDetails(undefined, { code: 'COACH_CONNECTOR_MODEL_UNAVAILABLE' }, 'en'), /paircoach\.config\.json/);
+  assert.match(coachFailureDetails(undefined, { code: 'COACH_CONNECTOR_START_FAILED', exitCode: 0 }, 'en'),
+    /COACH_CONNECTOR_START_FAILED · Exit status 0\n.*configuration and availability of the selected connection/);
+  assert.match(coachFailureDetails(undefined, { code: 'COACH_CONNECTOR_CLEANUP_FAILED' }, 'en'),
+    /COACH_CONNECTOR_CLEANUP_FAILED\n.*state files and available disk space/);
   assert.match(coachFailureDetails('CONTEXT_UNAVAILABLE', { code: 'COACH_CONTEXT_UNAVAILABLE' }, 'pl'), /bieżącego kontekstu/);
 });
 

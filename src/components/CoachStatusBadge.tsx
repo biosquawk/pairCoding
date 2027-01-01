@@ -24,10 +24,10 @@ const failureMessages: Record<AiStatusReason, string> = {
 };
 
 const diagnosticHints: Partial<Record<NonNullable<Session['coachFailure']>['code'], string>> = {
-  COACH_CODEX_AUTH_REQUIRED: 'Zaloguj ponownie Codex CLI na serwerze poleceniem codex login i powtórz prośbę.',
-  COACH_CODEX_MODEL_UNAVAILABLE: 'Sprawdź identyfikator modelu w paircoach.config.json albo wybierz inny model trenera.',
-  COACH_CODEX_START_FAILED: 'Sprawdź instalację Codex CLI i ścieżkę PAIRCOACH_CODEX_EXE na serwerze.',
-  COACH_CODEX_CLEANUP_FAILED: 'Nie udało się zamknąć katalogu roboczego Codexa. Poproś operatora o sprawdzenie plików stanu i miejsca na dysku.',
+  COACH_CONNECTOR_AUTH_REQUIRED: 'Sprawdź poświadczenia wybranego połączenia i ponów prośbę.',
+  COACH_CONNECTOR_MODEL_UNAVAILABLE: 'Sprawdź identyfikator modelu w paircoach.config.json albo wybierz inny model trenera.',
+  COACH_CONNECTOR_START_FAILED: 'Sprawdź konfigurację i dostępność wybranego połączenia.',
+  COACH_CONNECTOR_CLEANUP_FAILED: 'Nie udało się zamknąć zasobów połączenia. Sprawdź pliki stanu i miejsce na dysku.',
 };
 
 export function coachFailureDetails(reason?: AiStatusReason, diagnostic?: Session['coachFailure'], locale?: 'pl' | 'en'): string {

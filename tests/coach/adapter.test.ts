@@ -2116,8 +2116,8 @@ test('a provider failure can report in the captured language without rereading e
   await until(() => f.events.some(event => event.type === 'ERROR'));
   const errors = f.events.filter(event => event.type === 'ERROR');
   assert.equal(errors.length, 1);
-  assert.equal(errors[0].payload.code, 'COACH_CODEX_TIMEOUT');
-  assert.match(errors[0].payload.message, /Codex timed out/);
+  assert.equal(errors[0].payload.code, 'COACH_CONNECTOR_TIMEOUT');
+  assert.match(errors[0].payload.message, /The model connection timed out/);
   assert.equal(f.session.state.aiStatus, 'FAILED');
   assert.equal(contextReads, 1);
 });
@@ -2295,7 +2295,7 @@ test('OPENAI_URL delivers chat and editor hints, writes through the gate, and re
     ['MEASURED','VALIDATION_REJECTED','COACH_HTTP_INVALID'],
     ['MEASURED','VALIDATION_REJECTED','COACH_HTTP_INVALID'],
   ]);
-  assert.equal(f.events.filter(event=>event.type==='ERROR').at(0)?.payload.code,'COACH_HTTP_LIMIT');
+  assert.equal(f.events.filter(event=>event.type==='ERROR').at(0)?.payload.code,'COACH_CONNECTOR_LIMIT');
   const source='a\n# co tu jest źle?\n';
   f.adapter.savedEdit(f.studentWrite(source),'a\n','TYPING');
   await settled(4);

@@ -1,4 +1,4 @@
-import { currentCoachInvocation } from './CoachTelemetry';
+import { currentCoachInvocation, observedProvider } from './CoachTelemetry';
 import { serializeCoachContext, type CoachContext } from './context';
 import { coachTokenReason, geminiTokenUsage, type ModelBudget } from './ModelBudget';
 import { CodexCoachProvider, type NativeCoachSessions } from './CodexProvider';
@@ -15,6 +15,7 @@ export interface CoachProvider {
   readonly defaultModelTier?: CoachModelTier;
   readonly explicitOnly?: boolean;
   locallyAvailable?(): boolean;
+  prepare?(signal: AbortSignal): Promise<void>;
   resetExerciseThread?(): void;
   decide(context: Readonly<CoachContext>, signal: AbortSignal): Promise<unknown>;
   generateReport?(facts: unknown, systemPrompt: string, signal: AbortSignal, locale?: 'pl' | 'en',
@@ -112,8 +113,8 @@ export function selectedCoachProvider(env: NodeJS.ProcessEnv = process.env): 'co
   return env.GEMINI_API_KEY ? 'gemini' : 'off';
 }
 
-export function defaultCoachProvider(nativeSessions?:NativeCoachSessions, budget?: ModelBudget): CoachProvider {
-  const selected=selectedCoachProvider();
+export function defaultCoachProvider(nativeSessions?:NativeCoachSessions, budget?: ModelBudget,
+  selected = selectedCoachProvider()): CoachProvider {
   if (selected === 'codex') {
     try { return new CodexCoachProvider(undefined, undefined, undefined, undefined, nativeSessions, budget); }
     catch { return unavailableProvider('CODEX'); } // Never substitute a different provider.
@@ -134,4 +135,16 @@ function unavailableProvider(mode?: 'CODEX' | 'OPENAI_URL'): CoachProvider {
   };
   return { name:'UNAVAILABLE', mode, locallyAvailable:() => false, decide:fail,
     ...(mode ? { generateReport:fail } : {}) };
+}
+
+export function providerEnabled(provider: CoachProvider): boolean {
+  return provider.mode !== 'LOCAL_FALLBACK';
+}
+
+export function acceptsOnlyExplicitRequests(provider: CoachProvider): boolean {
+  return provider.explicitOnly ?? (!!provider.mode && provider.mode !== 'INJECTED');
+}
+
+export function providerObservation(provider?: CoachProvider) {
+  return observedProvider(provider?.mode);
 }

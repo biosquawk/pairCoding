@@ -149,3 +149,9 @@ Przykład dla lokalnego serwera zgodnego z Chat Completions:
 ```
 
 Ten obiekt zastępuje sekcję `llm`. Lokalny serwer musi przyjmować żądania z ustrukturyzowanym wyjściem JSON Schema. Pominięcie `reasoningEffort` na profilu HTTP pomija parametr reasoning w żądaniu. Zewnętrzny URL wymaga HTTPS i klucza. Opcja `allowLoopbackHttp` obejmuje wyłącznie adresy `127.0.0.1` i `[::1]`.
+
+### Wybór połączenia w IDE
+
+Menu **Połączenie z modelem** przełącza instancję między Codex CLI a URL API. Ustawienie z pliku obowiązuje po starcie serwera. Wybór z GUI obowiązuje w działającej instancji, także po odświeżeniu karty i zmianie projektu. Menu **Model trenera** nadal wybiera profil używany przez aktywne połączenie.
+
+Podczas sprawdzenia lokalnego logowania CLI lub przygotowania konfiguracji URL w nagłówku widać pasek łączenia. Poprzednie połączenie pozostaje wybrane, jeśli przygotowanie nie powiedzie się. Sprawdzenie połączenia nie uruchamia zapytania do modelu. Po zmianie kolejna prośba trenera przechodzi przez ten sam port i te same reguły sesji, zapisu i raportów.

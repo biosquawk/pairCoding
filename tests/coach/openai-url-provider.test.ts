@@ -261,7 +261,7 @@ test('public HTTP and WS use configured OPENAI_URL for chat, a rejected report a
   const state=()=>client.getState();
   await until(()=>!state().isOffline && !!state().tokenUsage);
   assert.equal(await client.sendChatMessage('Pierwsze pytanie.'),true);
-  await until(()=>state().connectionError?.startsWith('COACH_HTTP_LIMIT')===true);
+  await until(()=>state().connectionError?.startsWith('COACH_CONNECTOR_LIMIT')===true);
   stage='chat';
   assert.equal(await client.sendChatMessage('Drugie pytanie '+custom+' '+direct),true);
   await until(()=>state().chatEntries.some(entry=>entry.sender==='COACH' && entry.message.includes('Oto odpowiedź')));

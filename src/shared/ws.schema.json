@@ -537,7 +537,7 @@
         "coachFailure": {
           "type": "object", "additionalProperties": false, "required": ["code"],
           "properties": {
-            "code": { "enum": ["COACH_CODEX_AUTH_REQUIRED", "COACH_CODEX_MODEL_UNAVAILABLE", "COACH_CODEX_START_FAILED", "COACH_CODEX_TIMEOUT", "COACH_CODEX_INCOMPLETE", "COACH_CODEX_INVALID_RESPONSE", "COACH_CODEX_UNEXPECTED_EVENT", "COACH_CODEX_TOOL_EVENT", "COACH_CONTEXT_UNAVAILABLE", "COACH_RESPONSE_REJECTED", "PROVIDER_UNAVAILABLE"] },
+            "code": { "enum": ["COACH_CODEX_AUTH_REQUIRED", "COACH_CODEX_MODEL_UNAVAILABLE", "COACH_CODEX_START_FAILED", "COACH_CODEX_TIMEOUT", "COACH_CODEX_INCOMPLETE", "COACH_CODEX_INVALID_RESPONSE", "COACH_CODEX_UNEXPECTED_EVENT", "COACH_CODEX_TOOL_EVENT", "COACH_CONTEXT_UNAVAILABLE", "COACH_RESPONSE_REJECTED", "PROVIDER_UNAVAILABLE", "COACH_CONNECTOR_AUTH_REQUIRED", "COACH_CONNECTOR_MODEL_UNAVAILABLE", "COACH_CONNECTOR_START_FAILED", "COACH_CONNECTOR_TIMEOUT", "COACH_CONNECTOR_CLEANUP_FAILED", "COACH_CONNECTOR_LIMIT", "COACH_CONNECTOR_FAILED"] },
             "exitCode": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
           }
         },
@@ -3486,6 +3486,22 @@
           "type": "object",
           "properties": {
             "coachModelTier": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
+            "coachConnectors": {
+              "type": "object", "additionalProperties": false, "required": ["options", "activeId", "pendingId"],
+              "properties": {
+                "options": {
+                  "type": "array", "maxItems": 8, "items": {
+                    "type": "object", "additionalProperties": false, "required": ["id", "label"],
+                    "properties": {
+                      "id": { "type": "string", "maxLength": 48 },
+                      "label": { "type": "string", "maxLength": 100 }
+                    }
+                  }
+                },
+                "activeId": { "type": ["string", "null"], "maxLength": 48 },
+                "pendingId": { "type": ["string", "null"], "maxLength": 48 }
+              }
+            },
             "coachModelOptions": {
               "type": "array", "maxItems": 32,
               "items": {

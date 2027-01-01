@@ -1,10 +1,8 @@
-import { coachIntent, observeProvider, observedProvider, type CoachInvocation, type CoachTelemetry } from './coach/CoachTelemetry';
+import { coachIntent, observeProvider, type CoachInvocation, type CoachTelemetry } from './coach/CoachTelemetry';
 import { coachTokenReason } from './coach/ModelBudget';
 import type { CoachOutcome } from '../shared/coach-observability';
-import { httpCoachFailure } from './coach/OpenAiUrlCoachProvider';
+import { providerFailure } from './coach/providerFailure';
 import { coachApiSecrets } from './coach/credentials';
-import { Fault } from './coach/transport';
-import { CodexFailure } from './coach/CodexProvider';
 import { localizeDiagnostic } from '../shared/localizeDiagnostic';
 import { randomUUID } from 'node:crypto';
 import type { ChatEntry, CoachDecision, Document, Run, Session, TextEdit } from '../shared/protocol';
@@ -20,7 +18,7 @@ import { canRequestCoachFromEdit, commentInsertion, committedEditorRequest, edit
 import { applyTextEdit } from './coach/edits';
 import { chatTarget, CoachResponseRejected, hasDirectMuteRequest } from './coach/authorization';
 import { parseCoachDecision } from './coach/schema';
-import { defaultCoachProvider } from './coach/provider';
+import { acceptsOnlyExplicitRequests, defaultCoachProvider, providerEnabled, providerObservation } from './coach/provider';
 import type { CoachProvider } from './coach/provider';
 import { requestedHistoryAction, requestsPreviousVersionComparison } from './coach/historyIntent';
 export type { CoachProvider } from './coach/provider';
@@ -78,7 +76,6 @@ const historyMessages = {
 /** Bounded coordinator. Provider outputs are data; only WriteGate can commit mutations. */
 export class CoachAdapter {
   private readonly provider: CoachProvider;
-  private readonly explicitOnly: boolean;
   private messages: ChatEntry[];
   private readonly interventions: CoachContext['previousInterventions'] = [];
   private readonly sensitive: readonly string[];
@@ -110,7 +107,6 @@ export class CoachAdapter {
     this.provider = options.provider ?? defaultCoachProvider();
     if (this.provider.defaultModelTier && !options.session.state.coachModelTier)
       options.session.setCoachModelTier(this.provider.defaultModelTier);
-    this.explicitOnly = this.provider.explicitOnly ?? (!!this.provider.mode && this.provider.mode !== 'INJECTED');
     this.sensitive = [...(options.sensitiveValues ?? []), ...coachApiSecrets()];
     options.session.on('veto', this.onVeto);
     options.session.on('invalidate', this.onInvalidate);
@@ -120,6 +116,8 @@ export class CoachAdapter {
     this.refreshAvailability();
   }
 
+  private get explicitOnly() { return acceptsOnlyExplicitRequests(this.provider); }
+
   private setStatus(status: Session['aiStatus'], reason?: Session['aiStatusReason'], diagnostic?: Session['coachFailure']): void {
     const state = this.options.session.state;
     if (state.aiStatus !== status || state.aiStatusReason !== reason ||
@@ -128,13 +126,13 @@ export class CoachAdapter {
   }
 
   private refreshAvailability(): void {
-    if (this.options.workspace.settings.aiConsent && this.provider.mode !== 'LOCAL_FALLBACK')
+    if (this.options.workspace.settings.aiConsent && providerEnabled(this.provider))
       this.locallyAvailable = this.provider.locallyAvailable?.() ?? true;
     this.setIdleStatus();
   }
 
   private setIdleStatus(): void {
-    if (!this.options.workspace.settings.aiConsent || this.provider.mode === 'LOCAL_FALLBACK') this.setStatus('OFF');
+    if (!this.options.workspace.settings.aiConsent || !providerEnabled(this.provider)) this.setStatus('OFF');
     else if (!this.locallyAvailable) this.setStatus('FAILED', 'PROVIDER_UNAVAILABLE', { code: 'PROVIDER_UNAVAILABLE' });
     else if (this.lastFailure) this.setStatus('FAILED', this.lastFailure.reason, this.lastFailure.diagnostic);
     else this.setStatus('READY'); // Admits a turn; authentication/service success is known only from a real response.
@@ -261,7 +259,7 @@ export class CoachAdapter {
 
   private providerReadyForTrigger(explicit: boolean, question?: ChatEntry): boolean {
     const { session, locale } = this.options;
-    if (this.provider.mode === 'LOCAL_FALLBACK') {
+    if (!providerEnabled(this.provider)) {
       this.setStatus('OFF');
       if (question || !this.fallbackAnnounced) {
         this.fallbackAnnounced = true;
@@ -496,20 +494,10 @@ export class CoachAdapter {
       else this.error(error.message, text);
       return;
     }
-    if (error instanceof Fault) {
-      const status = httpCoachFailure(error);
-      this.failStatus(status.reason, { code: status.diagnostic });
-      const messages = locale === 'en'
-        ? ['The coach reached its HTTP time limit.', 'The coach HTTP response was rejected.', 'The coach HTTP provider is temporarily unavailable.']
-        : ['Przekroczono limit czasu dostawcy HTTP.', 'Odpowiedź trenera HTTP została odrzucona.', 'Dostawca HTTP trenera jest obecnie niedostępny.'];
-      const message = status.outcome === 'TIMEOUT' ? messages[0] :
-        status.outcome === 'VALIDATION_REJECTED' ? messages[1] : messages[2];
-      this.error(status.code, message, requestId);
-      return;
-    }
-    if (error instanceof CodexFailure) {
-      this.failStatus('PROVIDER_FAILURE', error.diagnostic);
-      const code = error.diagnostic.code;
+    const failure = providerFailure(error);
+    if (failure) {
+      this.failStatus(failure.reason, failure.diagnostic);
+      const code = failure.diagnostic.code;
       const message = localizeDiagnostic(code, locale);
       this.error(code, message.startsWith(code + ': ') ? message.slice(code.length + 2) : message, requestId);
       return;
@@ -527,7 +515,7 @@ export class CoachAdapter {
     const snapshot = structuredClone(context);
     const scope = this.options.telemetry;
     const call = scope?.service.begin({sessionId:this.options.session.state.sessionId,projectId:scope.projectId,
-      exerciseId:scope.exerciseId, file:context.editorRequest?.path, provider:observedProvider(this.provider.mode),
+      exerciseId:scope.exerciseId, file:context.editorRequest?.path, provider:providerObservation(this.provider),
       modelTier:context.modelTier, reason:coachTokenReason(context), intent:coachIntent(context)});
     const receipt = call ? {call,started:performance.now(),answered:false} : undefined;
     if (receipt) this.telemetryEffects?.calls.push(receipt);
@@ -552,17 +540,10 @@ export class CoachAdapter {
 
   private observedFailure(effects: TelemetryEffects | undefined, error: unknown) {
     if (!effects || effects.outcome === 'APPLIED' || effects.outcome === 'TIMEOUT') return;
-    if (error instanceof Fault) {
-      const failure = httpCoachFailure(error);
-      effects.outcome = failure.outcome;
-      effects.code = failure.code;
-      return;
-    }
-    const code = error instanceof CodexFailure ? error.diagnostic.code : undefined;
-    const rejected = effects.calls.at(-1)?.answered || error instanceof CoachResponseRejected ||
-      code === 'COACH_CODEX_INVALID_RESPONSE' || code === 'COACH_CODEX_TOOL_EVENT';
-    effects.outcome = code === 'COACH_CODEX_TIMEOUT' ? 'TIMEOUT' : rejected ? 'VALIDATION_REJECTED' : 'PROVIDER_ERROR';
-    effects.code = code ?? (rejected ? 'COACH_RESPONSE_REJECTED' : 'COACH_PROVIDER_ERROR');
+    const failure = providerFailure(error);
+    const rejected = effects.calls.at(-1)?.answered || error instanceof CoachResponseRejected;
+    effects.outcome = failure?.outcome ?? (rejected ? 'VALIDATION_REJECTED' : 'PROVIDER_ERROR');
+    effects.code = failure?.telemetryCode ?? (rejected ? 'COACH_RESPONSE_REJECTED' : 'COACH_PROVIDER_ERROR');
   }
 
   private localDecision(context: CoachContext, pending: Pending): CoachDecision | undefined {
@@ -1417,6 +1398,13 @@ export class CoachAdapter {
     // No waiting for AI on veto path. SessionController has already invalidated epoch.
     if (!this.closed && this.options.session.getSession().aiStatus === 'THINKING') this.setIdleStatus();
   }
+  connectorChanged(): void {
+    this.lastFailure = undefined;
+    this.fallbackAnnounced = false;
+    this.fingerprints.clear();
+    this.refreshAvailability();
+  }
+
   resetAttempt():void {
     this.abort();this.resetExerciseThread();this.lastRun=null;this.interventions.length=0;this.fingerprints.clear();
   }

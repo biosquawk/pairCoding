@@ -23,6 +23,9 @@ export type ClientState = import('../shared/durable-project').DurableProjectStat
   coachFailure?: Wire.Session['coachFailure'];
   coachModelTier?: Wire.Session['coachModelTier'];
   coachModelOptions?: import('../shared/coachModel').CoachModelOption[];
+  coachConnectors?: import('../shared/coach-connectors').CoachConnectorsView;
+  coachConnectorPending?: string;
+  coachConnectorError?: boolean;
   coachModelPending?: boolean;
   coachSessionLifecycle?: Wire.Session['lifecycle'];
   runtime?: RuntimeClientV2State;

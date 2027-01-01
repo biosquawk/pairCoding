@@ -1,3 +1,4 @@
+import type { CoachConnectorsView } from '../shared/coach-connectors';
 import { type UiTheme, uiThemeLabel } from '../shared/uiTheme';
 import { t, problemText, stateText } from '../i18n';
 import { coachModelTiers, isLegacyCoachModelTier, type CoachModelOption, type CoachModelTier } from '../shared/coachModel';
@@ -73,6 +74,10 @@ interface HeaderBarProps {
   coachModelTier?: CoachModelTier;
   coachModelOptions?: CoachModelOption[];
   coachModelPending?: boolean;
+  coachConnectors?: CoachConnectorsView;
+  coachConnectorPending?: string;
+  coachConnectorError?: boolean;
+  onCoachConnector?: (id: string) => void;
   onCoachModelTier?: (tier: CoachModelTier) => void;
   tokenMeter?: Omit<React.ComponentProps<typeof TokenUsageMeter>, 'locale'>;
   sessionReady?: boolean;
@@ -169,6 +174,27 @@ function SessionTimer({sessionReady, sessionStatus, elapsedMs, limitMs, pauseOnH
       </>}
     </div>
   );
+}
+
+function ConnectorPicker({view, pending, failed, disabled, onSelect}: {
+  view: CoachConnectorsView; pending?: string; failed?: boolean; disabled?: boolean; onSelect(id: string): void;
+}) {
+  const connecting = pending ?? view.pendingId;
+  return <div className="flex items-center gap-2 text-[11px]">
+    <select aria-label={t('Połączenie z modelem')} value={connecting ?? view.activeId ?? ''}
+      disabled={disabled || !!connecting} aria-busy={!!connecting} onChange={event => onSelect(event.target.value)}
+      className="rounded border border-zinc-800 bg-zinc-900 px-1 text-[11px] disabled:opacity-70">
+      {!view.activeId && <option value="" disabled>{t('Wybierz połączenie')}</option>}
+      {view.options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+    </select>
+    {connecting && <span className="flex items-center gap-1.5 text-sky-300">
+      <span role="progressbar" aria-label={t('Łączenie z modelem')} className="h-1 w-12 overflow-hidden rounded bg-sky-950">
+        <span className="block h-full w-3/5 rounded bg-sky-400 motion-safe:animate-pulse" />
+      </span>
+      <span>{t('Łączenie…')}</span>
+    </span>}
+    {failed && !connecting && <span role="alert" className="text-rose-300">{t('Nie udało się zmienić połączenia. Sprawdź konfigurację i poświadczenia.')}</span>}
+  </div>;
 }
 
 type CoachIndicatorsProps = Pick<HeaderBarProps, 'coachMode' | 'aiStatus' | 'sessionStatus' | 'locale' | 'coachStatusContext' |
@@ -269,6 +295,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   coachMode,
   aiStatus,
   coachStatusContext, onOpenCoachSettings, onUnmuteCoach, coachModelTier, coachModelOptions, coachModelPending, onCoachModelTier, tokenMeter,
+  coachConnectors, coachConnectorPending, coachConnectorError, onCoachConnector,
   sessionReady = true,
   sessionStatus,
   elapsedMs,
@@ -349,6 +376,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 coachStatusContext={coachStatusContext} onOpenCoachSettings={onOpenCoachSettings} onUnmuteCoach={onUnmuteCoach}
                 coachModelTier={coachModelTier} coachModelOptions={coachModelOptions} coachModelPending={coachModelPending} onCoachModelTier={onCoachModelTier} />
             </div>
+
+            {coachConnectors && onCoachConnector && <ConnectorPicker view={coachConnectors} pending={coachConnectorPending}
+              failed={coachConnectorError} disabled={coachStatusContext?.offline} onSelect={onCoachConnector} />}
 
             {/* Emergency Veto Button */}
             <button

@@ -191,6 +191,35 @@ export class CodexCoachProvider implements CoachProvider {
     } catch { return false; }
   }
 
+  async prepare(signal: AbortSignal): Promise<void> {
+    if (!this.locallyAvailable()) throw new CodexFailure('COACH_CODEX_START_FAILED');
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+    const home = await acquireCodexHome(deadline);
+    try {
+      const cwd = path.join(home.directory, 'work');
+      privateDirectory(cwd);
+      await new Promise<void>((resolve, reject) => {
+        deadline.throwIfAborted();
+        const child = spawn(this.executable, ['login', 'status'], {
+          cwd, env:codexChildEnvironment(home.directory,home.directory), windowsHide:true, detached:process.platform !== 'win32',
+        });
+        child.stdin.end();
+        child.stdout.resume();
+        child.stderr.resume();
+        const done = (error?: Error) => {
+          deadline.removeEventListener('abort',cancel);
+          if (error) reject(error); else resolve();
+        };
+        const cancel = () => { void killCodexChild(child).finally(() => done(new CodexFailure('COACH_CODEX_TIMEOUT'))); };
+        child.once('error', () => done(new CodexFailure('COACH_CODEX_START_FAILED')));
+        child.once('close', code => done(code === 0 ? undefined : new CodexFailure('COACH_CODEX_AUTH_REQUIRED')));
+        deadline.addEventListener('abort',cancel,{once:true});
+        if (deadline.aborted) cancel();
+      });
+      deadline.throwIfAborted();
+    } finally { await home.close(); }
+  }
+
   private recoverTelemetryThread = false;
 
   private previousExerciseThread(model: string, contextScopeFingerprint: string | undefined,

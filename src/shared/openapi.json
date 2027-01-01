@@ -16,6 +16,45 @@
     }
   ],
   "paths": {
+    "/coach/connectors": {
+      "get": {
+        "operationId": "getCoachConnectors",
+        "summary": "Pobierz połączenia i stan przygotowania.",
+        "responses": {
+          "200": {
+            "description": "Dostępne połączenia i bieżący wybór.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CoachConnectors"}}}
+          },
+          "default": {
+            "description": "Błąd autoryzacji lub brak konfiguracji zarządzanej przez serwer.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        }
+      },
+      "post": {
+        "operationId": "selectCoachConnector",
+        "summary": "Przygotuj i aktywuj wybrane połączenie.",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["id"],
+            "additionalProperties": false,
+            "properties": {"id": {"type": "string"}}
+          }}}
+        },
+        "responses": {
+          "200": {
+            "description": "Połączenie jest aktywne.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CoachConnectors"}}}
+          },
+          "default": {
+            "description": "Błąd wyboru, przygotowanie innego połączenia lub niedostępność.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        }
+      }
+    },
     "/project/open": {
       "post": {
         "operationId": "openProject",
@@ -695,6 +734,25 @@
       }
     },
     "schemas": {
+      "CoachConnectors": {
+        "type": "object",
+        "required": ["options", "activeId", "pendingId"],
+        "additionalProperties": false,
+        "properties": {
+          "options": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "required": ["id", "label"],
+              "additionalProperties": false,
+              "properties": {"id": {"type": "string"}, "label": {"type": "string"}}
+            }
+          },
+          "activeId": {"type": ["string", "null"]},
+          "pendingId": {"type": ["string", "null"]}
+        }
+      },
       "Id": {
         "type": "string",
         "minLength": 1,
@@ -1220,7 +1278,7 @@
           "coachFailure": {
             "type": "object", "additionalProperties": false, "required": ["code"],
             "properties": {
-              "code": { "enum": ["COACH_CODEX_AUTH_REQUIRED", "COACH_CODEX_MODEL_UNAVAILABLE", "COACH_CODEX_START_FAILED", "COACH_CODEX_TIMEOUT", "COACH_CODEX_INCOMPLETE", "COACH_CODEX_INVALID_RESPONSE", "COACH_CODEX_UNEXPECTED_EVENT", "COACH_CODEX_TOOL_EVENT", "COACH_CONTEXT_UNAVAILABLE", "COACH_RESPONSE_REJECTED", "PROVIDER_UNAVAILABLE"] },
+              "code": { "enum": ["COACH_CODEX_AUTH_REQUIRED", "COACH_CODEX_MODEL_UNAVAILABLE", "COACH_CODEX_START_FAILED", "COACH_CODEX_TIMEOUT", "COACH_CODEX_INCOMPLETE", "COACH_CODEX_INVALID_RESPONSE", "COACH_CODEX_UNEXPECTED_EVENT", "COACH_CODEX_TOOL_EVENT", "COACH_CONTEXT_UNAVAILABLE", "COACH_RESPONSE_REJECTED", "PROVIDER_UNAVAILABLE", "COACH_CONNECTOR_AUTH_REQUIRED", "COACH_CONNECTOR_MODEL_UNAVAILABLE", "COACH_CONNECTOR_START_FAILED", "COACH_CONNECTOR_TIMEOUT", "COACH_CONNECTOR_CLEANUP_FAILED", "COACH_CONNECTOR_LIMIT", "COACH_CONNECTOR_FAILED"] },
               "exitCode": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
             }
           },

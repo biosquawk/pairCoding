@@ -1,3 +1,4 @@
+import { isCoachConnectorsView } from '../shared/coach-connectors';
 import { t } from '../i18n';
 import { CHAT_MESSAGE_MAX_CHARACTERS, CHAT_TEXT_TOO_LONG, fitsChatText } from '../shared/chatText';
 import {isLocale,validProjectWorkspace,type DurableProject,type DurableProjectState,type Locale,type ProjectWorkspace} from '../shared/durable-project';
@@ -20,7 +21,7 @@ import type { EditHistoryAction, EditHistoryRequest, EditHistoryStatus } from '.
 import type {FolderListing} from '../shared/folders';
 import type { SprintAction, SprintView } from '../shared/sprint';
 import { tokenUsageSocketProtocol } from '../shared/token-usage';
-import { coachFailureCodes, coachHttpFailureCodes } from '../shared/coachFailure';
+import { coachFailureCodes } from '../shared/coachFailure';
 import { emptyLiveState, mapDocument, mapProposal, mapReport, mapRun, mapSettings } from './liveMapper';
 
 // Keep the set in step with the server's locale-stamped coach output. Control state
@@ -28,7 +29,7 @@ import { emptyLiveState, mapDocument, mapProposal, mapReport, mapRun, mapSetting
 const localizedCoachOutput: ReadonlySet<ServerMessage['type']> = new Set([
   'CHAT_REPLY', 'COACH_HINT_BUBBLE', 'COACH_POINTER', 'ACTION_PROPOSAL', 'COACH_STEP_EDIT', 'CONTROL_PREPARE',
 ]);
-const transientCoachErrors = new Set<string>([...coachFailureCodes, ...coachHttpFailureCodes, 'COACH_ANALYSIS_TIMEOUT',
+const transientCoachErrors = new Set<string>([...coachFailureCodes, 'COACH_ANALYSIS_TIMEOUT',
   'COACH_EMPTY_RESPONSE', 'COACH_FILE_EXCLUDED', 'COACH_EDITOR_ANCHOR_LOST', 'COACH_READY_TIMEOUT', 'COACH_RENDER_TIMEOUT', 'COACH_CHAT_TIMEOUT']);
 const durableProjectOpenTimeoutMs = 20_000;
 // Authenticated reads that return measured execution readiness can spend up to
@@ -1726,6 +1727,7 @@ export class LiveBackend {
     this.state.durableProject=value.durableProject;this.state.projectError=value.projectError;
     this.state.coachModelTier=value.coachModelTier??value.durableProject?.coachModelTier;
     this.state.coachModelOptions=value.coachModelOptions;
+    if (isCoachConnectorsView(value.coachConnectors)) this.state.coachConnectors=value.coachConnectors;
     this.storeLocale(value.locale);
   }
   private storeLocale(locale: Locale) {
@@ -1734,14 +1736,15 @@ export class LiveBackend {
     try { this.storage?.setItem('paircoach:locale', locale); } catch { /* server project is authoritative */ }
   }
   private installEmptyShell() {
-    const metadata:DurableProjectState={durableProject:this.state.durableProject,locale:this.state.locale,projectError:this.state.projectError,coachModelTier:this.state.coachModelTier,coachModelOptions:this.state.coachModelOptions};
+    const metadata:DurableProjectState={durableProject:this.state.durableProject,locale:this.state.locale,projectError:this.state.projectError,coachModelTier:this.state.coachModelTier,coachModelOptions:this.state.coachModelOptions,coachConnectors:this.state.coachConnectors};
     const ws=this.ws;this.ws=null;ws?.close();
     clearTimeout(this.reconnectTimer);clearTimeout(this.connectionTimer);clearInterval(this.tick);
     this.wiring.invalidate('SCOPE');this.invalidateEditorView();this.languageScope=null;
     this.bindDraftScope(null);
     this.project=null;this.session=null;this.synced=false;this.documents.clear();this.loadErrors.clear();this.selectedView=null;
     this.selectionRequest++;this.generation++;this.lastSeq=0;this.preparing=null;this.pendingSteps.clear();this.proposals.clear();
-    this.helloSnapshot=null;this.state={...emptyLiveState(),...metadata};
+    this.helloSnapshot=null;this.state={...emptyLiveState(),...metadata,
+      coachConnectorPending:this.state.coachConnectorPending,coachConnectorError:this.state.coachConnectorError};
     this.publish();
   }
   private durableBody(extra: object = {}) {
@@ -2183,6 +2186,35 @@ export class LiveBackend {
   pauseTimer() { this.safeSend('TIMER_ACTION', { action: 'PAUSE', pauseOnHidden: null }); }
   resumeTimer() { this.safeSend('TIMER_ACTION', { action: 'RESUME', pauseOnHidden: null }); }
   unmuteCoach() { this.safeSend('COACH_UNMUTE', {}); }
+  async setCoachConnector(id: string): Promise<boolean> {
+    const current = this.state.coachConnectors;
+    if (this.stopped || this.state.isOffline || this.state.coachConnectorPending || current?.pendingId ||
+        !current?.options.some(option => option.id === id)) return false;
+    if (current.activeId === id) return true;
+    const endpoint = '/api/coach/connectors';
+    this.state.coachConnectorPending = id;
+    this.state.coachConnectorError = false;
+    this.publish();
+    try {
+      let receipt: unknown;
+      try { receipt = await this.http<unknown>(endpoint, 'POST', {id}, true, undefined, 26_000); }
+      catch (error) {
+        if (error instanceof HttpRejectedError && !error.ambiguous) throw error;
+        receipt = await this.http<unknown>(endpoint);
+      }
+      if (!isCoachConnectorsView(receipt) || this.stopped) return false;
+      this.state.coachConnectors = receipt;
+      if (receipt.activeId !== id || receipt.pendingId) throw Error('COACH_CONNECTOR_UNAVAILABLE');
+      return true;
+    } catch {
+      this.state.coachConnectorError = true;
+      return false;
+    } finally {
+      this.state.coachConnectorPending = undefined;
+      if (!this.stopped) this.publish();
+    }
+  }
+
   private settingCoachModelTier = false;
   private confirmCoachModel(value: DurableProjectState, projectId: string, tier: NonNullable<Wire.Session['coachModelTier']>): boolean {
     const current = this.state.durableProject;

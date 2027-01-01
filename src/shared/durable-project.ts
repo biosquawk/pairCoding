@@ -1,3 +1,4 @@
+import type { CoachConnectorsView } from './coach-connectors';
 import type { CoachModelOption, CoachModelTier } from './coachModel';
 
 /** A training project is independent of any exercise's runtime ProjectV2. */
@@ -27,6 +28,7 @@ export interface DurableProject {
   sprint?: import("./sprint").SprintState;
 }
 export interface DurableProjectState {
+  coachConnectors?: CoachConnectorsView;
   coachModelOptions?: CoachModelOption[];
   durableProject: DurableProject | null;
   locale: Locale;
