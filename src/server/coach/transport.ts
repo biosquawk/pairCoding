@@ -24,7 +24,14 @@ export class Fault extends Error {
 
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 export type Effort = typeof efforts[number];
-export type ResponsesConfig = {url: string; key: string; model: string; timeoutMs?: number; effort?: Effort};
+export function isEffort(value: unknown): value is Effort {
+  return efforts.some(effort => effort === value);
+}
+export type HttpProtocol = 'responses' | 'chat-completions';
+export type HttpTransportConfig = {
+  url: string; key: string; model: string; timeoutMs?: number; effort?: Effort;
+  protocol?: HttpProtocol; allowLoopbackHttp?: boolean;
+};
 const inputLimit = 256 * 1024;
 const outputLimit = 1024 * 1024;
 const object = (value: unknown): Record<string, unknown> | undefined =>
@@ -85,15 +92,38 @@ function outputOf(data: Record<string, unknown> | undefined): unknown {
   return decode(output);
 }
 
-function endpointOf(config: ResponsesConfig, timeoutMs: number): string {
+function chatUsage(value: unknown): Usage | undefined {
+  const usage = object(value);
+  return usageOf({
+    input_tokens: usage?.prompt_tokens, output_tokens: usage?.completion_tokens,
+    input_tokens_details: usage?.prompt_tokens_details, output_tokens_details: usage?.completion_tokens_details,
+  });
+}
+
+function chatOutput(data: Record<string, unknown> | undefined): unknown {
+  const choices = data?.choices;
+  if (!Array.isArray(choices) || choices.length !== 1) throw new Fault('INVALID', true);
+  const choice = object(choices[0]);
+  const message = object(choice?.message);
+  const content = text(message?.content);
+  if (choice?.finish_reason !== 'stop' || message?.role !== 'assistant' || !content?.trim() ||
+      message.refusal || (Array.isArray(message.tool_calls) ? message.tool_calls.length : message.tool_calls) || message.function_call) throw new Fault('INVALID', true);
+  return decode(content);
+}
+
+function endpointOf(config: HttpTransportConfig, timeoutMs: number): string {
   let url: URL;
   try { url = new URL(config.url); }
   catch { throw new Fault('CONFIG'); }
-  if (url.protocol !== 'https:' || !url.hostname || url.username || url.password ||
-      /[?#]/.test(config.url) || url.port === '0' || typeof config.key !== 'string' || !config.key || /[^\x21-\x7e]/.test(config.key) ||
+  const local = config.allowLoopbackHttp === true && url.protocol === 'http:' &&
+    (url.hostname === '127.0.0.1' || url.hostname === '[::1]');
+  if ((!local && url.protocol !== 'https:') || !url.hostname || url.username || url.password ||
+      /[?#]/.test(config.url) || url.port === '0' || typeof config.key !== 'string' ||
+      (!local && !config.key) || /[^\x21-\x7e]/.test(config.key) ||
+      (config.protocol !== undefined && config.protocol !== 'responses' && config.protocol !== 'chat-completions') ||
       typeof config.model !== 'string' || !config.model.trim() || config.model.length > 128 ||
       !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 ||
-      (config.effort !== undefined && !efforts.includes(config.effort))) throw new Fault('CONFIG');
+      (config.effort !== undefined && !isEffort(config.effort))) throw new Fault('CONFIG');
   return url.href;
 }
 
@@ -104,17 +134,28 @@ function statusFault(status: number): Fault {
   return new Fault('NETWORK', false);
 }
 
-export function responses(config: ResponsesConfig, request: typeof fetch = fetch): Transport {
+export function responses(config: HttpTransportConfig, request?: typeof fetch): Transport {
+  return httpTransport({ ...config, protocol:'responses' }, request);
+}
+
+export function httpTransport(config: HttpTransportConfig, request: typeof fetch = fetch): Transport {
   const timeoutMs = config.timeoutMs ?? 24_000;
   const url = endpointOf(config, timeoutMs);
   const { key, model, effort } = config;
+  const chat = config.protocol === 'chat-completions';
   return {
     async send(turn, signal, receipt) {
       if (signal.aborted) throw new Fault('CANCELLED');
-      const body = JSON.stringify({
-        model, instructions: turn.instructions, input: turn.input, tools: [], store: false, stream: false,
-        max_output_tokens: 4096, ...(effort === undefined ? {} : { reasoning: { effort } }),
-        text: { format: { type: 'json_schema', name: 'answer', strict: true, schema: turn.schema } },
+      const schema = { name:'answer', strict:true, schema:turn.schema };
+      const body = JSON.stringify(chat ? {
+        model, messages:[{role:'system', content:turn.instructions}, {role:'user', content:turn.input}],
+        tools:[], store:false, stream:false, max_completion_tokens:4096,
+        ...(effort === undefined ? {} : {reasoning_effort:effort}),
+        response_format:{type:'json_schema', json_schema:schema},
+      } : {
+        model, instructions:turn.instructions, input:turn.input, tools:[], store:false, stream:false,
+        max_output_tokens:4096, ...(effort === undefined ? {} : {reasoning:{effort}}),
+        text:{format:{type:'json_schema', ...schema}},
       });
       if (Buffer.byteLength(body) > inputLimit) throw new Fault('TOO_LARGE');
       const timeout = AbortSignal.timeout(timeoutMs);
@@ -129,7 +170,7 @@ export function responses(config: ResponsesConfig, request: typeof fetch = fetch
       try {
         const result = await request(url, {
           method: 'POST', redirect: 'error', signal: scoped, body,
-          headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+          headers: { ...(key && {Authorization:'Bearer '+key}), 'Content-Type':'application/json' },
         });
         if (result.status !== 200) {
           await result.body?.cancel().catch(() => undefined);
@@ -139,8 +180,8 @@ export function responses(config: ResponsesConfig, request: typeof fetch = fetch
         const data = object(decode(await boundedBody(result)));
         meta.observedModel = text(data?.model);
         meta.requestId ??= text(data?.id);
-        finish(usageOf(data?.usage), meta);
-        return outputOf(data);
+        finish(chat ? chatUsage(data?.usage) : usageOf(data?.usage), meta);
+        return chat ? chatOutput(data) : outputOf(data);
       } catch (error) {
         if (signal.aborted) throw new Fault('CANCELLED');
         if (timeout.aborted) throw new Fault('TIMEOUT');

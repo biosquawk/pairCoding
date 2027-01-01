@@ -988,7 +988,7 @@ test('chat and editor share a managed Codex home and thread across tab switches,
   assert.equal(one.input.includes('UNRELATED_PRIVATE_TEXT'),false);
   assert.equal(one.input.includes('DO NOT INCLUDE GLOBAL FIXTURE'),false);
   assert.ok(one.argv.includes('skills.include_instructions=false'));
-  assert.ok(one.argv.includes('model_reasoning_effort="low"'));
+  assert.ok(one.argv.includes('model_reasoning_effort="medium"'));
   assert.ok(one.argv.some((arg:string)=>arg.startsWith('model_instructions_file=')));
   assert.deepEqual(JSON.parse(one.input).allowedDecisions,['REPLY','HINT']);
   await provider.decide(request(first+'# second\n'),signal);
@@ -1185,7 +1185,7 @@ test('public Finish report source and projection: '+mode,async t=>{
   }
 });
 
-test('coach and report use the pinned model with different effort; API credentials stay outside child',async t=>{
+test('coach and report use the configured default profile; API credentials stay outside child',async t=>{
   const f=await fake(t,`const report=JSON.parse(fs.readFileSync(argv[argv.indexOf('--output-schema')+1],'utf8')).required[0]==='markdown';if(!report)emit({type:'thread.started',thread_id:'synthetic'});emit({type:'turn.started'});emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(report?{markdown:'Raport Codex.'}:{decision:{kind:'REPLY',text:'Odpowiedź Codex.'}})}});emit({type:'turn.completed'});`);
   const oldKey=process.env.OPENAI_API_KEY,oldUrl=process.env.OPENAI_BASE_URL;
   process.env.OPENAI_API_KEY='SYNTHETIC_DO_NOT_FORWARD';process.env.OPENAI_BASE_URL='https://synthetic.invalid';
@@ -1196,7 +1196,7 @@ test('coach and report use the pinned model with different effort; API credentia
     assert.equal(record.argv[record.argv.indexOf('--model')+1],'gpt-6.1-terra');
     assert.equal(record.env.OPENAI_API_KEY,undefined);assert.equal(record.env.OPENAI_BASE_URL,undefined);
   }
-  assert.ok(coach.argv.includes('model_reasoning_effort="low"'));
+  assert.ok(coach.argv.includes('model_reasoning_effort="medium"'));
   assert.ok(report.argv.includes('model_reasoning_effort="medium"'));
 
   const override = loadCodexConfig(DEFAULT_CONFIG_PATH, {

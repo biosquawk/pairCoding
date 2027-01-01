@@ -1216,7 +1216,7 @@
               "FAILED"
             ]
           },
-          "coachModelTier": { "type": "string", "enum": ["auto", "luna", "terra", "sol"] },
+          "coachModelTier": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
           "coachFailure": {
             "type": "object", "additionalProperties": false, "required": ["code"],
             "properties": {

@@ -3,29 +3,45 @@ import type { TokenUsageReason } from '../../shared/token-usage';
 import type { CoachFailureCode } from '../../shared/coachFailure';
 import type { AiStatusReason } from '../../shared/protocol';
 import { currentCoachInvocation } from './CoachTelemetry';
-import { statelessExercise } from './CodexProvider';
+import { statelessExercise } from './exerciseTurnContract';
 import { loadCharacter } from './character';
 import { CoachContextTooLarge, REPORT_AI_BYTES, redactSecrets, type CoachContext } from './context';
 import { coachTokenReason, ModelBudget } from './ModelBudget';
 import { coachLocaleInstruction } from './prompt';
 import type { CoachProvider } from './provider';
-import { coachApiSecrets, httpKeyVariable } from './credentials';
-import { Fault, responses, type Effort, type ResponsesConfig, type Transport, type Turn } from './transport';
+import { coachApiSecrets } from './credentials';
+import { configuredProfile, DEFAULT_CONFIG_PATH, isKeyVariable, llmSettings, readCoachConfig, type LlmSettings } from './llmConfig';
+import type { CoachModelTier } from '../../shared/coachModel';
+import { Fault, httpTransport, type Effort, type HttpTransportConfig, type Transport, type Turn } from './transport';
 
 const defaultUrl = 'https://api.openai.com/v1/responses';
 const reportSchema = {type:'object', properties:{markdown:{type:'string'}}, required:['markdown'], additionalProperties:false};
 
-export function httpCoachConfig(env: NodeJS.ProcessEnv = process.env): ResponsesConfig {
-  const keyName = httpKeyVariable(env);
-  if (!keyName) throw new Fault('CONFIG');
+type HttpCoachConfig = HttpTransportConfig & { llm?: LlmSettings; modelOverridden?: boolean; effortOverridden?: boolean };
+
+export function httpCoachConfig(env: NodeJS.ProcessEnv = process.env): HttpCoachConfig {
+  let llm: LlmSettings | undefined;
+  try { llm = llmSettings(readCoachConfig(env.PAIRCOACH_CONFIG || DEFAULT_CONFIG_PATH)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Fault('CONFIG');
+  }
+  const settings = llm?.http;
+  const selected = llm && configuredProfile(llm);
+  const keyName = env.PAIRCOACH_HTTP_API_KEY_ENV ?? (settings?.apiKeyEnv === undefined ? 'OPENAI_API_KEY' : settings.apiKeyEnv);
+  if (keyName !== null && !isKeyVariable(keyName)) throw new Fault('CONFIG');
   const rawTimeout = env.PAIRCOACH_HTTP_TIMEOUT_MS;
   if (rawTimeout !== undefined && !/^\d+$/.test(rawTimeout)) throw new Fault('CONFIG');
   return {
-    model: env.PAIRCOACH_HTTP_MODEL ?? '',
-    key: env[keyName] ?? '',
-    url: env.PAIRCOACH_HTTP_URL ?? defaultUrl,
-    effort: env.PAIRCOACH_HTTP_REASONING_EFFORT as Effort | undefined,
-    timeoutMs: rawTimeout === undefined ? undefined : Number(rawTimeout),
+    llm,
+    model: env.PAIRCOACH_HTTP_MODEL ?? selected?.model ?? '',
+    key: keyName === null ? '' : env[keyName] ?? '',
+    url: env.PAIRCOACH_HTTP_URL ?? settings?.url ?? defaultUrl,
+    effort: (env.PAIRCOACH_HTTP_REASONING_EFFORT as Effort | undefined) ?? selected?.reasoningEffort,
+    protocol: settings?.protocol,
+    allowLoopbackHttp: settings?.allowLoopbackHttp,
+    timeoutMs: rawTimeout === undefined ? settings?.timeoutMs : Number(rawTimeout),
+    modelOverridden: env.PAIRCOACH_HTTP_MODEL !== undefined,
+    effortOverridden: env.PAIRCOACH_HTTP_REASONING_EFFORT !== undefined,
   };
 }
 
@@ -45,17 +61,18 @@ export class OpenAiUrlCoachProvider implements CoachProvider {
   readonly name = 'OPENAI_URL';
   readonly mode = 'OPENAI_URL' as const;
   readonly explicitOnly = true;
-  private readonly model: string;
-  private readonly effort: Effort | undefined;
   private readonly transport: Transport;
   private readonly secrets: string[];
+  private readonly billingMode: 'payg_api' | null;
   private readonly persona: string | undefined;
 
-  constructor(config = httpCoachConfig(), private readonly budget = new ModelBudget(), request?: typeof fetch) {
-    this.transport = responses(config, request);
-    this.model = config.model;
-    this.effort = config.effort;
-    this.secrets = [...coachApiSecrets(), config.key];
+  get defaultModelTier() { return this.config.llm?.defaultProfile; }
+
+  constructor(private readonly config: HttpCoachConfig = httpCoachConfig(), private readonly budget = new ModelBudget(),
+    private readonly request?: typeof fetch) {
+    this.transport = httpTransport(config, request);
+    this.billingMode = new URL(config.url).protocol === 'http:' ? null : 'payg_api';
+    this.secrets = [...coachApiSecrets(), ...(config.key ? [config.key] : [])];
     this.persona = loadCharacter().files.find(file => file.path === 'AGENTS.md')?.content.toString('utf8');
   }
 
@@ -63,11 +80,11 @@ export class OpenAiUrlCoachProvider implements CoachProvider {
     signal.throwIfAborted();
     const turn = statelessExercise(context);
     const instructions = [this.persona, turn.instructions].filter(Boolean).join('\n\n');
-    return this.invoke({...turn, instructions}, turn.parse, signal, coachTokenReason(context));
+    return this.invoke({...turn, instructions}, turn.parse, signal, coachTokenReason(context), this.route(context.modelTier));
   }
 
   async generateReport(facts: unknown, systemPrompt: string, signal: AbortSignal, locale: 'pl' | 'en' = 'pl',
-    reason: 'REPORT' | 'REPORT_RETRY' = 'REPORT', measurementId?: string): Promise<string> {
+    reason: 'REPORT' | 'REPORT_RETRY' = 'REPORT', measurementId?: string, tier?: CoachModelTier): Promise<string> {
     signal.throwIfAborted();
     const input = JSON.stringify(facts);
     if (Buffer.byteLength(input) > REPORT_AI_BYTES) throw new CoachContextTooLarge();
@@ -78,22 +95,32 @@ export class OpenAiUrlCoachProvider implements CoachProvider {
           !('markdown' in wrapper) || typeof wrapper.markdown !== 'string' || !wrapper.markdown.trim())
         throw new Fault('INVALID', true);
       return wrapper.markdown;
-    }, signal, reason, measurementId);
+    }, signal, reason, this.route(tier), measurementId);
+  }
+
+  private route(tier?: CoachModelTier): HttpTransportConfig {
+    const { llm, modelOverridden, effortOverridden } = this.config;
+    if (!llm) return this.config;
+    const profile = configuredProfile(llm, tier);
+    return { ...this.config, model:modelOverridden ? this.config.model : profile.model,
+      effort:effortOverridden ? this.config.effort : profile.reasoningEffort };
   }
 
   private async invoke<T>(turn: Turn, parse: (reply: unknown) => T, signal: AbortSignal,
-    reason: TokenUsageReason, measurementId?: string): Promise<T> {
+    reason: TokenUsageReason, route: HttpTransportConfig, measurementId?: string): Promise<T> {
     const observation = currentCoachInvocation();
     const instructions = redactSecrets(turn.instructions, this.secrets);
     const redact = (_key: string, value: unknown) =>
       typeof value === 'string' ? redactSecrets(value, this.secrets) : value;
     const input = JSON.stringify(JSON.parse(turn.input), redact);
-    observation?.provider({model:this.model, effort:this.effort, billingMode:'payg_api', mode:'stateless', reset:'STATELESS'});
+    observation?.provider({model:route.model, effort:route.effort, billingMode:this.billingMode, mode:'stateless', reset:'STATELESS'});
     observation?.request(input, instructions, JSON.stringify(turn.schema));
-    const usage = this.budget.start({provider:this.mode, model:this.model, reason}, measurementId);
+    const usage = this.budget.start({provider:this.mode, model:route.model, reason}, measurementId);
     let started: number | undefined;
     const secrets = this.secrets;
-    const wrapper = await this.transport.send({input, instructions, schema:turn.schema}, signal, {
+    const transport = route.model === this.config.model && route.effort === this.config.effort
+      ? this.transport : httpTransport(route, this.request);
+    const wrapper = await transport.send({input, instructions, schema:turn.schema}, signal, {
       start() { started = performance.now(); usage.markStarted(); },
       finish(counts, meta) {
         const model = meta?.observedModel;

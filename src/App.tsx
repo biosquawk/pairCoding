@@ -137,6 +137,7 @@ function coachHeaderProps(state: ClientState, isLive: boolean, hasExercise: bool
     onOpenCoachSettings: hasExercise ? openSettings : undefined,
     onUnmuteCoach: isLive && hasExercise ? () => client.unmuteCoach() : undefined,
     coachModelTier: state.coachModelTier,
+    coachModelOptions: state.coachModelOptions,
     coachModelPending: state.coachModelPending,
     onCoachModelTier: hasExercise ? tier => void client.setCoachModelTier(tier) : undefined,
     tokenMeter: isLive ? {usage: state.tokenUsage, atOpen: state.tokenUsageAtOpen, offline: state.isOffline,

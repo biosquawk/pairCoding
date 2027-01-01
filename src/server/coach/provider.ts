@@ -1,9 +1,8 @@
 import { currentCoachInvocation } from './CoachTelemetry';
-import { readFileSync } from 'node:fs';
 import { serializeCoachContext, type CoachContext } from './context';
 import { coachTokenReason, geminiTokenUsage, type ModelBudget } from './ModelBudget';
 import { CodexCoachProvider, type NativeCoachSessions } from './CodexProvider';
-import { DEFAULT_CONFIG_PATH } from './codexConfig';
+import { DEFAULT_CONFIG_PATH, llmSettings, providerName, readCoachConfig } from './llmConfig';
 import { OpenAiUrlCoachProvider, httpCoachConfig } from './OpenAiUrlCoachProvider';
 import { Fault } from './transport';
 import type { CoachModelTier } from '../../shared/coachModel';
@@ -101,10 +100,12 @@ export class GeminiCoachProvider implements CoachProvider {
 
 export function selectedCoachProvider(env: NodeJS.ProcessEnv = process.env): 'codex' | 'gemini' | 'openaiurl' | 'off' | 'invalid' {
   const selected=env.PAIRCOACH_COACH_PROVIDER?.trim().toLowerCase();
-  if (selected) return selected === 'codex' || selected === 'gemini' || selected === 'openaiurl' || selected === 'off' ? selected : 'invalid';
+  if (selected) return providerName(selected) ?? 'invalid';
   try {
-    const config: unknown = JSON.parse(readFileSync(env.PAIRCOACH_CONFIG || DEFAULT_CONFIG_PATH, 'utf8').replace(/^\uFEFF/, ''));
-    if (config && typeof config === 'object' && Object.hasOwn(config, 'codex')) return 'codex';
+    const config = readCoachConfig(env.PAIRCOACH_CONFIG || DEFAULT_CONFIG_PATH);
+    const selected = llmSettings(config)?.provider;
+    if (selected) return selected;
+    if (Object.hasOwn(config, 'codex')) return 'codex';
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'invalid';
   }

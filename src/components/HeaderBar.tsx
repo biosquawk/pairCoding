@@ -1,6 +1,6 @@
 import { type UiTheme, uiThemeLabel } from '../shared/uiTheme';
 import { t, problemText, stateText } from '../i18n';
-import { coachModelTiers, isCoachModelTier, type CoachModelTier } from '../shared/coachModel';
+import { coachModelTiers, isLegacyCoachModelTier, type CoachModelOption, type CoachModelTier } from '../shared/coachModel';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -71,6 +71,7 @@ interface HeaderBarProps {
   onOpenCoachSettings?: () => void;
   onUnmuteCoach?: () => void;
   coachModelTier?: CoachModelTier;
+  coachModelOptions?: CoachModelOption[];
   coachModelPending?: boolean;
   onCoachModelTier?: (tier: CoachModelTier) => void;
   tokenMeter?: Omit<React.ComponentProps<typeof TokenUsageMeter>, 'locale'>;
@@ -171,12 +172,17 @@ function SessionTimer({sessionReady, sessionStatus, elapsedMs, limitMs, pauseOnH
 }
 
 type CoachIndicatorsProps = Pick<HeaderBarProps, 'coachMode' | 'aiStatus' | 'sessionStatus' | 'locale' | 'coachStatusContext' |
-  'onOpenCoachSettings' | 'onUnmuteCoach' | 'coachModelTier' | 'coachModelPending' | 'onCoachModelTier'>;
+  'onOpenCoachSettings' | 'onUnmuteCoach' | 'coachModelTier' | 'coachModelOptions' | 'coachModelPending' | 'onCoachModelTier'>;
 
 function CoachIndicators({coachMode, aiStatus, sessionStatus, locale, coachStatusContext, onOpenCoachSettings,
-    onUnmuteCoach, coachModelTier, coachModelPending, onCoachModelTier}: CoachIndicatorsProps) {
+    onUnmuteCoach, coachModelTier, coachModelOptions, coachModelPending, onCoachModelTier}: CoachIndicatorsProps) {
   const details = coachStatusContext && coachStatusDetails(coachStatusContext, aiStatus, coachMode, sessionStatus);
   const visibleAiStatus = details?.off ? 'OFF' : aiStatus;
+  const models = coachModelOptions ?? coachModelTiers.map(id => ({id, label:id[0].toUpperCase()+id.slice(1)}));
+  const visibleProfile = models.some(model => model.id === coachModelTier);
+  const legacyProfile = isLegacyCoachModelTier(coachModelTier) && coachModelTier !== 'auto';
+  const selectedModel = (!coachModelOptions || visibleProfile || legacyProfile ? coachModelTier : undefined) ?? models[0]?.id;
+  const previousModel = selectedModel && !models.some(model => model.id === selectedModel);
   const coachBadge = details?.off ? { label: stateText('OFF'), color: 'bg-zinc-900 text-zinc-400 border-zinc-700' }
     : getCoachModeBadge(coachMode, aiStatus, sessionStatus, coachStatusContext);
   return <>
@@ -191,13 +197,12 @@ function CoachIndicators({coachMode, aiStatus, sessionStatus, locale, coachStatu
         {visibleAiStatus === 'FAILED' && coachStatusContext?.diagnostic &&
           <span className="hidden max-w-36 truncate xl:inline">{coachStatusContext.diagnostic.code}</span>}
       </CoachStatusBadge>
-      {onCoachModelTier && <select aria-label={t('Model trenera', {}, locale)}
-        value={coachModelTier ?? 'auto'} disabled={coachStatusContext?.offline || coachModelPending}
-        onChange={event => {
-          const tier = event.target.value;
-          if (isCoachModelTier(tier)) onCoachModelTier(tier);
-        }} className="rounded border border-zinc-800 bg-zinc-900 px-1 text-[11px]">
-        {coachModelTiers.map(tier => <option key={tier} value={tier}>{tier[0].toUpperCase()+tier.slice(1)}</option>)}
+      {onCoachModelTier && models.length > 0 && <select aria-label={t('Model trenera', {}, locale)}
+        value={selectedModel} disabled={coachStatusContext?.offline || coachModelPending}
+        onChange={event => onCoachModelTier(event.target.value)}
+        className="rounded border border-zinc-800 bg-zinc-900 px-1 text-[11px]">
+        {previousModel && <option value={selectedModel} disabled>{selectedModel}</option>}
+        {models.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
       </select>}
       {onOpenCoachSettings && <button type="button" onClick={onOpenCoachSettings}
         className="px-2 py-1 text-xs underline rounded focus-visible:outline focus-visible:outline-2">{t("Ustawienia AI")}</button>}
@@ -263,7 +268,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   writeOwner,
   coachMode,
   aiStatus,
-  coachStatusContext, onOpenCoachSettings, onUnmuteCoach, coachModelTier, coachModelPending, onCoachModelTier, tokenMeter,
+  coachStatusContext, onOpenCoachSettings, onUnmuteCoach, coachModelTier, coachModelOptions, coachModelPending, onCoachModelTier, tokenMeter,
   sessionReady = true,
   sessionStatus,
   elapsedMs,
@@ -342,7 +347,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
               <CoachIndicators locale={locale} coachMode={coachMode} aiStatus={aiStatus} sessionStatus={sessionStatus}
                 coachStatusContext={coachStatusContext} onOpenCoachSettings={onOpenCoachSettings} onUnmuteCoach={onUnmuteCoach}
-                coachModelTier={coachModelTier} coachModelPending={coachModelPending} onCoachModelTier={onCoachModelTier} />
+                coachModelTier={coachModelTier} coachModelOptions={coachModelOptions} coachModelPending={coachModelPending} onCoachModelTier={onCoachModelTier} />
             </div>
 
             {/* Emergency Veto Button */}

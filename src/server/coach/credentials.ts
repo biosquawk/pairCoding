@@ -1,6 +1,12 @@
+import { DEFAULT_CONFIG_PATH, isKeyVariable, llmSettings, readCoachConfig } from './llmConfig';
+
 export function httpKeyVariable(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const name = env.PAIRCOACH_HTTP_API_KEY_ENV ?? 'OPENAI_API_KEY';
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : undefined;
+  let name: unknown = env.PAIRCOACH_HTTP_API_KEY_ENV;
+  if (name === undefined) {
+    try { name = llmSettings(readCoachConfig(env.PAIRCOACH_CONFIG || DEFAULT_CONFIG_PATH))?.http.apiKeyEnv; } catch {}
+  }
+  if (name === undefined) return 'OPENAI_API_KEY';
+  return isKeyVariable(name) ? name : undefined;
 }
 
 export function coachApiSecrets(env: NodeJS.ProcessEnv = process.env): string[] {

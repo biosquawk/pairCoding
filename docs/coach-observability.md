@@ -122,3 +122,30 @@ wpis pokazuje format cennika za milion tokenów w `PAIRCOACH_LLM_PRICING`.
 Wstaw stawki swojego modelu i konta. Koszt pozostaje nieznany, gdy odpowiedź
 dostawcy nie podaje tokenów z cache. Odpowiedź odrzucona po otrzymaniu pomiaru
 zachowuje zużycie i kod diagnostyczny.
+
+## Profile trenera i wybór połączenia
+
+Edytuj `paircoach.config.json` w katalogu PairCoach. Sekcja `llm.profiles` ustala identyfikatory, etykiety, modele i poziomy reasoning dostępne w menu **Model trenera**. `llm.defaultProfile` wskazuje domyślną pozycję. Projekt zapamiętuje wybrany identyfikator. Zachowaj identyfikator, jeśli tylko zmieniasz nazwę lub model pod istniejącą pozycją. Po edycji konfiguracji uruchom ponownie instancję PairCoach.
+
+Domyślny `llm.provider` to `codex`. PairCoach uruchamia lokalny Codex CLI z jego logowaniem subskrypcyjnym. Dla połączenia HTTP ustaw `llm.provider` na `openaiUrl`. W `llm.http` ustaw protokół `responses` lub `chat-completions`, pełny URL i nazwę zmiennej `apiKeyEnv`. Wartość klucza wpisz w `.env` obok pliku konfiguracyjnego, na przykład `OPENAI_API_KEY=...`. Istniejące zmienne środowiskowe `PAIRCOACH_*` mają pierwszeństwo przed odpowiadającymi im ustawieniami w pliku.
+
+Przykład dla lokalnego serwera zgodnego z Chat Completions:
+
+```json
+{
+  "provider": "openaiUrl",
+  "defaultProfile": "local-35b",
+  "profiles": [
+    { "id": "local-35b", "label": "Lokalny 35B", "model": "id-modelu-w-lokalnym-serwerze" }
+  ],
+  "http": {
+    "protocol": "chat-completions",
+    "url": "http://127.0.0.1:8000/v1/chat/completions",
+    "allowLoopbackHttp": true,
+    "apiKeyEnv": null,
+    "timeoutMs": 24000
+  }
+}
+```
+
+Ten obiekt zastępuje sekcję `llm`. Lokalny serwer musi przyjmować żądania z ustrukturyzowanym wyjściem JSON Schema. Pominięcie `reasoningEffort` na profilu HTTP pomija parametr reasoning w żądaniu. Zewnętrzny URL wymaga HTTPS i klucza. Opcja `allowLoopbackHttp` obejmuje wyłącznie adresy `127.0.0.1` i `[::1]`.

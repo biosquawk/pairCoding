@@ -1,13 +1,26 @@
 {
+  "llm": {
+    "provider": "codex",
+    "defaultProfile": "terra-medium",
+    "profiles": [
+      { "id": "terra-medium", "label": "GPT-6.1 Terra medium", "model": "gpt-6.1-terra", "reasoningEffort": "medium" },
+      { "id": "terra-high", "label": "GPT-6.1 Terra high", "model": "gpt-6.1-terra", "reasoningEffort": "high" },
+      { "id": "sol-medium", "label": "GPT-6.2 Sol medium", "model": "gpt-6.2-sol", "reasoningEffort": "medium" },
+      { "id": "sol-high", "label": "GPT-6.2 Sol high", "model": "gpt-6.2-sol", "reasoningEffort": "high" }
+    ],
+    "http": {
+      "protocol": "responses",
+      "url": "https://api.openai.com/v1/responses",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "timeoutMs": 24000
+    }
+  },
   "codex": {
-    "tier": "auto",
-    "model": "gpt-6.1-terra",
     "models": {
       "luna": "gpt-6-luna",
       "terra": "gpt-6.1-terra",
       "sol": "gpt-6.1-sol"
-    },
-    "reasoning_effort": "low"
+    }
   },
   "character": "default"
 }

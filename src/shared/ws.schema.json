@@ -533,7 +533,7 @@
             "FAILED"
           ]
         },
-        "coachModelTier": { "type": "string", "enum": ["auto", "luna", "terra", "sol"] },
+        "coachModelTier": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
         "coachFailure": {
           "type": "object", "additionalProperties": false, "required": ["code"],
           "properties": {
@@ -3485,7 +3485,17 @@
         "payload": {
           "type": "object",
           "properties": {
-            "coachModelTier": { "type": "string", "enum": ["auto", "luna", "terra", "sol"] },
+            "coachModelTier": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
+            "coachModelOptions": {
+              "type": "array", "maxItems": 32,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["id", "label"],
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
+                  "label": { "type": "string", "minLength": 1, "maxLength": 100 }
+                }
+              }
+            },
             "durableProject": {
               "anyOf": [
                 {
@@ -3509,7 +3519,7 @@
                         "null"
                       ]
                     },
-                    "coachModelTier": { "type": "string", "enum": ["auto", "luna", "terra", "sol"] },
+                    "coachModelTier": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
                     "locale": {
                       "enum": [
                         "pl",

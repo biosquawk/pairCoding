@@ -1,4 +1,7 @@
 import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { loadEnvFile } from 'node:process';
+import { DEFAULT_CONFIG_PATH } from './coach/llmConfig';
 import { createPairCoachServer } from './http';
 import {readLearningPack} from './sprint/LearningPack';
 export { createPairCoachServer } from './http';
@@ -35,6 +38,9 @@ export function publicServerOptions(environment:NodeJS.ProcessEnv=process.env) {
 }
 
 async function main() {
+  const envFile = path.join(path.dirname(process.env.PAIRCOACH_CONFIG || DEFAULT_CONFIG_PATH), '.env');
+  try { loadEnvFile(envFile); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const app=createPairCoachServer({...publicServerOptions(),enableCoach:true,enableExecution:true,runtimeArguments:process.argv.slice(2)});
   const port=await app.listen();
   console.log(`PairCoach: http://127.0.0.1:${port} (wyłącznie loopback; token nie jest logowany).`);

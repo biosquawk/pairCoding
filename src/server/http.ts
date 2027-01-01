@@ -1,6 +1,7 @@
 import { coachTraceId } from './coach/CoachOtlpOutbox';
 import { CoachTelemetry, coachMetrics, observedProvider, sessionSummaries } from './coach/CoachTelemetry';
-import { isCoachModelTier } from '../shared/coachModel';
+import { isCoachModelTier, isLegacyCoachModelTier } from '../shared/coachModel';
+import { llmSettings } from './coach/llmConfig';
 import {localizeDiagnostic} from '../shared/localizeDiagnostic';
 import { DurableProjectStore } from './DurableProjectStore';
 import { isLocale, validProjectWorkspace, type Locale, type DurableProjectState } from '../shared/durable-project';
@@ -171,6 +172,11 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   const usageStores = new Map<string, WeakRef<TokenUsageStore>>();
   const token = options.token || randomBytes(32).toString('hex');
   const sensitiveValues = [token, ...coachApiSecrets()];
+  const modelCatalog = (() => { try { return llmSettings(); } catch { return undefined; } })();
+  const modelOptions = modelCatalog?.profiles.map(({id, label}) => ({id, label}));
+  // An old Auto selection resolves to the configured default.
+  modelOptions?.sort((a,b) => Number(b.id === modelCatalog?.defaultProfile) - Number(a.id === modelCatalog?.defaultProfile));
+
   const devBootstrap = options.devBootstrap ?? process.env.NODE_ENV !== 'production';
   const port = options.port ?? 8080;
   if(!Number.isInteger(port) || port<0 || port>65535) fail(400,'INVALID_PORT','Use a valid loopback port.');
@@ -906,9 +912,10 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   let projectSaveTimer:ReturnType<typeof setTimeout>|undefined;
   const durableState = ():DurableProjectState => {
     const durableProject = durable?.view() ?? null;
-    return { durableProject, locale, projectError, ...(durableProject && {
-      coachModelTier: durableProject.coachModelTier ?? (startup?.core ? session.state.coachModelTier : undefined) ?? 'auto',
-    }) };
+    const configuredTier = durableProject?.coachModelTier ?? (startup?.core ? session.state.coachModelTier : undefined);
+    const coachModelTier = configuredTier ?? modelCatalog?.defaultProfile ?? 'auto';
+    return { durableProject, locale, projectError, ...(modelOptions && {coachModelOptions:modelOptions}),
+      ...(durableProject && {coachModelTier}) };
   };
   function persistProject():void {
     clearTimeout(projectSaveTimer);projectSaveTimer=undefined;
@@ -1160,7 +1167,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
 
   function selectCoachTier(tier: unknown) {
     if (!durable) fail(409,'DURABLE_PROJECT_REQUIRED','Create/open a project first.');
-    if (!isCoachModelTier(tier)) fail(400,'VALIDATION_ERROR','Choose auto, luna, terra or sol.');
+    if (!isCoachModelTier(tier) || (!isLegacyCoachModelTier(tier) && !modelOptions?.some(model => model.id === tier)))
+      fail(400,'VALIDATION_ERROR','Choose a configured coach model.');
     durable!.setCoachModelTier(tier);
     if (startup.core) session.setCoachModelTier(tier);
     respondState();

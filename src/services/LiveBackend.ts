@@ -1725,6 +1725,7 @@ export class LiveBackend {
     }
     this.state.durableProject=value.durableProject;this.state.projectError=value.projectError;
     this.state.coachModelTier=value.coachModelTier??value.durableProject?.coachModelTier;
+    this.state.coachModelOptions=value.coachModelOptions;
     this.storeLocale(value.locale);
   }
   private storeLocale(locale: Locale) {
@@ -1733,7 +1734,7 @@ export class LiveBackend {
     try { this.storage?.setItem('paircoach:locale', locale); } catch { /* server project is authoritative */ }
   }
   private installEmptyShell() {
-    const metadata:DurableProjectState={durableProject:this.state.durableProject,locale:this.state.locale,projectError:this.state.projectError,coachModelTier:this.state.coachModelTier};
+    const metadata:DurableProjectState={durableProject:this.state.durableProject,locale:this.state.locale,projectError:this.state.projectError,coachModelTier:this.state.coachModelTier,coachModelOptions:this.state.coachModelOptions};
     const ws=this.ws;this.ws=null;ws?.close();
     clearTimeout(this.reconnectTimer);clearTimeout(this.connectionTimer);clearInterval(this.tick);
     this.wiring.invalidate('SCOPE');this.invalidateEditorView();this.languageScope=null;
@@ -2192,6 +2193,7 @@ export class LiveBackend {
     // The confirmation is project-wide. Keep the exercise and UI state currently displayed.
     this.state.durableProject = { ...current, coachModelTier: tier };
     this.state.coachModelTier = tier;
+    this.state.coachModelOptions = value.coachModelOptions;
     return true;
   }
 

@@ -1,4 +1,4 @@
-import type { CoachModelTier } from './coachModel';
+import type { CoachModelOption, CoachModelTier } from './coachModel';
 
 /** A training project is independent of any exercise's runtime ProjectV2. */
 export type Locale = 'pl' | 'en';
@@ -27,6 +27,7 @@ export interface DurableProject {
   sprint?: import("./sprint").SprintState;
 }
 export interface DurableProjectState {
+  coachModelOptions?: CoachModelOption[];
   durableProject: DurableProject | null;
   locale: Locale;
   coachModelTier?: CoachModelTier;

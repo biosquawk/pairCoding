@@ -9,22 +9,25 @@ import {selectedCoachProvider} from '../../src/server/coach/provider';
 import type {CoachContext} from '../../src/server/coach/context';
 
 test('configured Codex is enabled by default and an explicit off wins',()=>{
-  assert.equal(selectedCoachProvider({}),'codex');
+  assert.equal(selectedCoachProvider({OPENAI_API_KEY:'unused-api-key'}),'codex');
   assert.equal(selectedCoachProvider({PAIRCOACH_COACH_PROVIDER:'off'}),'off');
 });
 
-test('shipped config defaults to Auto / gpt-6.1-terra low in explicit local CLI arguments',()=>{
-  const config=loadCodexConfig(DEFAULT_CONFIG_PATH,{});
-  assert.deepEqual(config,{tier:'auto',model:'gpt-6.1-terra',reasoning_effort:'low',models:{
-    luna:'gpt-6-luna',terra:'gpt-6.1-terra',sol:'gpt-6.1-sol',
-  }});
-  assert.equal(routeCodex(config,undefined,'luna').model,'gpt-6-luna');
-  assert(Object.isFrozen(config));
-  const args=codexCoachArgs('schema.json','instruction',config);
-  assert.equal(args[args.indexOf('--model')+1],'gpt-6.1-terra');
-  assert(args.includes('model_reasoning_effort="low"'));
-  assert(args.includes('cli_auth_credentials_store="file"'));
-  assert(!args.some(a=>/api_key|base_url|--oss/.test(a)));
+test('shipped profiles select Terra medium by default and pass exact model and effort independently', () => {
+  const config = loadCodexConfig(DEFAULT_CONFIG_PATH, {});
+  assert.equal(config.tier, 'terra-medium');
+  assert.equal(routeCodex(config, undefined, 'luna').model, 'gpt-6-luna');
+  assert.ok(Object.isFrozen(config));
+  for (const [id, model, effort] of [
+    [undefined, 'gpt-6.1-terra', 'medium'], ['terra-high', 'gpt-6.1-terra', 'high'],
+    ['sol-medium', 'gpt-6.2-sol', 'medium'], ['sol-high', 'gpt-6.2-sol', 'high'],
+  ]) {
+    const args = codexCoachArgs('schema.json','instruction',routeCodex(config,undefined,id));
+    assert.equal(args[args.indexOf('--model')+1], model);
+    assert.ok(args.includes('model_reasoning_effort='+JSON.stringify(effort)));
+    assert.ok(args.includes('cli_auth_credentials_store="file"'));
+    assert.ok(!args.some(a => /api_key|base_url|--oss/.test(a)));
+  }
 });
 
 test('config file and environment overrides preserve exact model and effort',t=>{
@@ -49,8 +52,8 @@ test('explicit operator overrides reach Codex arguments even when the exercise u
   }
 });
 
-test('a past failed run escalates its diagnosis without escalating an unrelated later turn', () => {
-  const config = loadCodexConfig(DEFAULT_CONFIG_PATH, {});
+test('legacy Auto escalates a failed run diagnosis without escalating an unrelated later turn', () => {
+  const config = {tier:'auto', model:'gpt-6.1-terra', reasoning_effort:'low'} as const;
   const createdAt = '2026-01-01T10:00:00Z';
   const context: CoachContext = {
     workspaceVersion: 4, controlEpoch: 0, taskMode: 'IMPLEMENTATION', taskFilePath: null, reviewNotesPath: 'review.md',

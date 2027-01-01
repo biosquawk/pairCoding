@@ -46,8 +46,7 @@ if [[ ! -f "$runtime_config" || ! -f "$prepared_runtime/receipt.json" ]]; then
 fi
 
 export PAIRCOACH_HTTP_PORT="${PAIRCOACH_HTTP_PORT:-18120}"
-export PAIRCOACH_COACH_PROVIDER="${PAIRCOACH_COACH_PROVIDER:-codex}"
-if [[ "$PAIRCOACH_COACH_PROVIDER" == codex && -z "${PAIRCOACH_CODEX_EXE:-}" ]]; then
+if [[ "${PAIRCOACH_COACH_PROVIDER:-}" == codex && -z "${PAIRCOACH_CODEX_EXE:-}" ]]; then
   if ! PAIRCOACH_CODEX_EXE="$(command -v codex)"; then
     printf 'Nie znaleziono Codexa w PATH. Ustaw PAIRCOACH_CODEX_EXE na istniejący program.\n' >&2
     exit 1
