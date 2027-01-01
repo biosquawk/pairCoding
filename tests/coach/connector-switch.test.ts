@@ -32,6 +32,10 @@ test('a live binding switches connectors atomically, rejects a competing selecti
 
   const config=path.join(fixture.base,'llm.json');
   const catalog={llm:{provider:'openaiUrl',defaultProfile:'test-medium',
+    claude:{defaultProfile:'sonnet-medium',profiles:[
+      {id:'sonnet-medium',label:'Sonnet medium',model:'sonnet',reasoningEffort:'medium'},
+      {id:'sonnet-high',label:'Sonnet high',model:'sonnet',reasoningEffort:'high'},
+    ]},
     profiles:[{id:'test-medium',label:'Profil testowy',model:'gpt-fixture',reasoningEffort:'medium'}],
     http:{url:'http://127.0.0.1:'+bound.port+'/v1/responses',apiKeyEnv:null,allowLoopbackHttp:true}}};
   await writeFile(config, JSON.stringify(catalog));
@@ -59,9 +63,29 @@ if(argv[0]==='login' && argv[1]==='status'){
  });
 }
 `,{mode:0o700});
+  const thirdLauncher = path.join(fixture.base,'third-cli.cjs');
+  await writeFile(thirdLauncher, `#!/usr/bin/env node
+if(process.argv[2]==='auth' && process.argv[3]==='status'){
+ process.stdout.write(JSON.stringify({loggedIn:true}));
+}else{
+ if(process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY) process.exit(8);
+ const chunks=[];
+ process.stdin.on('data', part=>chunks.push(part));
+ process.stdin.on('end',()=>{
+  const text=Buffer.concat(chunks).toString('utf8');
+  if(!text.includes('Drugi krok z tą samą historią')) process.exit(9);
+  const effort=process.argv[process.argv.indexOf('--effort')+1];
+  process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,num_turns:1,
+   modelUsage:{'claude-sonnet-fixture':{}},
+   structured_output:{decision:{kind:'REPLY',text:'Trzeci krok. Profil '+effort+'.'}},
+   usage:{input_tokens:30,cache_creation_input_tokens:10,cache_read_input_tokens:60,output_tokens:8}}));
+ });
+}
+`,{mode:0o700});
   const env = {
     PAIRCOACH_CONFIG:config, PAIRCOACH_COACH_PROVIDER:undefined, PAIRCOACH_CODEX_EXE:launcher,
     PAIRCOACH_CODEX_STATE:path.join(fixture.base,'private-cli'), CODEX_HOME:path.join(fixture.base,'test-home'),
+    PAIRCOACH_CLAUDE_EXE:thirdLauncher, ANTHROPIC_API_KEY:'fixture-foreign-secret', OPENAI_API_KEY:'fixture-other-secret',
     PAIRCOACH_HTTP_API_KEY_ENV:undefined, PAIRCOACH_HTTP_URL:undefined, PAIRCOACH_HTTP_MODEL:undefined,
   };
   const old=Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]]));
@@ -114,6 +138,21 @@ if(argv[0]==='login' && argv[1]==='status'){
   await until(()=>live.getState().chatEntries.some(e=>e.message==='Drugi krok z tą samą historią.'));
   assert.match(await readFile(firstTurn,'utf8'), /Pierwszy krok przez połączenie testowe/);
 
+  assert.deepEqual(live.getState().coachConnectors?.options.map(option=>option.id), ['codex','claude','openaiurl']);
+  assert.equal(await live.setCoachModelTier('test-medium'),true);
+  assert.equal(await live.setCoachConnector('claude'),true);
+  await until(()=>live.getState().coachModelTier==='sonnet-medium');
+  assert.equal(await live.setCoachModelTier('sonnet-high'),true,live.getState().projectError ?? JSON.stringify(live.getState().coachModelOptions));
+  assert.equal(await live.sendChatMessage('Podpowiedz trzeci krok.'),true);
+  await until(()=>live.getState().chatEntries.some(e=>e.message==='Trzeci krok. Profil high.'));
+  assert.equal(live.getState().tokenUsage?.recent.find(call=>call.provider==='CLAUDE')?.counts?.cachedInputTokens,60);
+  assert.equal(await live.setCoachConnector('codex'),true);
+  await until(()=>live.getState().coachModelTier==='test-medium');
+  assert.equal(await live.setCoachConnector('claude'),true);
+  await until(()=>live.getState().coachModelTier==='sonnet-high');
+  assert.equal(app.session.state.sessionId,initial);
+  assert.equal(await live.setCoachConnector('codex'),true);
+
   await writeFile(config, JSON.stringify({...catalog,llm:{...catalog.llm,http:{url:'https://test.invalid/v1/responses',
     apiKeyEnv:'PAIRCOACH_TEST_MISSING_CREDENTIAL'}}}));
   assert.equal(await live.setCoachConnector('openaiurl'),false);
@@ -130,6 +169,6 @@ test('PairCoach application code uses the port and opaque connector options', as
     'components/HeaderBar.tsx','components/CoachStatusBadge.tsx','services/LiveBackend.ts','i18n.ts'];
   for (const source of sources) {
     const text=await readFile(new URL('../../src/'+source,import.meta.url),'utf8');
-    assert.doesNotMatch(text,/\b(?:CodexProvider|CodexHome|CodexFailure|OpenAiUrlCoachProvider|httpCoachFailure|OPENAI_URL|GEMINI|CODEX|openaiurl)\b|\bCOACH_(?:CODEX|HTTP)_|\bCodex CLI\b/i,source);
+    assert.doesNotMatch(text,/\b(?:ClaudeProvider|ClaudeCoachProvider|ClaudeFailure|Claude CLI|CodexProvider|CodexHome|CodexFailure|OpenAiUrlCoachProvider|httpCoachFailure|OPENAI_URL|GEMINI|CODEX|openaiurl)\b|\bCOACH_(?:CODEX|HTTP)_|\bCodex CLI\b/i,source);
   }
 });

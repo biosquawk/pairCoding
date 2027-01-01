@@ -152,6 +152,12 @@ Ten obiekt zastępuje sekcję `llm`. Lokalny serwer musi przyjmować żądania z
 
 ### Wybór połączenia w IDE
 
-Menu **Połączenie z modelem** przełącza instancję między Codex CLI a URL API. Ustawienie z pliku obowiązuje po starcie serwera. Wybór z GUI obowiązuje w działającej instancji, także po odświeżeniu karty i zmianie projektu. Menu **Model trenera** nadal wybiera profil używany przez aktywne połączenie.
+Menu **Połączenie z modelem** pozwala wybrać Codex CLI, Claude CLI lub URL API. Ustawienie z pliku obowiązuje po starcie serwera. Wybór z GUI obowiązuje w działającej instancji, także po odświeżeniu karty i zmianie projektu. Menu **Model trenera** nadal wybiera profil używany przez aktywne połączenie.
 
 Podczas sprawdzenia lokalnego logowania CLI lub przygotowania konfiguracji URL w nagłówku widać pasek łączenia. Poprzednie połączenie pozostaje wybrane, jeśli przygotowanie nie powiedzie się. Sprawdzenie połączenia nie uruchamia zapytania do modelu. Po zmianie kolejna prośba trenera przechodzi przez ten sam port i te same reguły sesji, zapisu i raportów.
+
+Claude CLI korzysta z lokalnej instalacji zalogowanej do Claude. PairCoach szuka programu w `~/.local/bin` i w `PATH`. Możesz podać jego pełną ścieżkę w `PAIRCOACH_CLAUDE_EXE`. Wybór uruchamia `claude auth status`, a pierwszą turę modelu wyzwala dopiero prośba do trenera. Adapter działa bezstanowo z ustrukturyzowanym wyjściem, wyłączonymi narzędziami sesji i lokalną walidacją decyzji PairCoach. [Dokumentacja Claude CLI](https://code.claude.com/docs/en/cli-reference)
+
+Sekcja `llm.claude` w `paircoach.config.json` definiuje profile Claude i profil domyślny. Domyślna konfiguracja zawiera **Sonnet medium** i **Sonnet high**. W menu **Model trenera** są widoczne profile aktywnego połączenia. Projekt pamięta profil Claude niezależnie od profilu Codex CLI i URL API.
+
+Pomiar rozróżnia odczyt z cache i koszt utworzenia cache. Tokeny zapisu do cache wchodzą do świeżego wejścia. Licznik kredytów PairCoach ma stawki dla Codex CLI. Dla Claude dostępna jest telemetria czasu i tokenów.

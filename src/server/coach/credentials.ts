@@ -11,6 +11,6 @@ export function httpKeyVariable(env: NodeJS.ProcessEnv = process.env): string | 
 
 export function coachApiSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
   const custom = httpKeyVariable(env);
-  return [env.OPENAI_API_KEY, env.GEMINI_API_KEY, custom ? env[custom] : undefined]
+  return [env.OPENAI_API_KEY, env.GEMINI_API_KEY, env.ANTHROPIC_API_KEY, env.CLAUDE_CODE_OAUTH_TOKEN, custom ? env[custom] : undefined]
     .filter((value): value is string => !!value);
 }

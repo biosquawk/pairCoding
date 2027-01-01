@@ -748,7 +748,7 @@ export class LiveBackend {
     this.state.coachMode = session.coachMode; this.state.aiStatus = session.aiStatus;
     this.state.aiStatusReason = session.aiStatusReason; this.state.coachFailure = session.coachFailure;
     this.state.coachSessionLifecycle = session.lifecycle;
-    this.state.coachModelTier = this.state.durableProject?.coachModelTier ?? session.coachModelTier ?? this.state.coachModelTier;
+    this.state.coachModelTier = session.coachModelTier ?? this.state.coachModelTier;
     this.state.sessionStatus = session.timer.status; this.state.pauseOnHidden = session.timer.pauseOnHidden;
     this.state.windowPresence = session.presence; this.state.elapsedMs = session.timer.elapsedMs; this.state.limitMs = session.timer.limitMs ?? 0;
     this.resumeTestHint(session);
@@ -2188,7 +2188,7 @@ export class LiveBackend {
   unmuteCoach() { this.safeSend('COACH_UNMUTE', {}); }
   async setCoachConnector(id: string): Promise<boolean> {
     const current = this.state.coachConnectors;
-    if (this.stopped || this.state.isOffline || this.state.coachConnectorPending || current?.pendingId ||
+    if (this.stopped || this.state.isOffline || this.settingCoachModelTier || this.state.coachConnectorPending || current?.pendingId ||
         !current?.options.some(option => option.id === id)) return false;
     if (current.activeId === id) return true;
     const endpoint = '/api/coach/connectors';
@@ -2223,7 +2223,7 @@ export class LiveBackend {
         (value.coachModelTier ?? value.durableProject.coachModelTier) !== tier)
       throw new Error('Nie potwierdzono wybranego modelu trenera.');
     // The confirmation is project-wide. Keep the exercise and UI state currently displayed.
-    this.state.durableProject = { ...current, coachModelTier: tier };
+    this.state.durableProject = { ...current, coachModelTier: value.durableProject.coachModelTier };
     this.state.coachModelTier = tier;
     this.state.coachModelOptions = value.coachModelOptions;
     return true;
@@ -2246,7 +2246,8 @@ export class LiveBackend {
 
   async setCoachModelTier(tier: NonNullable<Wire.Session['coachModelTier']>): Promise<boolean> {
     const projectId=this.state.durableProject?.id;
-    if (!projectId || this.projectCommandPending || this.openingProject || this.settingCoachModelTier) return false;
+    if (!projectId || this.projectCommandPending || this.openingProject || this.settingCoachModelTier ||
+        this.state.coachConnectorPending || this.state.coachConnectors?.pendingId) return false;
     const current = () => !this.stopped && this.state.durableProject?.id === projectId;
     this.settingCoachModelTier = true;
     this.state.coachModelPending = true;

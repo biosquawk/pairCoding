@@ -1,7 +1,6 @@
 import { coachTraceId } from './coach/CoachOtlpOutbox';
 import { CoachTelemetry, coachMetrics, sessionSummaries } from './coach/CoachTelemetry';
-import { isCoachModelTier, isLegacyCoachModelTier } from '../shared/coachModel';
-import { llmSettings } from './coach/llmConfig';
+import { isCoachModelTier } from '../shared/coachModel';
 import {localizeDiagnostic} from '../shared/localizeDiagnostic';
 import { DurableProjectStore } from './DurableProjectStore';
 import { isLocale, validProjectWorkspace, type Locale, type DurableProjectState } from '../shared/durable-project';
@@ -176,10 +175,6 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   const selectableConnector = options.enableCoach === true && !options.coachProvider && !options.coachFactory;
   const token = options.token || randomBytes(32).toString('hex');
   const sensitiveValues = [token, ...coachApiSecrets()];
-  const modelCatalog = (() => { try { return llmSettings(); } catch { return undefined; } })();
-  const modelOptions = modelCatalog?.profiles.map(({id, label}) => ({id, label}));
-  // An old Auto selection resolves to the configured default.
-  modelOptions?.sort((a,b) => Number(b.id === modelCatalog?.defaultProfile) - Number(a.id === modelCatalog?.defaultProfile));
 
   const devBootstrap = options.devBootstrap ?? process.env.NODE_ENV !== 'production';
   const port = options.port ?? 8080;
@@ -590,8 +585,8 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   function prepareUsage({workspace:boundWorkspace,session:boundSession}:Core,
     desk:DurableProjectStore|null, restoredMeasurement?: string) {
     const project = desk?.view();
-    const persistedTier = project?.coachModelTier;
-    if (persistedTier) boundSession.setCoachModelTier(persistedTier);
+    const effectiveTier = desk ? connectors.resolveModel(desk.coachModelTier(connectors.profileScope())) : undefined;
+    if (effectiveTier) boundSession.setCoachModelTier(effectiveTier);
     const usageDirectory = desk?.desk ?? boundWorkspace.dataDir;
     const usageProjectId = project?.id ?? boundWorkspace.projectId;
     const usageKey = usageDirectory + '\0' + usageProjectId;
@@ -912,9 +907,9 @@ export function createPairCoachServer(options: ServerOptions = {}) {
   const pendingProjectObservations:{kind:string;path:string|null;workspaceVersion:number|null;at:string}[]=[];
   let projectSaveTimer:ReturnType<typeof setTimeout>|undefined;
   const durableState = ():DurableProjectState => {
-    const durableProject = durable?.view() ?? null;
-    const configuredTier = durableProject?.coachModelTier ?? (startup?.core ? session.state.coachModelTier : undefined);
-    const coachModelTier = configuredTier ?? modelCatalog?.defaultProfile ?? 'auto';
+    const modelOptions = connectors.activeModels()?.profiles;
+    const coachModelTier = connectors.resolveModel(durable?.coachModelTier(connectors.profileScope()));
+    const durableProject = durable ? {...durable.view(), coachModelTier} : null;
     return { durableProject, locale, projectError, ...(modelOptions && {coachModelOptions:modelOptions}),
       ...(durableProject && {coachModelTier}), ...(selectableConnector && {coachConnectors:connectors.view()}) };
   };
@@ -1168,9 +1163,10 @@ export function createPairCoachServer(options: ServerOptions = {}) {
 
   function selectCoachTier(tier: unknown) {
     if (!durable) fail(409,'DURABLE_PROJECT_REQUIRED','Create/open a project first.');
-    if (!isCoachModelTier(tier) || (!isLegacyCoachModelTier(tier) && !modelOptions?.some(model => model.id === tier)))
+    if (connectors.switching) fail(409,'COACH_CONNECTOR_SWITCHING','A connection is being prepared.');
+    if (!isCoachModelTier(tier) || !connectors.supportsProfile(tier))
       fail(400,'VALIDATION_ERROR','Choose a configured coach model.');
-    durable!.setCoachModelTier(tier);
+    durable!.setCoachModelTier(tier, connectors.profileScope());
     if (startup.core) session.setCoachModelTier(tier);
     respondState();
     return durableState();
@@ -1464,7 +1460,10 @@ export function createPairCoachServer(options: ServerOptions = {}) {
         coach?.abort();
         coach?.resetExerciseThread?.();
       });
-      if (selected === 'changed') coach?.connectorChanged?.();
+      if (selected === 'changed') {
+        if (startup.core) session.setCoachModelTier(connectors.resolveModel(durable?.coachModelTier(connectors.profileScope())));
+        coach?.connectorChanged?.();
+      }
       respondState();
       if (selected === 'unknown') fail(400,'VALIDATION_ERROR','Choose a configured connection.');
       if (selected === 'busy') fail(409,'COACH_CONNECTOR_SWITCHING','A connection is being prepared.');

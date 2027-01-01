@@ -8,6 +8,13 @@
       { "id": "sol-medium", "label": "GPT-6.2 Sol medium", "model": "gpt-6.2-sol", "reasoningEffort": "medium" },
       { "id": "sol-high", "label": "GPT-6.2 Sol high", "model": "gpt-6.2-sol", "reasoningEffort": "high" }
     ],
+    "claude": {
+      "defaultProfile": "sonnet-medium",
+      "profiles": [
+        { "id": "sonnet-medium", "label": "Sonnet medium", "model": "sonnet", "reasoningEffort": "medium" },
+        { "id": "sonnet-high", "label": "Sonnet high", "model": "sonnet", "reasoningEffort": "high" }
+      ]
+    },
     "http": {
       "protocol": "responses",
       "url": "https://api.openai.com/v1/responses",

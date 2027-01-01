@@ -1,3 +1,4 @@
+import { ClaudeCoachProvider } from './ClaudeProvider';
 import { currentCoachInvocation, observedProvider } from './CoachTelemetry';
 import { serializeCoachContext, type CoachContext } from './context';
 import { coachTokenReason, geminiTokenUsage, type ModelBudget } from './ModelBudget';
@@ -11,7 +12,7 @@ import { APPLICATION_TURN_POLICY, COACH_SYSTEM_PROMPT, COACH_CONVERSATION_RULES,
 
 export interface CoachProvider {
   readonly name: string;
-  readonly mode?: 'GEMINI' | 'CODEX' | 'OPENAI_URL' | 'LOCAL_FALLBACK' | 'INJECTED';
+  readonly mode?: 'GEMINI' | 'CODEX' | 'CLAUDE' | 'OPENAI_URL' | 'LOCAL_FALLBACK' | 'INJECTED';
   readonly defaultModelTier?: CoachModelTier;
   readonly explicitOnly?: boolean;
   locallyAvailable?(): boolean;
@@ -99,7 +100,7 @@ export class GeminiCoachProvider implements CoachProvider {
   }
 }
 
-export function selectedCoachProvider(env: NodeJS.ProcessEnv = process.env): 'codex' | 'gemini' | 'openaiurl' | 'off' | 'invalid' {
+export function selectedCoachProvider(env: NodeJS.ProcessEnv = process.env): 'claude' | 'codex' | 'gemini' | 'openaiurl' | 'off' | 'invalid' {
   const selected=env.PAIRCOACH_COACH_PROVIDER?.trim().toLowerCase();
   if (selected) return providerName(selected) ?? 'invalid';
   try {
@@ -119,6 +120,10 @@ export function defaultCoachProvider(nativeSessions?:NativeCoachSessions, budget
     try { return new CodexCoachProvider(undefined, undefined, undefined, undefined, nativeSessions, budget); }
     catch { return unavailableProvider('CODEX'); } // Never substitute a different provider.
   }
+  if (selected === 'claude') {
+    try { return new ClaudeCoachProvider(undefined, budget); }
+    catch { return unavailableProvider('CLAUDE'); }
+  }
   if (selected === 'openaiurl') {
     try { return new OpenAiUrlCoachProvider(httpCoachConfig(), budget); }
     catch { return unavailableProvider('OPENAI_URL'); }
@@ -128,7 +133,7 @@ export function defaultCoachProvider(nativeSessions?:NativeCoachSessions, budget
     new GeminiCoachProvider(process.env.GEMINI_API_KEY, undefined, budget) : new LocalFallbackProvider();
 }
 
-function unavailableProvider(mode?: 'CODEX' | 'OPENAI_URL'): CoachProvider {
+function unavailableProvider(mode?: 'CODEX' | 'CLAUDE' | 'OPENAI_URL'): CoachProvider {
   const fail = async () => {
     if (mode === 'OPENAI_URL') throw new Fault('CONFIG');
     throw new Error('COACH_PROVIDER_UNAVAILABLE');

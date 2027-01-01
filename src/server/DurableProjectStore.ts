@@ -23,6 +23,7 @@ export interface SavedTrainingSession {
 }
 interface State {
   sprint?: SprintState;
+  coachModelProfiles?: Record<string, CoachModelTier>;
   schemaVersion: 1; projectId: string; locale: Locale; exercisePath: string | null;
   workspace: ProjectWorkspace; chat: ChatEntry[]; session: SavedTrainingSession | null;
   transitions: {path: string; at: string}[];
@@ -154,6 +155,10 @@ export class DurableProjectStore {
     if (s.exerciseThread !== undefined && (!s.exerciseThread || typeof s.exerciseThread.scope !== 'string' ||
       !validExerciseCheckpoint(s.exerciseThread.checkpoint))) fail('PROJECT_SESSION_INVALID','Invalid saved coach thread.');
     if(s.sprint!==undefined && !validSprint(s.sprint))fail('PROJECT_SPRINT_INVALID','Invalid saved sprint; preserve state.json.');
+    const profiles = s.coachModelProfiles;
+    if (profiles !== undefined && (!profiles || typeof profiles !== 'object' || Array.isArray(profiles) ||
+        Object.keys(profiles).length > 8 || Object.entries(profiles).some(([key, value]) => !isCoachModelTier(key) || !isCoachModelTier(value))))
+      fail('PROJECT_STATE_INVALID', 'Invalid model preferences.');
     validateSavedSession(s.session);
   }
   private encode(s: State): Buffer {
@@ -186,7 +191,14 @@ export class DurableProjectStore {
     const sprint = this.state.sprint;
     return sprint?.status === 'ACTIVE' ? copy(sprint) : undefined;
   }
-  setCoachModelTier(coachModelTier: CoachModelTier): void {
+  coachModelTier(scope?: string): CoachModelTier | undefined {
+    return scope ? this.state.coachModelProfiles?.[scope] : this.manifest.coachModelTier;
+  }
+  setCoachModelTier(coachModelTier: CoachModelTier, scope?: string): void {
+    if (scope) {
+      this.update(s => { s.coachModelProfiles = {...s.coachModelProfiles, [scope]:coachModelTier}; });
+      return;
+    }
     this.assertCurrent();
     if (coachModelTier === this.manifest.coachModelTier) return;
     const manifest = { ...this.manifest, coachModelTier };

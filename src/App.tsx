@@ -142,7 +142,7 @@ function coachHeaderProps(state: ClientState, isLive: boolean, hasExercise: bool
     coachConnectors: state.coachConnectors,
     coachConnectorPending: state.coachConnectorPending,
     coachConnectorError: state.coachConnectorError,
-    onCoachConnector: isLive && hasExercise ? id => void client.setCoachConnector(id) : undefined,
+    onCoachConnector: isLive ? id => void client.setCoachConnector(id) : undefined,
     onCoachModelTier: hasExercise ? tier => void client.setCoachModelTier(tier) : undefined,
     tokenMeter: isLive ? {usage: state.tokenUsage, atOpen: state.tokenUsageAtOpen, offline: state.isOffline,
       receivedAt: state.tokenUsageReceivedAt, projectName: state.durableProject?.name, exerciseOpen: hasExercise} : undefined,

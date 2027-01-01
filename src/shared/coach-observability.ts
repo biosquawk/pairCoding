@@ -2,7 +2,7 @@ import type { CoachModelTier } from './coachModel';
 import type { CoachDecision } from './protocol';
 import type { TokenUsageReason } from './token-usage';
 
-export const observedProviders = ['CODEX', 'GEMINI', 'OPENAI_URL', 'INJECTED'] as const;
+export const observedProviders = ['CODEX', 'CLAUDE', 'GEMINI', 'OPENAI_URL', 'INJECTED'] as const;
 export type ObservedProvider = typeof observedProviders[number];
 export const coachOutcomes = ['APPLIED', 'DELIVERED', 'SILENT', 'STALE_FALLBACK', 'ABORTED',
   'VALIDATION_REJECTED', 'PROVIDER_ERROR', 'TIMEOUT'] as const;

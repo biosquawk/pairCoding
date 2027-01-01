@@ -6,9 +6,15 @@ import { isEffort, type Effort, type HttpProtocol } from './transport';
 
 export const DEFAULT_CONFIG_PATH = fileURLToPath(new URL('../../../paircoach.config.json', import.meta.url));
 export type ModelProfile = CoachModelOption & { model: string; reasoningEffort?: Effort };
-export type ProviderName = 'codex' | 'openaiurl' | 'gemini' | 'off';
-export type LlmSettings = {
-  provider: ProviderName; defaultProfile: string; profiles: ReadonlyArray<ModelProfile>;
+export type ProviderName = 'claude' | 'codex' | 'openaiurl' | 'gemini' | 'off';
+export type ModelCatalog = { defaultProfile: string; profiles: ReadonlyArray<ModelProfile> };
+export const defaultClaudeModels: ModelCatalog = {
+  defaultProfile:'sonnet-medium',
+  profiles:[{id:'sonnet-medium', label:'Sonnet medium', model:'sonnet', reasoningEffort:'medium'}],
+};
+export type LlmSettings = ModelCatalog & {
+  provider: ProviderName;
+  claude?: ModelCatalog;
   http: { url?: string; apiKeyEnv?: string | null; protocol?: HttpProtocol; allowLoopbackHttp?: boolean; timeoutMs?: number };
 };
 
@@ -30,7 +36,7 @@ export function readCoachConfig(file = process.env.PAIRCOACH_CONFIG || DEFAULT_C
 
 export function providerName(value: unknown): ProviderName | undefined {
   const name = typeof value === 'string' ? value.trim().toLowerCase() : undefined;
-  return name === 'codex' || name === 'openaiurl' || name === 'gemini' || name === 'off' ? name : undefined;
+  return name === 'claude' || name === 'codex' || name === 'openaiurl' || name === 'gemini' || name === 'off' ? name : undefined;
 }
 
 export function isKeyVariable(value: unknown): value is string {
@@ -59,19 +65,28 @@ function httpSettings(value: unknown): LlmSettings['http'] {
     timeoutMs:http.timeoutMs};
 }
 
-export function llmSettings(root = readCoachConfig()): LlmSettings | undefined {
-  if (root.llm === undefined) return;
-  const config = asConfig(root.llm);
-  const provider = providerName(config?.provider);
-  if (!config || !provider || !isCoachModelTier(config.defaultProfile) ||
+function modelCatalog(value: unknown): ModelCatalog {
+  const config = asConfig(value);
+  if (!config || !isCoachModelTier(config.defaultProfile) ||
       !Array.isArray(config.profiles) || !config.profiles.length || config.profiles.length > 32)
     throw Error('COACH_LLM_CONFIG_INVALID');
   const profiles = config.profiles.map(profile);
   if (new Set(profiles.map(p => p.id)).size !== profiles.length || !profiles.some(p => p.id === config.defaultProfile))
     throw Error('COACH_LLM_CONFIG_INVALID');
-  return {provider, defaultProfile:config.defaultProfile, profiles, http:httpSettings(config.http)};
+  return {defaultProfile:config.defaultProfile, profiles};
 }
 
-export function configuredProfile(settings: LlmSettings, id?: string): ModelProfile {
+export function llmSettings(root = readCoachConfig()): LlmSettings | undefined {
+  if (root.llm === undefined) return;
+  const config = asConfig(root.llm);
+  const provider = providerName(config?.provider);
+  if (!config || !provider) throw Error('COACH_LLM_CONFIG_INVALID');
+  const claude = config.claude === undefined ? undefined : modelCatalog(config.claude);
+  if (claude?.profiles.some(p => p.reasoningEffort === 'none' || p.reasoningEffort === 'minimal'))
+    throw Error('COACH_LLM_PROFILE_INVALID');
+  return {...modelCatalog(config), provider, claude, http:httpSettings(config.http)};
+}
+
+export function configuredProfile(settings: ModelCatalog, id?: string): ModelProfile {
   return settings.profiles.find(p => p.id === id) ?? settings.profiles.find(p => p.id === settings.defaultProfile)!;
 }

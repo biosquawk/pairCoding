@@ -1,9 +1,12 @@
+import { isLegacyCoachModelTier } from '../../shared/coachModel';
+import { defaultClaudeModels, llmSettings } from './llmConfig';
 import type { CoachConnectorsView } from '../../shared/coach-connectors';
 import { defaultCoachProvider, selectedCoachProvider, type CoachProvider } from './provider';
 
 type Selection = 'changed' | 'unchanged' | 'unknown' | 'busy' | 'failed';
 const options = [
   { id: 'codex', label: 'Codex CLI' },
+  { id: 'claude', label: 'Claude CLI' },
   { id: 'openaiurl', label: 'URL API' },
 ] as const;
 type ConnectorId = typeof options[number]['id'];
@@ -11,6 +14,7 @@ const validId = (id: unknown): id is ConnectorId => options.some(option => optio
 
 export class ConnectorManager {
   private selected = selectedCoachProvider();
+  private readonly models = (() => { try { return llmSettings(); } catch { return undefined; } })();
   private revision = 0;
   private pending: ConnectorId | null = null;
   private cancellation: AbortController | null = null;
@@ -18,6 +22,25 @@ export class ConnectorManager {
   view(): CoachConnectorsView {
     return {options:options.map(option => ({...option})),
       activeId:validId(this.selected) ? this.selected : null, pendingId:this.pending};
+  }
+
+  activeModels() {
+    const catalog = this.selected === 'claude' ? this.models?.claude ?? defaultClaudeModels : this.models;
+    if (!catalog) return;
+    const profiles = catalog.profiles.map(({id, label}) => ({id, label}));
+    profiles.sort((a,b) => Number(b.id === catalog.defaultProfile) - Number(a.id === catalog.defaultProfile));
+    return {defaultProfile:catalog.defaultProfile, profiles};
+  }
+
+  profileScope(): string | undefined { return this.selected === 'claude' ? this.selected : undefined; }
+
+  supportsProfile(tier: string): boolean {
+    return (!this.profileScope() && isLegacyCoachModelTier(tier)) ||
+      (this.activeModels()?.profiles.some(profile => profile.id === tier) ?? false);
+  }
+
+  resolveModel(preferred?: string): string {
+    return preferred && this.supportsProfile(preferred) ? preferred : this.activeModels()?.defaultProfile ?? 'auto';
   }
 
   get switching() { return this.pending !== null; }

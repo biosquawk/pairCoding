@@ -215,7 +215,7 @@ export class CoachTelemetry {
     if (secrets.some(secret => secret && value.includes(secret))) return null;
     // Keep known public model naming families. Arbitrary IDs and paths stay opaque.
     const model = value.replace(/^models\//,'');
-    return /^(gpt-|codex-|gemini-|o[134](?:-|$))[a-zA-Z0-9._-]*$/.test(model) ? model : 'sha256:' + hash12(model);
+    return /^(gpt-|codex-|gemini-|claude-|sonnet$|o[134](?:-|$))[a-zA-Z0-9._-]*$/.test(model) ? model : 'sha256:' + hash12(model);
   }
 
   cost(call: CoachCall, usage: TokenUsageCall) {

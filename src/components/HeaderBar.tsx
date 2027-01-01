@@ -378,7 +378,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             </div>
 
             {coachConnectors && onCoachConnector && <ConnectorPicker view={coachConnectors} pending={coachConnectorPending}
-              failed={coachConnectorError} disabled={coachStatusContext?.offline} onSelect={onCoachConnector} />}
+              failed={coachConnectorError} disabled={coachStatusContext?.offline || coachModelPending} onSelect={onCoachConnector} />}
 
             {/* Emergency Veto Button */}
             <button

@@ -1,6 +1,7 @@
 import type { CoachFailure, CoachFailureCode } from '../../shared/coachFailure';
 import type { CoachOutcome } from '../../shared/coach-observability';
 import type { AiStatusReason } from '../../shared/protocol';
+import { ClaudeFailure } from './ClaudeProvider';
 import { CodexFailure } from './CodexProvider';
 import { httpCoachFailure } from './OpenAiUrlCoachProvider';
 import { Fault } from './transport';
@@ -14,6 +15,13 @@ export function providerFailure(error: unknown): Failure | undefined {
       error.code === 'TIMEOUT' ? 'COACH_CONNECTOR_TIMEOUT' : error.code === 'AUTH' ? 'COACH_CONNECTOR_AUTH_REQUIRED' :
       error.code === 'LIMIT' ? 'COACH_CONNECTOR_LIMIT' : 'PROVIDER_UNAVAILABLE';
     return {outcome, telemetryCode:code, reason, diagnostic:{code:diagnostic}};
+  }
+  if (error instanceof ClaudeFailure) {
+    const timeout = error.code === 'TIMEOUT';
+    const rejected = error.code === 'INVALID';
+    const diagnostic: CoachFailureCode = rejected ? 'COACH_RESPONSE_REJECTED' : `COACH_CONNECTOR_${error.code as Exclude<ClaudeFailure['code'], 'INVALID'>}`;
+    return {outcome:timeout ? 'TIMEOUT' : rejected ? 'VALIDATION_REJECTED' : 'PROVIDER_ERROR',
+      telemetryCode:diagnostic, reason:timeout ? 'ANALYSIS_TIMEOUT' : 'PROVIDER_FAILURE', diagnostic:{code:diagnostic}};
   }
   if (!(error instanceof CodexFailure)) return;
   const { code } = error.diagnostic;
